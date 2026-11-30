@@ -36,6 +36,7 @@ import {
   Eye,
   FileCode2,
   Folder,
+  FolderOpen,
   Layers3,
   ListFilter,
   ListMinus,
@@ -1235,7 +1236,13 @@ function DirectoryNode({
       )
     : latestOutcomes;
   const content = (
-    <div className={cn("case-tree-children", caseSelectionTableStyles["case-tree-children"])}>
+    <div
+      className={cn(
+        "case-tree-children",
+        caseSelectionTableStyles["case-tree-children"],
+        !root && caseSelectionTableStyles["case-tree-branch"],
+      )}
+    >
       {visibleDirectories.map((directory) => (
         <DirectoryNode
           source={source}
@@ -1394,9 +1401,15 @@ function DirectoryNode({
             indeterminate={directorySelection === "mixed"}
             type="checkbox"
           />
-          <Folder size={17} aria-hidden="true" />
+          {renderedOpen ? (
+            <FolderOpen size={16} aria-hidden="true" />
+          ) : (
+            <Folder size={16} aria-hidden="true" />
+          )}
           <strong>{node.name}</strong>
-          <span>{count} 个用例</span>
+          <span className={caseSelectionTableStyles["case-tree-directory-count"]}>
+            {count} 个用例
+          </span>
         </>
       }
       aria-selected={false}
@@ -1476,11 +1489,11 @@ const caseSelectionTableStyles = {
   "case-browser-pane":
     "min-w-0 overflow-hidden border border-solid border-border rounded-xl bg-card shadow-xs flex flex-col min-h-0 [&_>_*]:[flex:0_0_auto] [&_>_.case-directory-scroll]:[flex:1_1_0] [&_>_.inline-feedback]:[margin:8px_12px_0]",
   "case-browser-search":
-    "grid grid-cols-[auto_minmax(0,_1fr)_auto_auto] items-center gap-2 border-b border-solid border-border p-3 text-muted-foreground py-2",
+    "grid grid-cols-[auto_minmax(0,_1fr)_auto_auto] items-center gap-2 border-b border-solid border-border px-3 py-2 text-muted-foreground",
   "case-browser-summary":
-    "flex min-h-9 items-center justify-between gap-3 py-0 px-3.5 text-muted-foreground text-xs [&_strong]:text-info",
+    "flex min-h-9 items-center justify-between gap-3 px-3 text-muted-foreground text-xs [&_strong]:text-info",
   "case-directory-scroll": "min-h-0 overflow-auto [overscroll-behavior:contain]",
-  "case-directory-tree": "grid gap-0 px-2 py-1",
+  "case-directory-tree": "grid min-w-0 px-3 py-2",
   "case-inspector-content":
     "grid gap-3 p-4 [&_>_*]:min-w-0 [&_.case-execution-history_.data-table]:min-w-[760px]",
   "case-inspector-delete-action":
@@ -1492,20 +1505,24 @@ const caseSelectionTableStyles = {
   "case-inspector-pane":
     "min-w-0 overflow-auto border border-solid border-border rounded-xl bg-muted shadow-xs min-h-0 [overscroll-behavior:contain]",
   "case-library-workspace":
-    "grid h-[clamp(560px,_calc(100vh_-_300px),_820px)] min-w-0 grid-cols-[minmax(320px,_0.72fr)_minmax(440px,_1.28fr)] gap-3.5 max-[1181px]:grid-cols-[minmax(300px,_0.68fr)_minmax(420px,_1.32fr)]",
+    "grid h-[clamp(560px,_calc(100vh_-_300px),_820px)] min-w-0 grid-cols-[minmax(320px,_0.72fr)_minmax(440px,_1.28fr)] gap-4 max-[1181px]:grid-cols-[minmax(320px,_0.68fr)_minmax(420px,_1.32fr)]",
   "case-selection-stats":
     "flex flex-wrap items-center [align-content:flex-start] gap-2 py-2 px-3 border-b border-solid border-border bg-muted text-muted-foreground text-xs [&_strong]:text-foreground [&_>_span]:[flex:0_0_auto] [&_>_span:first-child]:[flex-basis:100%]",
   "case-selection-toolbar":
-    "flex flex-wrap items-center justify-start gap-2 [border-block:1px_solid_var(--border)] py-[9px] px-3 py-2 [&>_.ui-field-feedback]:min-w-0 [&>_.ui-field-feedback]:[flex:1_1_150px] [@media(min-height:_900px)]:[&>_.ui-field-feedback]:[flex:1_1_260px] [&_>_span]:text-muted-foreground [&_>_span]:text-xs [&_>_span]:whitespace-nowrap",
+    "flex flex-wrap items-center justify-start gap-2 [border-block:1px_solid_var(--border)] px-3 py-2 [&>_.ui-field-feedback]:min-w-0 [&>_.ui-field-feedback]:[flex:1_1_150px] [@media(min-height:_900px)]:[&>_.ui-field-feedback]:[flex:1_1_260px] [&_>_span]:text-muted-foreground [&_>_span]:text-xs [&_>_span]:whitespace-nowrap",
   "case-tree-activate":
-    "grid min-w-0 min-h-9 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-1.5 rounded-md px-1 py-0.5 text-sm text-inherit text-left no-underline hover:bg-info/10 [&_>_span]:grid [&_>_span]:min-w-0 [&_strong]:truncate [&_strong]:font-semibold [&_strong]:leading-4 [&_code]:truncate [&_code]:text-muted-foreground [&_code]:text-xs [&_code]:leading-4 [&_small]:text-muted-foreground [&_small]:text-xs [&_small]:whitespace-nowrap max-[1600px]:[&_small]:hidden max-[1440px]:grid-cols-[auto_minmax(0,1fr)] max-[1440px]:[&_.batch-status]:hidden [&_.batch-status]:self-center",
+    "col-start-2 row-start-1 grid min-w-0 min-h-9 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2 rounded-md px-1 py-0.5 text-sm text-inherit text-left no-underline hover:text-info focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&_>_svg]:text-muted-foreground [&_>_span]:grid [&_>_span]:min-w-0 [&_strong]:truncate [&_strong]:font-semibold [&_strong]:leading-4 [&_code]:truncate [&_code]:text-muted-foreground [&_code]:text-xs [&_code]:leading-4 [&_small]:text-muted-foreground [&_small]:text-xs [&_small]:whitespace-nowrap max-[1600px]:[&_small]:hidden max-[1440px]:grid-cols-[auto_minmax(0,1fr)] max-[1440px]:[&_.batch-status]:hidden [&_.batch-status]:self-center",
+  "case-tree-branch": "ms-2 mt-1 border-s border-border ps-1",
   "case-tree-case":
-    "grid min-w-0 min-h-10 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 rounded-md border border-transparent px-1 hover:bg-muted [&.active-case]:border-muted [&.active-case]:bg-info/10",
-  "case-tree-children": "grid min-w-0 gap-0",
-  "case-tree-directory": "min-w-0 ml-1 border-l border-border pl-1.5",
+    "grid min-w-0 min-h-10 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 rounded-md border border-transparent px-2 hover:bg-muted/60 [&.active-case]:border-info/20 [&.active-case]:bg-info/10",
+  "case-tree-children": "grid min-w-0 gap-1",
+  "case-tree-directory":
+    "min-w-0 [&>.ant-collapse>.ant-collapse-item>.ui-disclosure-header]:rounded-md [&>.ant-collapse>.ant-collapse-item>.ui-disclosure-header]:bg-muted/55 [&>.ant-collapse>.ant-collapse-item>.ui-disclosure-header]:hover:bg-muted",
+  "case-tree-directory-count":
+    "ms-auto shrink-0 rounded-md bg-card px-2 py-0.5 text-xs tabular-nums whitespace-nowrap text-muted-foreground",
   "case-tree-directory-header":
-    "flex min-w-0 min-h-8 items-center gap-1.5 rounded-md px-1 text-sm text-muted-foreground cursor-pointer hover:bg-muted hover:text-foreground [&_>_svg]:shrink-0 [&_strong]:min-w-0 [&_strong]:truncate [&_strong]:font-semibold [&_>_span:last-child]:ml-auto [&_>_span:last-child]:text-xs [&_>_span:last-child]:whitespace-nowrap",
-  "case-tree-preview": "[&.ui-button]:size-8 [&.ui-button]:p-0",
+    "flex min-w-0 min-h-8 items-center gap-2 pe-2 text-sm text-foreground [&_>_svg]:shrink-0 [&_>_svg]:text-info [&_strong]:min-w-0 [&_strong]:truncate [&_strong]:font-semibold",
+  "case-tree-preview": "col-start-3 row-start-1 [&.ant-btn]:size-8 [&.ant-btn]:p-0",
   "inline-feedback":
     "border-b border-solid border-border py-2.5 px-4.5 bg-success/10 text-success text-xs [&.error]:border-destructive/10 [&.error]:bg-destructive/10 [&.error]:text-destructive",
   "list-filter-progress": "inline-flex items-center gap-2 text-muted-foreground text-xs",

@@ -20,6 +20,8 @@ var (
 	containerIDPattern    = regexp.MustCompile(`^[a-f0-9]{12,64}$`)
 )
 
+var ErrContainerProcessNotStarted = errors.New("container process has not started")
+
 func validateContainerPolicy(policy ContainerPolicy, spec Spec) error {
 	if !filepath.IsAbs(policy.RuntimeExecutable) {
 		return errors.New("container runtime executable must be an absolute path")
@@ -52,32 +54,39 @@ func validateContainerPolicy(policy ContainerPolicy, spec Spec) error {
 	return nil
 }
 
+type containerExecution struct {
+	command         Command
+	idFile          string
+	environmentFile string
+	workspace       string
+}
+
+func containerRuntimeEnvironment() []string {
+	return []string{"PATH=/usr/bin:/bin"}
+}
+
 func containerCommand(
 	spec Spec,
 	workspace string,
 	policy ContainerPolicy,
-) (Command, []string, func() error, error) {
+) (*containerExecution, error) {
 	if strings.Contains(workspace, ",") {
-		return Command{}, nil, nil, errors.New("container workspace path cannot contain a comma")
+		return nil, errors.New("container workspace path cannot contain a comma")
 	}
 	if err := requireRegularFile(policy.SeccompProfile); err != nil {
-		return Command{}, nil, nil, fmt.Errorf("validate container seccomp profile: %w", err)
+		return nil, fmt.Errorf("validate container seccomp profile: %w", err)
 	}
 	if err := requireExecutableFile(policy.RuntimeExecutable); err != nil {
-		return Command{}, nil, nil, fmt.Errorf("validate container runtime: %w", err)
+		return nil, fmt.Errorf("validate container runtime: %w", err)
 	}
 	temporaryDirectory := filepath.Dir(workspace)
 	environmentFile, err := writeContainerEnvironment(temporaryDirectory, spec.Environment)
 	if err != nil {
-		return Command{}, nil, nil, err
+		return nil, err
 	}
 	containerIDFile, err := reserveContainerIDFile(temporaryDirectory)
 	if err != nil {
-		_ = os.Remove(environmentFile)
-		return Command{}, nil, nil, err
-	}
-	cleanup := func() error {
-		return cleanupContainer(policy.RuntimeExecutable, containerIDFile, environmentFile)
+		return nil, errors.Join(err, os.Remove(environmentFile))
 	}
 	workDirectory := "/workspace"
 	if spec.Command.CwdRelative != "" {
@@ -106,7 +115,60 @@ func containerCommand(
 		spec.Command.Executable,
 	}
 	arguments = append(arguments, spec.Command.Args...)
-	return Command{Executable: policy.RuntimeExecutable, Args: arguments}, []string{"PATH=/usr/bin:/bin"}, cleanup, nil
+	return &containerExecution{
+		command:         Command{Executable: policy.RuntimeExecutable, Args: arguments},
+		idFile:          containerIDFile,
+		environmentFile: environmentFile,
+		workspace:       workspace,
+	}, nil
+}
+
+func (container *containerExecution) cleanup() error {
+	return cleanupContainer(container.command.Executable, container.idFile, container.environmentFile)
+}
+
+func (container *containerExecution) processIdentity(ctx context.Context) (ProcessIdentity, error) {
+	rawID, err := os.ReadFile(container.idFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return ProcessIdentity{}, ErrContainerProcessNotStarted
+	}
+	if err != nil {
+		return ProcessIdentity{}, fmt.Errorf("read running container ID: %w", err)
+	}
+	id := strings.TrimSpace(string(rawID))
+	if !containerIDPattern.MatchString(id) {
+		return ProcessIdentity{}, errors.New("container runtime wrote an invalid container id")
+	}
+	inspectCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	command := exec.CommandContext(inspectCtx, container.command.Executable, "inspect", "--format", "{{.State.Pid}}", id)
+	command.Env = containerRuntimeEnvironment()
+	pidText, err := command.Output()
+	if err != nil {
+		return ProcessIdentity{}, fmt.Errorf("read container process PID: %w", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(pidText)))
+	if err != nil || pid < 0 {
+		return ProcessIdentity{}, errors.New("container runtime reported an invalid process PID")
+	}
+	if pid == 0 {
+		return ProcessIdentity{}, ErrContainerProcessNotStarted
+	}
+	identity, err := ReadProcessIdentity(pid)
+	if err != nil {
+		return ProcessIdentity{}, fmt.Errorf("read container process identity: %w", err)
+	}
+	// A runtime may report a PID in another namespace or on another host.
+	// Confirm this process sees the exact workspace bind-mounted for the attempt.
+	hostWorkspace, hostErr := os.Stat(container.workspace)
+	mountedWorkspace, mountErr := os.Stat(filepath.Join("/proc", strconv.Itoa(pid), "root", "workspace"))
+	if err := errors.Join(hostErr, mountErr); err != nil {
+		return ProcessIdentity{}, fmt.Errorf("verify container process workspace: %w", err)
+	}
+	if !os.SameFile(hostWorkspace, mountedWorkspace) {
+		return ProcessIdentity{}, errors.New("container process workspace does not match the attempt")
+	}
+	return identity, nil
 }
 
 func reserveContainerIDFile(directory string) (string, error) {
@@ -150,7 +212,7 @@ func forceRemoveContainer(runtimeExecutable, containerID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, runtimeExecutable, "rm", "--force", containerID)
-	command.Env = []string{"PATH=/usr/bin:/bin"}
+	command.Env = containerRuntimeEnvironment()
 	output, err := command.CombinedOutput()
 	if err == nil || containerAlreadyRemoved(output) {
 		return nil

@@ -42,16 +42,32 @@ func TestRunTerminatesProcessGroupOnTimeout(t *testing.T) {
 	spec.Limits.TimeoutMs = 25
 	spec.Limits.TerminationGraceMs = 10
 	started := time.Now()
+	observed, stopped := false, false
 
 	result, err := Run(context.Background(), spec, RunOptions{
 		DataDirectory: t.TempDir(),
 		Policy:        Policy{AllowedExecutables: []string{executable}},
+		ObserveProcess: func(process ProcessObservation) func() {
+			if _, err := ReadProcessUsage(process.Identity); err != nil {
+				t.Errorf("could not read observed process %d: %v", process.Identity.ProcessID, err)
+			}
+			observed = true
+			return func() {
+				stopped = true
+				if _, err := ReadProcessUsage(process.Identity); err == nil {
+					t.Error("process still live when its observation stopped")
+				}
+			}
+		},
 	})
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if result.Termination != "timeout" {
 		t.Fatalf("Termination = %q, want timeout", result.Termination)
+	}
+	if !observed || !stopped {
+		t.Fatal("process observation did not follow the child process lifetime")
 	}
 	if time.Since(started) > time.Second {
 		t.Fatal("timed out helper was not terminated promptly")

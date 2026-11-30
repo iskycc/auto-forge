@@ -84,6 +84,9 @@ func TestClientRegistersAndSendsAuthenticatedHeartbeat(t *testing.T) {
 			if heartbeat.ResourceSnapshot == nil || heartbeat.ResourceSnapshot.Disk == nil || heartbeat.ResourceSnapshot.Disk.Path != "/agent-data" || heartbeat.ResourceSnapshot.Disk.AvailableBytes != 0 || heartbeat.ResourceSnapshot.Disk.TotalBytes != 100<<30 {
 				t.Errorf("heartbeat lost full data filesystem capacity: %+v", heartbeat.ResourceSnapshot)
 			}
+			if heartbeat.CaseProcesses == nil || len(*heartbeat.CaseProcesses) != 1 || (*heartbeat.CaseProcesses)[0].ProcessID != 42 {
+				t.Errorf("heartbeat lost its live case process report: %+v", heartbeat.CaseProcesses)
+			}
 			if len(heartbeat.CachedBatchIDs) != 1 || heartbeat.CachedBatchIDs[0] != "batch-1" {
 				t.Errorf("heartbeat cachedBatchIds = %v, want [batch-1]", heartbeat.CachedBatchIDs)
 			}
@@ -111,6 +114,7 @@ func TestClientRegistersAndSendsAuthenticatedHeartbeat(t *testing.T) {
 	}
 	snapshot := &metrics.Snapshot{MemoryTotalBytes: 10 << 30, MemoryAvailableBytes: 7 << 30, MemoryExecutionCreditBytes: 1 << 30, CPUUtilizationPercent: 20, MemoryUtilizationPercent: 30, LoadAverage1m: 0.5, LogicalCPUCount: 4, ObservedAt: "2026-08-09T00:00:00Z"}
 	snapshot.Disk = &metrics.DiskCapacity{Path: "/agent-data", TotalBytes: 100 << 30, AvailableBytes: 0}
+	processes := []caseProcessReport{{AttemptID: "attempt-1", ProcessID: 42, State: "waiting"}}
 	heartbeat, err := client.Heartbeat(
 		context.Background(),
 		identity,
@@ -119,6 +123,7 @@ func TestClientRegistersAndSendsAuthenticatedHeartbeat(t *testing.T) {
 		1,
 		snapshot,
 		[]string{"batch-1"},
+		&processes,
 	)
 	if err != nil {
 		t.Fatalf("Heartbeat() error = %v", err)
@@ -218,6 +223,7 @@ func TestClientReturnsStableErrorForRevokedRunnerCredential(t *testing.T) {
 		testConfiguration(t, server.URL),
 		buildinfo.Info{Version: "0.2.2"},
 		0,
+		nil,
 		nil,
 		nil,
 	)

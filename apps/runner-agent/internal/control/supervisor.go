@@ -48,6 +48,7 @@ type attemptSupervisor struct {
 	claimCancel          context.CancelFunc
 	claimWake            chan struct{}
 	threadDiagnosticSlot chan struct{}
+	caseProcessMetrics   *attemptProcessMetrics
 	runExecution         func(context.Context, executor.Spec, executor.RunOptions) (executor.Result, error)
 }
 
@@ -62,6 +63,7 @@ func newAttemptSupervisor(client *Client, identity Identity, configuration confi
 		cancellations:        make(map[string]context.CancelFunc),
 		claimWake:            make(chan struct{}, 1),
 		threadDiagnosticSlot: make(chan struct{}, 1),
+		caseProcessMetrics:   newAttemptProcessMetrics(),
 		runExecution:         executor.Run,
 	}
 }
@@ -503,6 +505,12 @@ func (supervisor *attemptSupervisor) runTestNG(
 			}
 			supervisor.startTimeoutDiagnostics(timeoutDiagnostics, identity, claimed, collector, startupStartedAt)
 			return recordAttemptStartupStage(collector, "process_created", startupStartedAt)
+		},
+		ObserveProcess: func(process executor.ProcessObservation) func() {
+			if supervisor.caseProcessMetrics == nil {
+				return nil
+			}
+			return supervisor.caseProcessMetrics.start(ctx, claimed.Assignment.AttemptID, process)
 		},
 		LogSink: func(chunk executor.LogChunk) error {
 			timeoutDiagnostics.observeOutput(chunk)

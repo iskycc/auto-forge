@@ -12,6 +12,7 @@ import {
 import { freshRunnerBootstrapToken } from "./support/runner-bootstrap";
 import { expectUiIntegrity } from "./support/ui-guard";
 import { openHistoryFixtureConnection } from "./support/history-fixture-connection";
+import { configureTaskExecution } from "./support/task-execution";
 
 test("TestNG directories remain browsable during a running task and a deferred refresh", async ({
   page,
@@ -172,28 +173,10 @@ test("TestNG directories remain browsable during a running task and a deferred r
       })
     ).status,
   ).toBe(200);
-  const saved = await browserJson<{ revision: number; policy: Record<string, unknown> }>(
-    page,
-    `/api/v1/case-suites/${suite.body.id}`,
-  );
-  expect(
-    (
-      await browserJson(page, `/api/v1/case-suites/${suite.body.id}`, {
-        method: "PATCH",
-        body: {
-          expectedRevision: saved.body.revision,
-          policy: {
-            ...saved.body.policy,
-            concurrency: 4,
-            retryLimit: 0,
-            runnerIds: [runner.runnerId],
-            runnerGroupId: "",
-            adapter: { ...(saved.body.policy.adapter as Record<string, unknown>), enabled: false },
-          },
-        },
-      })
-    ).status,
-  ).toBe(200);
+  await configureTaskExecution(page, suite.body.id, runner.runnerId, {
+    concurrency: 4,
+    retryLimit: 0,
+  });
   const batch = await browserJson<{ id: string }>(page, "/api/v1/run-batches", {
     method: "POST",
     body: { suiteId: suite.body.id },
@@ -299,9 +282,12 @@ test("TestNG directories remain browsable during a running task and a deferred r
       });
     });
     await page.reload();
-    await expect(page.getByText("当前显示上次完整目录", { exact: false })).toBeVisible({
-      timeout: 15000,
-    });
+    const staleNotice = page.getByRole("status").filter({ hasText: "当前显示上次完整目录" });
+    await expect(staleNotice).toBeVisible({ timeout: 15000 });
+    const noticeBounds = (await staleNotice.boundingBox())!;
+    const directoryPane = page.getByRole("region", { name: "用例目录工作区", exact: true });
+    const directoryBounds = (await directoryPane.boundingBox())!;
+    expect(directoryBounds.y - (noticeBounds.y + noticeBounds.height)).toBeCloseTo(12, 0);
     const folder = page.locator(".case-directory-tree > .case-tree-children > .ui-disclosure");
     await expect(folder).toBeVisible();
     if ((await folder.getAttribute("data-open")) !== "true")

@@ -6,6 +6,27 @@ and known limitations.
 
 ## Unreleased
 
+## 1.23.18 - 2026-11-30
+
+### Added
+
+- 执行节点新增“用例进程”，显示正在运行的 TestNG 和 DDT 用例、批次、轮次、PID、平均 CPU 和平均常驻内存。Runner Agent 在进程启动后 5 秒首采，此后每 25 秒采样，随现有心跳上报。
+
+### Changed
+
+- 优化 TestNG 用例目录的展开层级、文件夹数量和预览行对齐；统一“开始执行”弹窗各区域的留白与字段间距。
+
+### Compatibility
+
+- Lite 与 Full 均可使用。无需数据库迁移或配置改动。进程指标需要升级 Runner Agent，旧 Agent 仍可连接和执行用例。容器模式需要宿主机能读取容器主进程。
+- 离线资产包含 amd64、arm64 后端镜像和部署包。每份镜像内置两个架构的 Runner Agent。
+
+### Verification
+
+- Web 生产构建、39 项相关 Vitest、12 项发布工作流检查、Runner Go 测试及竞态检查通过。真实 Docker 进程采样与 Linux amd64、arm64 Agent 静态构建通过。
+- Lite 和 Full Playwright 验证了节点进程弹窗与终态移除，Lite 另验证现有节点监控、TestNG 目录和执行弹窗。已审查 1024×768 与 1536×960 的亮色、深色界面。
+- 本次采用快速发布路径。Release 保留双架构构建、镜像启动、SBOM、签名和资产校验。未运行完整标准 CI、Release checks 和发布后验收。
+
 ## 1.23.17 - 2026-11-28
 
 ### Changed

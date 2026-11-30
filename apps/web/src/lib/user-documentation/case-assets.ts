@@ -25,7 +25,7 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
       nodes: [
         { title: "上传 JAR", detail: "核对项目范围" },
         { title: "扫描与确认", detail: "查看用例及警告" },
-        { title: "筛选与勾选", detail: "目录 · 搜索 · 清单" },
+        { title: "筛选与勾选", detail: "展开目录 · 核对数量" },
         { title: "加入任务", detail: "核对数量并填写原因" },
       ],
     },
@@ -50,6 +50,7 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
         id: "selection",
         title: "浏览目录与按清单选择",
         paragraphs: [
+          "展开文件夹后，可沿左侧缩进和层级线查看下级目录与用例。文件夹右侧显示用例总数，点击用例右侧的眼睛按钮可在当前页预览。",
           "用例目录按展开层级加载；折叠目录不会把所有后代一次铺开。搜索用于定位当前范围内的用例，文件夹整选与全选搜索结果不局限于当前屏幕已经展开的行。",
           "“导入用例”清单选择用于匹配平台中已有用例，不会凭路径创建新用例。普通用例优先使用完整类路径；先解析并预览，再核对匹配、未匹配及重复项。",
         ],

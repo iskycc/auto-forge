@@ -66,15 +66,16 @@ type rotateCredentialResponse struct {
 }
 
 type heartbeatRequest struct {
-	SchemaVersion    int               `json:"schemaVersion"`
-	BusySlots        int               `json:"busySlots"`
-	Labels           []string          `json:"labels"`
-	Capabilities     []string          `json:"capabilities"`
-	MaxConcurrency   int               `json:"maxConcurrency"`
-	AgentVersion     string            `json:"agentVersion"`
-	TerminalEnabled  bool              `json:"terminalEnabled"`
-	ResourceSnapshot *metrics.Snapshot `json:"resourceSnapshot,omitempty"`
-	CachedBatchIDs   []string          `json:"cachedBatchIds,omitempty"`
+	SchemaVersion    int                  `json:"schemaVersion"`
+	BusySlots        int                  `json:"busySlots"`
+	Labels           []string             `json:"labels"`
+	Capabilities     []string             `json:"capabilities"`
+	MaxConcurrency   int                  `json:"maxConcurrency"`
+	AgentVersion     string               `json:"agentVersion"`
+	TerminalEnabled  bool                 `json:"terminalEnabled"`
+	ResourceSnapshot *metrics.Snapshot    `json:"resourceSnapshot,omitempty"`
+	CachedBatchIDs   []string             `json:"cachedBatchIds,omitempty"`
+	CaseProcesses    *[]caseProcessReport `json:"caseProcesses,omitempty"`
 }
 
 type HeartbeatResponse struct {
@@ -199,6 +200,7 @@ func (client *Client) Heartbeat(
 	busySlots int,
 	snapshot *metrics.Snapshot,
 	cachedBatchIDs []string,
+	caseProcesses *[]caseProcessReport,
 ) (HeartbeatResponse, error) {
 	request := heartbeatRequest{
 		SchemaVersion:    protocolVersion,
@@ -210,6 +212,7 @@ func (client *Client) Heartbeat(
 		TerminalEnabled:  configuration.Terminal.Enabled,
 		ResourceSnapshot: snapshot,
 		CachedBatchIDs:   append([]string(nil), cachedBatchIDs...),
+		CaseProcesses:    caseProcesses,
 	}
 	var response HeartbeatResponse
 	path := fmt.Sprintf("/api/v1/runner-agents/%s/heartbeat", url.PathEscape(identity.RunnerID))

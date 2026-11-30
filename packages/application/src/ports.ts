@@ -5,6 +5,7 @@ import type {
   CaseSuiteMemberChange,
   CaseSuiteMemberKind,
   CaseSuiteMembershipPage,
+  RunnerCaseProcessContext,
 } from "@autoforge/contracts";
 import type {
   RuntimeAssetUsageQuery,
@@ -1583,6 +1584,10 @@ export interface RunnerRepository {
     query: { afterId?: string; limit: number },
   ): Promise<{ items: Runner[]; nextCursor?: string }>;
   resourceSamples(runnerId: string, since: string, until: string): Promise<RunnerResourceSample[]>;
+  caseProcessContexts(
+    runnerId: string,
+    attemptIds: readonly string[],
+  ): Promise<RunnerCaseProcessContext[]>;
   register(record: RegisterRunnerRecord): Promise<Runner | null>;
   findByCredentialHash(credentialHash: string, now: string): Promise<Runner | null>;
   heartbeat(input: {

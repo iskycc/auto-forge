@@ -2,7 +2,12 @@ import {
   listRejectedContactsQuery,
   recordRejectedContactQuery,
 } from "./runner-rejected-contact-query";
-import { runnerRejectedContactsPageSchema, type RunnerRejectedContact } from "@autoforge/contracts";
+import {
+  runnerRejectedContactsPageSchema,
+  type RunnerCaseProcessContext,
+  type RunnerRejectedContact,
+} from "@autoforge/contracts";
+import { runnerCaseProcessQuery } from "./runner-case-process-query";
 import { runnerPurgeValues } from "./runner-purge";
 import type { RunnerResourceSample } from "@autoforge/domain";
 import {
@@ -138,6 +143,13 @@ export class SqliteRunnerRepository implements RunnerRepository {
         ORDER BY observed_at LIMIT 360`,
       )
       .all(runnerId, since, until) as RunnerResourceSample[];
+  }
+
+  async caseProcessContexts(runnerId: string, attemptIds: readonly string[]) {
+    if (!attemptIds.length) return [];
+    return this.handle.db.all<RunnerCaseProcessContext>(
+      runnerCaseProcessQuery(runnerId, attemptIds),
+    );
   }
 
   async heartbeat(input: {

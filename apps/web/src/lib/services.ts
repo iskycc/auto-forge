@@ -97,6 +97,7 @@ import {
   RoundRecoveryConfigurationInspector,
   RoundRecoveryService,
   RunnerControlService,
+  RunnerCaseProcessService,
   RunnerInstallationProfileService,
   RunnerGroupService,
   WebhookNotificationService,
@@ -908,6 +909,7 @@ async function createPlatformServices() {
     runnerInstallationProfileRepository,
     deletedRunnerContacts,
   );
+  const runnerCaseProcesses = new RunnerCaseProcessService(cache, runners);
   const platformOperations = new PlatformOperationsService(
     operationsRepository,
     clock,
@@ -1392,6 +1394,7 @@ async function createPlatformServices() {
     executions,
     identityAccess,
     runnerControl,
+    runnerCaseProcesses,
     deletedRunnerContacts,
     runnerGroups,
     runnerAgentInstaller,

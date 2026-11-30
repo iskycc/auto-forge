@@ -21,6 +21,7 @@ export * from "./ddt-association-transfer";
 export * from "./ddt-recycle";
 export * from "./ddt-import-progress";
 export * from "./runner-group";
+export * from "./runner-case-processes";
 export * from "./case-suite-activity";
 export * from "./case-suite-membership";
 export * from "./case-suite-pins";

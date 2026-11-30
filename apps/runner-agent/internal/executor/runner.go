@@ -19,6 +19,7 @@ type RunOptions struct {
 	ResourcePolicy   ResourcePolicy
 	PrepareWorkspace func(string) error
 	ProcessStarted   func(ProcessIdentity) error
+	ObserveProcess   func(ProcessObservation) func()
 	LogSink          func(LogChunk) error
 }
 
@@ -28,6 +29,12 @@ type RunOptions struct {
 type ProcessIdentity struct {
 	ProcessID      int    `json:"processId"`
 	StartTimeTicks uint64 `json:"startTimeTicks"`
+}
+
+type ProcessObservation struct {
+	Identity        ProcessIdentity
+	StartedAt       time.Time
+	ResolveIdentity func(context.Context) (ProcessIdentity, error)
 }
 
 type LogChunk struct {
@@ -101,23 +108,21 @@ func Run(ctx context.Context, spec Spec, options RunOptions) (result Result, ret
 	}()
 	effectiveCommand := spec.Command
 	effectiveEnvironment := commandEnvironment(spec.Environment)
-	containerCleanup := func() error { return nil }
+	var container *containerExecution
 	if spec.Isolation == "container" {
-		effectiveCommand, effectiveEnvironment, containerCleanup, err = containerCommand(
-			spec,
-			workspace,
-			options.Policy.Container,
-		)
+		container, err = containerCommand(spec, workspace, options.Policy.Container)
 		if err != nil {
 			return Result{}, err
 		}
+		effectiveCommand = container.command
+		effectiveEnvironment = containerRuntimeEnvironment()
 		workingDirectory = workspace
+		defer func() {
+			if cleanupErr := container.cleanup(); cleanupErr != nil {
+				returnErr = errors.Join(returnErr, cleanupErr)
+			}
+		}()
 	}
-	defer func() {
-		if cleanupErr := containerCleanup(); cleanupErr != nil {
-			returnErr = errors.Join(returnErr, cleanupErr)
-		}
-	}()
 	command, handshake, err := resourceCommand(
 		effectiveCommand,
 		effectiveEnvironment,
@@ -148,9 +153,11 @@ func Run(ctx context.Context, spec Spec, options RunOptions) (result Result, ret
 	if err := command.Start(); err != nil {
 		return Result{}, fmt.Errorf("start executable %q: %w", effectiveCommand.Executable, err)
 	}
-	if options.ProcessStarted != nil {
-		identity, identityErr := ReadProcessIdentity(command.Process.Pid)
-		if identityErr == nil {
+	var identity ProcessIdentity
+	if options.ProcessStarted != nil || options.ObserveProcess != nil {
+		var identityErr error
+		identity, identityErr = ReadProcessIdentity(command.Process.Pid)
+		if identityErr == nil && options.ProcessStarted != nil {
 			identityErr = options.ProcessStarted(identity)
 		} else if errors.Is(identityErr, os.ErrNotExist) {
 			// The command exited before /proc could be sampled. There is no
@@ -176,6 +183,17 @@ func Run(ctx context.Context, spec Spec, options RunOptions) (result Result, ret
 	}
 
 	executionStarted := time.Now()
+	var stopObserving func()
+	if options.ObserveProcess != nil {
+		observation := ProcessObservation{Identity: identity, StartedAt: executionStarted}
+		if container != nil {
+			// The identity used for attempt recovery belongs to the host CLI.
+			// Resolve the actual JVM independently for resource observation.
+			observation.Identity = ProcessIdentity{}
+			observation.ResolveIdentity = container.processIdentity
+		}
+		stopObserving = options.ObserveProcess(observation)
+	}
 	executionContext, cancel := context.WithDeadline(ctx, executionStarted.Add(time.Duration(spec.Limits.TimeoutMs)*time.Millisecond))
 	defer cancel()
 	processContext, resourceCancel := context.WithCancel(executionContext)
@@ -192,6 +210,9 @@ func Run(ctx context.Context, spec Spec, options RunOptions) (result Result, ret
 		}()
 	}
 	waitErr, termination := waitForProcess(processContext, command, terminationGracePeriod(spec.Limits), resourceScope, logSilence, executionStarted)
+	if stopObserving != nil {
+		stopObserving()
+	}
 	stopMonitor()
 	resourceCancel()
 	finishedAt := time.Now().UTC()

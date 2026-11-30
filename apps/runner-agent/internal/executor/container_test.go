@@ -1,11 +1,38 @@
 package executor
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestContainerProcessIdentityRejectsPIDOutsideAttemptWorkspace(t *testing.T) {
+	root := t.TempDir()
+	id := strings.Repeat("a", 64)
+	runtimePath := filepath.Join(root, "docker")
+	runtimeScript := fmt.Sprintf("#!/bin/sh\n[ \"$1 $2 $3 $4\" = 'inspect --format {{.State.Pid}} %s' ] || exit 1\nprintf '%%s\\n' %d\n", id, os.Getpid())
+	if err := os.WriteFile(runtimePath, []byte(runtimeScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	container := &containerExecution{
+		command:   Command{Executable: runtimePath},
+		idFile:    filepath.Join(root, "attempt.cid"),
+		workspace: root,
+	}
+	if _, err := container.processIdentity(context.Background()); !errors.Is(err, ErrContainerProcessNotStarted) {
+		t.Fatalf("expected pending runtime before it writes the container ID, got %v", err)
+	}
+	if err := os.WriteFile(container.idFile, []byte(id+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := container.processIdentity(context.Background()); err == nil || !strings.Contains(err.Error(), "workspace") {
+		t.Fatalf("expected host PID to be rejected, got %v", err)
+	}
+}
 
 func TestContainerCommandAppliesMandatoryIsolationFlags(t *testing.T) {
 	root := t.TempDir()
@@ -41,12 +68,12 @@ func TestContainerCommandAppliesMandatoryIsolationFlags(t *testing.T) {
 		SeccompProfile:    seccompPath,
 		User:              "10001:10001",
 	}
-	command, environment, cleanup, err := containerCommand(spec, workspace, policy)
+	container, err := containerCommand(spec, workspace, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cleanup()
-	joined := strings.Join(command.Args, " ")
+	defer container.cleanup()
+	joined := strings.Join(container.command.Args, " ")
 	for _, required := range []string{
 		"--cidfile=" + filepath.Join(root, ".autoforge-container-id-"),
 		"--network=none",
@@ -71,7 +98,7 @@ func TestContainerCommandAppliesMandatoryIsolationFlags(t *testing.T) {
 	if strings.Contains(joined, "redacted-value") {
 		t.Fatal("secret environment value leaked into process arguments")
 	}
-	if len(environment) != 1 || environment[0] != "PATH=/usr/bin:/bin" {
+	if environment := containerRuntimeEnvironment(); len(environment) != 1 || environment[0] != "PATH=/usr/bin:/bin" {
 		t.Fatalf("unexpected runtime environment: %#v", environment)
 	}
 }

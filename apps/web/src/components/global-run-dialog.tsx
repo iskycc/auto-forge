@@ -455,7 +455,9 @@ export function GlobalRunDialog({
           </header>
 
           {loading ? (
-            <LoadingState compact label="正在读取执行配置" />
+            <div className="global-run-loading px-6 py-4">
+              <LoadingState compact label="正在读取执行配置" />
+            </div>
           ) : (
             <form
               className={cn("global-run-form", globalRunDialogStyles["global-run-form"])}
@@ -484,6 +486,7 @@ export function GlobalRunDialog({
                   </div>
                   <Segmented
                     label="执行内容类型"
+                    className="justify-self-start"
                     value={runKind}
                     onChange={setRunKind}
                     options={[
@@ -849,6 +852,8 @@ export function GlobalRunDialog({
                               value={adapterTestName}
                             />
                           </label>
+                        </div>
+                        <div className="border-t border-border pt-3">
                           <EnvironmentAddressesField
                             purpose="execution"
                             addresses={environmentAddresses}
@@ -1008,11 +1013,7 @@ export function GlobalRunDialog({
                 {error ? (
                   <Notice
                     tone="error"
-                    className={cn(
-                      "form-error global-run-error",
-                      uiPatterns["form-error"],
-                      globalRunDialogStyles["global-run-error"],
-                    )}
+                    className={cn("form-error global-run-error mb-4", uiPatterns["form-error"])}
                     role="alert"
                   >
                     {error}
@@ -1176,45 +1177,40 @@ function formatCountdown(totalSeconds: number): string {
 }
 
 const globalRunDialogStyles = {
-  "adapter-address-field": "[grid-column:span_2]",
-  "adapter-run-fields": "grid gap-3 grid-cols-2",
+  "adapter-run-fields": "grid grid-cols-2 gap-3",
   "delay-presets":
-    "flex flex-wrap [align-content:center] gap-1.5 [&_button]:min-h-8 [&_button]:px-2.5 [&_button]:[border-color:color-mix(in_srgb,_var(--info)_16%,_var(--border))] [&_button]:[background:color-mix(in_srgb,_var(--card)_86%,_transparent)] [&_button]:text-xs",
+    "flex min-w-0 flex-wrap items-center gap-2 [&_button]:min-h-8 [&_button]:px-3 [&_button]:text-xs",
   "delay-start-panel":
-    "grid grid-cols-[180px_minmax(0,_1fr)] gap-[9px_12px] border border-solid border-border rounded-lg p-[11px] bg-card",
+    "grid min-w-0 grid-cols-[180px_minmax(0,1fr)] items-end gap-3 rounded-lg border border-border bg-muted/40 p-3",
   "delay-start-preview":
-    "grid col-span-full grid-cols-[auto_minmax(0,_1fr)_auto] items-center gap-[9px] border-t border-solid border-transparent pt-[9px] text-info [&_span]:grid [&_span]:gap-px [&_small]:text-muted-foreground [&_small]:text-xs [&_small]:[text-transform:uppercase] [&_small]:tracking-normal [&_strong]:text-foreground [&_strong]:text-sm [&_em]:rounded-full [&_em]:py-[5px] [&_em]:px-[9px] [&_em]:bg-card [&_em]:text-info [&_em]:text-xs [&_em]:[font-style:normal] [&_em]:font-semibold [&_em]:whitespace-nowrap",
-  "delay-time-fields": "grid grid-cols-2 gap-2 [&_.field-stack]:mt-0",
+    "col-span-full grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 border-t border-border pt-3 text-info [&_span]:grid [&_small]:text-xs [&_small]:text-muted-foreground [&_strong]:text-sm [&_strong]:text-foreground [&_em]:rounded-md [&_em]:bg-info/10 [&_em]:px-2 [&_em]:py-1 [&_em]:text-xs [&_em]:not-italic [&_em]:font-semibold [&_em]:whitespace-nowrap",
+  "delay-time-fields": "grid grid-cols-2 gap-2",
   "execution-config-summary":
     "grid grid-cols-2 gap-3 m-0 [&_>_div]:min-w-0 [&_>_div]:border [&_>_div]:border-solid [&_>_div]:border-border [&_>_div]:rounded-lg [&_>_div]:p-3 [&_>_div]:bg-muted [&_dt]:text-muted-foreground [&_dt]:text-sm [&_dd]:[margin:4px_0_0] [&_dd]:font-semibold [&_dd]:[overflow-wrap:anywhere]",
   // The fixed frame must not scroll when focus moves; only the form body owns scrolling.
   "global-run-dialog":
-    'flex w-[min(900px,_calc(100dvw_-_36px))] h-[min(760px,_calc(100dvh_-_36px))] min-h-0 max-h-[calc(100dvh_-_36px)] flex-col overflow-clip border border-solid border-border rounded-xl bg-card shadow-lg [&_.segmented-control_button[aria-pressed="true"]]:border-info/10 [&_.segmented-control_button[aria-pressed="true"]]:bg-card [&_.segmented-control_button[aria-pressed="true"]]:text-info [&_.segmented-control_button[aria-pressed="true"]]:shadow-lg [&_.delay-time-fields_.field-stack]:mt-0 [&_.field-stack]:mt-[11px]',
+    "flex w-[min(900px,_calc(100dvw_-_36px))] h-[min(760px,_calc(100dvh_-_36px))] min-h-0 max-h-[calc(100dvh_-_36px)] flex-col overflow-clip border border-solid border-border rounded-xl bg-card shadow-lg",
   "global-run-dialog-actions":
-    "flex [flex:0_0_auto] justify-end gap-[9px] border-t border-solid border-border py-[13px] px-5.5 bg-card",
+    "flex shrink-0 justify-end gap-2 border-t border-border bg-card px-6 py-3",
   "global-run-dialog-header":
-    "flex [flex:0_0_auto] items-start justify-between gap-6 border-b border-solid border-border [padding:20px_22px_17px] bg-card [&_h2]:[margin:4px_0_3px] [&_h2]:text-2xl [&_h2]:tracking-normal [&_p]:m-0 [&_p]:text-muted-foreground [&_p]:text-xs",
-  "global-run-error": "[margin:13px_0_0]",
-  "global-run-fields": "grid gap-3 grid-cols-4 max-[1181px]:grid-cols-2",
+    "flex shrink-0 items-start justify-between gap-4 border-b border-border bg-card px-6 py-4 [&_h2]:m-0 [&_h2]:text-2xl [&_h2]:font-semibold [&_p]:mt-1 [&_p]:mb-0 [&_p]:text-xs [&_p]:text-muted-foreground",
+  "global-run-fields": "grid grid-cols-2 gap-3",
   "global-run-form": "flex [flex:1_1_auto] min-h-0 flex-col overflow-hidden",
-  "global-run-form-content": "[flex:1_1_auto] min-h-0 overflow-y-auto py-0 px-5.5",
+  "global-run-form-content": "[flex:1_1_auto] min-h-0 overflow-y-auto px-6 py-1",
   "global-run-runner":
     "grid grid-cols-[auto_minmax(0,_1fr)_auto] items-center gap-2 min-h-13.5 border border-solid border-border rounded-lg py-2 px-2.5 bg-muted cursor-pointer [&.selected]:border-muted [&.selected]:bg-info/10 [&.selected]:text-info [&.disabled]:cursor-not-allowed [&.disabled]:opacity-52 [&_>_span]:flex [&_>_span]:min-w-0 [&_>_span]:flex-col [&_>_span]:gap-0.5 [&_strong]:[overflow-wrap:anywhere] [&_strong]:whitespace-normal [&_strong]:text-foreground [&_strong]:text-xs [&_small]:[overflow-wrap:anywhere] [&_small]:whitespace-normal [&_small]:text-muted-foreground [&_small]:text-xs",
   "global-run-runner-grid":
-    "grid grid-cols-3 gap-2 max-h-[152px] overflow-y-auto mt-[11px] pr-[3px] max-[1440px]:grid-cols-2",
+    "grid max-h-[152px] grid-cols-3 gap-2 overflow-y-auto max-[1440px]:grid-cols-2",
   "global-run-start-step": "border-b-0",
-  "global-run-step":
-    "border-b border-solid border-border py-4.5 px-0 [&_>_.segmented-control]:mb-px",
+  "global-run-step": "grid min-w-0 gap-3 border-b border-border py-4",
   "global-run-step-title":
-    "flex items-start gap-[11px] mb-[13px] [&_>_span]:inline-grid [&_>_span]:w-[25px] [&_>_span]:h-[25px] [&_>_span]:[flex:0_0_25px] [&_>_span]:place-items-center [&_>_span]:rounded-md [&_>_span]:bg-info/10 [&_>_span]:text-info [&_>_span]:text-xs [&_>_span]:font-semibold [&_h3]:[margin:0_0_2px] [&_h3]:text-sm [&_p]:m-0 [&_p]:text-muted-foreground [&_p]:text-xs",
+    "flex min-w-0 items-start gap-3 [&_>_span]:inline-grid [&_>_span]:size-6 [&_>_span]:shrink-0 [&_>_span]:place-items-center [&_>_span]:rounded-md [&_>_span]:bg-info/10 [&_>_span]:text-xs [&_>_span]:font-semibold [&_>_span]:text-info [&_h3]:m-0 [&_h3]:text-sm [&_h3]:font-semibold [&_p]:m-0 [&_p]:text-xs [&_p]:leading-5 [&_p]:text-muted-foreground",
   "global-run-trigger": "min-h-9.5 px-3.5 shadow-xs",
   "immediate-start-note":
-    "m-0 border border-solid border-border rounded-lg py-[11px] px-[13px] bg-muted text-muted-foreground text-xs",
+    "m-0 rounded-lg border border-border bg-muted/40 p-3 text-xs leading-5 text-muted-foreground",
 
   "single-case-picker": "grid gap-3 grid-cols-[minmax(0,_0.7fr)_minmax(0,_1.3fr)]",
   "single-ddt-run-selection": "grid gap-2 [overflow-wrap:anywhere] [&_p]:m-0",
-  "single-run-advanced":
-    "mt-[13px] border border-solid border-border rounded-lg [padding:0_13px_13px] bg-muted",
-  "start-mode-layout":
-    "grid grid-cols-[210px_minmax(0,_1fr)] items-start gap-3.5 max-[1181px]:grid-cols-[1fr]",
+  "single-run-advanced": "grid min-w-0 gap-3 rounded-lg border border-border bg-muted/40 p-3",
+  "start-mode-layout": "grid min-w-0 grid-cols-[210px_minmax(0,1fr)] items-start gap-3",
 } as const;

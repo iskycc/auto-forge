@@ -99,7 +99,7 @@ export function CachedCaseDirectory({
         <Notice
           tone="error"
           className={cn(
-            "inline-feedback error",
+            "inline-feedback error mb-3",
             cachedCaseDirectoryStyles["inline-feedback"],
             uiPatterns["error"],
           )}
@@ -112,13 +112,17 @@ export function CachedCaseDirectory({
         </Notice>
       ) : null}
       {result.loading && !result.projection ? (
-        <LoadingStateMessage role="status">
+        <LoadingStateMessage className="mb-3" role="status">
           正在后台准备当前范围，完成后自动显示。
         </LoadingStateMessage>
       ) : null}
-      {progress ? <p role="status">{progress}</p> : null}
+      {progress ? (
+        <p className="mb-3" role="status">
+          {progress}
+        </p>
+      ) : null}
       {result.refreshing && !result.error ? (
-        <Notice tone="info" role="status">
+        <Notice className="mb-3" tone="info" role="status">
           当前显示上次完整目录，正在后台更新；可继续查看用例详情，更新完成后恢复批量选择。
         </Notice>
       ) : null}

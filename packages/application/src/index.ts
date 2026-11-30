@@ -22,6 +22,7 @@ export * from "./failure-analysis-sheet";
 export * from "./manage-identity-access";
 export * from "./manage-project-structure";
 export * from "./manage-runners";
+export * from "./runner-case-processes";
 export * from "./manage-webhooks";
 export * from "./run-round-recovery";
 export * from "./manage-runner-installation-profiles";

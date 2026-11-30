@@ -123,6 +123,7 @@ func Run(ctx context.Context, configuration config.Config, info buildinfo.Info, 
 			}
 			resourceSnapshot = &collected
 		}
+		caseProcesses := supervisor.caseProcessMetrics.snapshot()
 		response, heartbeatErr := client.Heartbeat(
 			ctx,
 			identity,
@@ -131,6 +132,7 @@ func Run(ctx context.Context, configuration config.Config, info buildinfo.Info, 
 			supervisor.BusySlots(),
 			resourceSnapshot,
 			supervisor.CachedBatchIDs(),
+			&caseProcesses,
 		)
 		if heartbeatErr != nil {
 			if ctx.Err() != nil {
@@ -220,7 +222,7 @@ func ensureIdentityAccepted(
 	info buildinfo.Info,
 	diagnostics io.Writer,
 ) (Identity, time.Duration, string, error) {
-	heartbeat, heartbeatErr := client.Heartbeat(ctx, identity, configuration, info, 0, nil, nil)
+	heartbeat, heartbeatErr := client.Heartbeat(ctx, identity, configuration, info, 0, nil, nil, nil)
 	if heartbeatErr == nil {
 		return identity, heartbeatInterval(heartbeat.HeartbeatIntervalSecond), heartbeat.TerminalConnectionToken, nil
 	}

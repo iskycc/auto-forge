@@ -10,12 +10,14 @@ import { Clock3, Search, Server, ShieldCheck } from "lucide-react";
 import {
   assessRunnerCompatibility,
   hasPermission,
+  hasPermissionInAnyScope,
   isAgentUpdateAvailable,
   type RunBatch,
   type Runner,
 } from "@autoforge/domain";
 
 import { RunnerTelemetryButton } from "@/components/runner-telemetry-dialog";
+import { RunnerCaseProcessesButton } from "@/components/runner-case-processes-dialog";
 import { RunnerDiskAlerts, RunnerDiskStatus } from "@/components/runner-disk-alerts";
 import { RunnerAdminActions } from "@/components/runner-admin-actions";
 import { RunnerAgentInstaller } from "@/components/runner-agent-installer";
@@ -56,6 +58,7 @@ export default async function RunnersPage({
 }) {
   const identity = await requirePageAnyPermission(["runner.read"]);
   const canManage = hasPermission(identity, "runner.manage", DEFAULT_PROJECT_ID);
+  const canReadCaseProcesses = hasPermissionInAnyScope(identity, "run.read");
   const services = await getPlatformServices();
   const timeZone = services.configurationStore.read().web.timeZone;
   const parameters = await searchParams;
@@ -365,6 +368,9 @@ export default async function RunnersPage({
                       </Badge>
                     ) : null}
                     <RunnerTelemetryButton runnerId={runner.id} runnerName={runner.name} />
+                    {canReadCaseProcesses ? (
+                      <RunnerCaseProcessesButton runnerId={runner.id} runnerName={runner.name} />
+                    ) : null}
                     <RunnerTerminal
                       runnerId={runner.id}
                       runnerName={runner.name}

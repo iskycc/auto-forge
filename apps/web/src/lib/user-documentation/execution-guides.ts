@@ -43,7 +43,7 @@ export const executionGuides: readonly DocumentationArticle[] = [
           {
             title: "核对本次配置",
             detail:
-              "检查选中的任务、用例数量和“本次执行环境 IP”；需要多 IP 时逐项添加输入框。统一使用 CoTest Adapter，无需勾选开关，仍需准备版本执行依赖。",
+              "依次核对执行内容、配置和开始时间。任务模式查看“本次执行环境 IP”；单用例模式在执行策略中查看 Adapter 和环境 IP。需要多 IP 时逐项填写。平台统一使用 CoTest Adapter，请在对应版本中准备执行依赖。",
           },
           {
             title: "提交并观察",

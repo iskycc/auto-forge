@@ -55,6 +55,8 @@ import {
   type FailureCaseSuiteNameRow,
 } from "./failure-case-suite-name-query";
 import type { RunnerResourceSample } from "@autoforge/domain";
+import type { RunnerCaseProcessContext } from "@autoforge/contracts";
+import { runnerCaseProcessQuery } from "./runner-case-process-query";
 import {
   runPostgresTransaction,
   runPostgresDrizzleTransaction,
@@ -3532,6 +3534,16 @@ export class PostgresRunnerRepository implements RunnerRepository {
         WHERE runner_id = $1 AND observed_at >= $2 AND observed_at <= $3
         ORDER BY observed_at LIMIT 360`,
         [runnerId, since, until],
+      )
+    ).rows;
+  }
+
+  async caseProcessContexts(runnerId: string, attemptIds: readonly string[]) {
+    if (!attemptIds.length) return [];
+    await this.ready();
+    return (
+      await this.handle.db.execute<RunnerCaseProcessContext>(
+        runnerCaseProcessQuery(runnerId, attemptIds),
       )
     ).rows;
   }

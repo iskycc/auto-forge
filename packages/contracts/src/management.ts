@@ -1,4 +1,5 @@
 import { caseSuiteMemberRemarkSchema } from "./case-suite-membership";
+import { runnerCaseProcessReportSchema } from "./runner-case-processes";
 import { z } from "zod";
 
 export const WEBHOOK_BODY_VARIABLES = [
@@ -788,6 +789,8 @@ export const runnerHeartbeatInputSchema = z.object({
   terminalEnabled: z.boolean(),
   /** Agent 本机仍可复用的批次目录；控制面返回其中不再可能派发任务的 ID。 */
   cachedBatchIds: z.array(z.string().trim().min(1).max(128)).max(1_024).optional(),
+  // Optional telemetry must never reject an otherwise valid liveness report.
+  caseProcesses: runnerCaseProcessReportSchema.optional().catch(undefined),
   resourceSnapshot: z
     .object({
       disk: runnerDiskCapacitySchema.optional(),

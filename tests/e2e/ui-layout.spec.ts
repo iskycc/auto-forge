@@ -3166,6 +3166,19 @@ test("global execution dialog covers and centers within the whole viewport", asy
     await dialog.getByRole("radio", { name: "用例任务", exact: true }).locator("..").click();
 
     await expectViewportDialog(backdrop, dialog, viewport);
+    const insets = await dialog
+      .locator(".global-run-dialog-header, .global-run-form-content, .global-run-dialog-actions")
+      .evaluateAll((sections) =>
+        sections.map((section) => {
+          const style = getComputedStyle(section);
+          return [style.paddingInlineStart, style.paddingInlineEnd];
+        }),
+      );
+    expect(insets).toEqual([
+      ["24px", "24px"],
+      ["24px", "24px"],
+      ["24px", "24px"],
+    ]);
     expect(
       await page.evaluate(() =>
         document.elementFromPoint(8, 8)?.classList.contains("global-run-backdrop"),
@@ -3174,13 +3187,24 @@ test("global execution dialog covers and centers within the whole viewport", asy
     await dialog.getByRole("radio", { name: "倒计时执行", exact: true }).locator("..").click();
     await expect(dialog.getByLabel("倒计时分钟")).toBeVisible();
     await expect(dialog.getByLabel("倒计时秒")).toBeVisible();
-    await expect(dialog.locator(".delay-start-panel")).toBeInViewport();
+    const countdown = dialog.locator(".delay-start-panel");
+    await expect(countdown).toBeInViewport();
+    expect(await countdown.evaluate((panel) => getComputedStyle(panel).padding)).toBe("12px");
+    const startMode = dialog.getByRole("radiogroup", { name: "开始方式", exact: true });
+    const startModeBounds = (await startMode.boundingBox())!;
+    const countdownBounds = (await countdown.boundingBox())!;
+    expect(countdownBounds.x - (startModeBounds.x + startModeBounds.width)).toBeCloseTo(12, 0);
     await captureUi(page, "/global-run-dialog-suite", viewport.width, false);
     await expectStartModeChoicesFit(dialog);
 
     await dialog.getByRole("radio", { name: "单个用例", exact: true }).locator("..").click();
     const adapterConfigurationField = dialog.getByLabel("单用例 Adapter Suite Name");
     await expect(adapterConfigurationField).toBeVisible();
+    const environment = dialog.getByLabel("本次执行环境 IP", { exact: true });
+    const adapterPanel = dialog.locator(".single-run-advanced");
+    const environmentWidth = (await environment.boundingBox())!.width;
+    const adapterPanelWidth = (await adapterPanel.boundingBox())!.width;
+    expect(adapterPanelWidth - environmentWidth).toBeLessThanOrEqual(28);
     await expect(dialog.getByText("单用例参数覆盖")).toHaveCount(0);
     await expect(dialog.locator('[name="parameters"]')).toHaveCount(0);
     await dialog.locator(".global-run-form-content").evaluate((form) => {
@@ -3191,6 +3215,16 @@ test("global execution dialog covers and centers within the whole viewport", asy
     await captureUi(page, "/global-run-dialog-single-case", viewport.width, false);
     await expectStartModeChoicesFit(dialog);
 
+    if (viewport.width === 1024) {
+      await dialog.getByRole("button", { name: "修改环境 IP", exact: true }).click();
+      const addressDialog = page.getByRole("dialog", { name: "修改执行环境 IP", exact: true });
+      await addressDialog
+        .getByRole("textbox", { name: "环境 IP 1", exact: true })
+        .fill("10.0.0.21");
+      await addressDialog.getByRole("button", { name: "使用这些 IP", exact: true }).click();
+      await expect(addressDialog).toBeHidden();
+      await expect(environment).toContainText("10.0.0.21");
+    }
     await page.keyboard.press("Escape");
     await expect(backdrop).toHaveCount(0);
   }
@@ -3923,12 +3957,24 @@ test("imported case selection keeps counts compact before adding to a task", asy
     const directoryHeights = await pane
       .locator(".case-tree-directory > .ant-collapse > .ant-collapse-item > .ui-disclosure-header")
       .evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().height));
+    const rootDirectory = pane.locator(".case-tree-directory").first();
+    const nestedRows = rootDirectory.locator(
+      ":scope > .ant-collapse > .ant-collapse-item > .ant-collapse-panel > .ui-disclosure-body > .case-tree-children",
+    );
+    await expect(nestedRows).toBeVisible();
+    expect(
+      await nestedRows.evaluate((branch) => getComputedStyle(branch).borderInlineStartWidth),
+    ).toBe("1px");
     await pane.scrollIntoViewIfNeeded();
     await captureUi(page, "/compact-case-tree", viewport.width, false);
     expect(directoryHeights.length).toBeGreaterThan(0);
     expect(Math.max(...directoryHeights)).toBeLessThanOrEqual(32);
     expect(Math.max(...rowBounds.map((row) => row.height))).toBeLessThanOrEqual(40);
     expect(Math.max(...rowBounds.map((row) => row.overflow))).toBeLessThanOrEqual(1);
+    const typicalName = rows.getByText("Selection0Test", { exact: true });
+    expect(
+      await typicalName.evaluate((name) => name.scrollWidth - name.clientWidth),
+    ).toBeLessThanOrEqual(1);
     await pane.getByRole("button", { name: "快速预览 Selection0Test", exact: true }).focus();
     await page.keyboard.press("Enter");
     await expect(
@@ -3944,6 +3990,15 @@ test("imported case selection keeps counts compact before adding to a task", asy
       "已勾选 8 个用例",
     );
     await folderCheckbox.uncheck();
+    if (viewport.width === 1024) {
+      const folderLabel = folder.locator(
+        ":scope > .ant-collapse > .ant-collapse-item > .ui-disclosure-header .ui-disclosure-label",
+      );
+      await folderLabel.getByText("com", { exact: true }).click();
+      await expect(rows).toHaveCount(0);
+      await folderLabel.getByText("com", { exact: true }).click();
+      await expect(rows).toHaveCount(8);
+    }
     if (viewport.width === 1536)
       await page.getByRole("button", { name: "切换到深色模式", exact: true }).click();
     await page.getByRole("button", { name: "导入用例", exact: true }).click();
