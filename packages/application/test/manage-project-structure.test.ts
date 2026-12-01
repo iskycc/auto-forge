@@ -278,9 +278,21 @@ describe("storage runtime asset deletion", () => {
       { next: () => "unused" },
     );
 
-    structures.deleteRuntimeAssetIfUnreferenced.mockResolvedValueOnce({ status: "referenced" });
+    const reference = {
+      referenceId: "batch:batch-1",
+      projectId: "project-1",
+      projectName: "测试项目",
+      projectArchived: false,
+      batch: { id: "batch-1", name: "依赖包回归", sequenceNumber: 28, status: "queued" },
+    };
+    structures.deleteRuntimeAssetIfUnreferenced.mockResolvedValueOnce({
+      status: "referenced",
+      reference,
+    });
     await expect(service.deleteRuntimeAsset("asset-in-use")).rejects.toMatchObject({
       code: "RUNTIME_ASSET_DELETE_CONFLICT",
+      message: expect.stringContaining("批次 #28「依赖包回归」"),
+      details: { reference },
     });
     structures.deleteRuntimeAssetIfUnreferenced.mockResolvedValueOnce({ status: "not_found" });
     await expect(service.deleteRuntimeAsset("asset-missing")).rejects.toMatchObject({
@@ -314,7 +326,17 @@ describe("storage runtime asset deletion", () => {
     const structures = repositoryFake({ versions: [] });
     structures.deleteRuntimeAssetIfUnreferenced
       .mockResolvedValueOnce({ status: "deleted", asset: uploaded })
-      .mockResolvedValueOnce({ status: "referenced" })
+      .mockResolvedValueOnce({
+        status: "referenced",
+        reference: {
+          referenceId: "version:version-1",
+          projectId: "project-1",
+          projectName: "测试项目",
+          projectArchived: false,
+          projectVersionId: "version-1",
+          projectVersionName: "版本 1",
+        },
+      })
       .mockResolvedValueOnce({ status: "deleted", asset: external });
     const objectStore = { delete: vi.fn().mockResolvedValue(undefined) };
     const service = new ProjectStructureService(
@@ -332,11 +354,69 @@ describe("storage runtime asset deletion", () => {
 
     expect(outcomes).toEqual([
       { status: "deleted", asset: uploaded },
-      expect.objectContaining({ status: "failed", runtimeAssetId: "asset-referenced" }),
+      expect.objectContaining({
+        status: "failed",
+        runtimeAssetId: "asset-referenced",
+        error: expect.objectContaining({
+          message: expect.stringContaining("测试项目／版本 1"),
+        }),
+      }),
       { status: "deleted", asset: external },
     ]);
     expect(objectStore.delete).toHaveBeenCalledTimes(1);
     expect(objectStore.delete).toHaveBeenCalledWith(uploaded.objectKey);
+  });
+
+  it("sweeps only uploaded packages and preserves its selection boundary across pages", async () => {
+    const uploaded = runtimeAsset("upload");
+    const held = { ...uploaded, id: "asset-held" };
+    const removed = { ...uploaded, id: "asset-already-removed" };
+    const structures = repositoryFake({ versions: [] });
+    const objectStore = { delete: vi.fn().mockResolvedValue(undefined) };
+    const now = vi
+      .fn()
+      .mockReturnValueOnce(new Date(timestamp))
+      .mockReturnValueOnce(new Date("2026-08-21T00:00:00.000Z"));
+    const service = new ProjectStructureService(
+      structures,
+      objectStore as unknown as JarObjectStorePort,
+      { now },
+      { next: () => "unused" },
+    );
+    structures.listRuntimeAssetsPage
+      .mockResolvedValueOnce({ items: [held, uploaded], nextCursor: uploaded.id })
+      .mockResolvedValueOnce({ items: [removed] });
+    structures.deleteRuntimeAssetIfUnreferenced
+      .mockResolvedValueOnce({
+        status: "referenced",
+        reference: {
+          referenceId: "batch:batch-1",
+          projectId: "project-1",
+          projectName: "测试项目",
+          projectArchived: false,
+          batch: { id: "batch-1", name: "仍在执行", sequenceNumber: 1, status: "running" },
+        },
+      })
+      .mockResolvedValueOnce({ status: "deleted", asset: uploaded })
+      .mockResolvedValueOnce({ status: "not_found" });
+
+    const first = await service.cleanupUnusedRuntimeAssets(undefined);
+    expect(first).toEqual({
+      outcomes: [{ status: "deleted", asset: uploaded }],
+      inspectedCount: 2,
+      retainedCount: 1,
+      continuation: { afterId: uploaded.id, createdBefore: timestamp },
+    });
+    expect(await service.cleanupUnusedRuntimeAssets(first.continuation)).toEqual({
+      outcomes: [],
+      inspectedCount: 1,
+      retainedCount: 0,
+    });
+    expect(structures.listRuntimeAssetsPage.mock.calls).toEqual([
+      [{ sourceType: "upload", cleanupBefore: timestamp, limit: 20 }],
+      [{ sourceType: "upload", cleanupBefore: timestamp, afterId: uploaded.id, limit: 20 }],
+    ]);
+    expect(objectStore.delete.mock.calls).toEqual([[uploaded.objectKey]]);
   });
 });
 
@@ -351,6 +431,7 @@ function repositoryFake(structure: { versions: ReturnType<typeof projectVersion>
       updatedAt: timestamp,
     }),
     createVersion: vi.fn(),
+    listRuntimeAssetsPage: vi.fn(),
     createRuntimeAsset: vi.fn(),
     replaceVersionRuntimeAsset: vi.fn(),
     inheritAdapterConfiguration: vi.fn(),
@@ -359,6 +440,7 @@ function repositoryFake(structure: { versions: ReturnType<typeof projectVersion>
     deleteRuntimeAssetIfUnreferenced: vi.fn(),
   } as unknown as ProjectStructureRepository & {
     createVersion: ReturnType<typeof vi.fn>;
+    listRuntimeAssetsPage: ReturnType<typeof vi.fn>;
     createRuntimeAsset: ReturnType<typeof vi.fn>;
     replaceVersionRuntimeAsset: ReturnType<typeof vi.fn>;
     inheritAdapterConfiguration: ReturnType<typeof vi.fn>;

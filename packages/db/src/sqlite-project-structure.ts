@@ -18,7 +18,10 @@ import {
   type ProjectVersion,
   type TestStage,
 } from "@autoforge/domain";
-import { VERSION_COPY_RESERVED } from "./version-copy-target";
+import {
+  RUNTIME_ASSET_OUTSIDE_PENDING_VERSION_COPY,
+  VERSION_COPY_RESERVED,
+} from "./version-copy-target";
 import { runtimeAssetUsagePage, runtimeAssetUsageQuery } from "./runtime-asset-usage-query";
 
 type VersionRow = {
@@ -88,7 +91,13 @@ export class SqliteProjectStructureRepository implements ProjectStructureReposit
   async listRuntimeAssetUsagesPage(
     input: Parameters<ProjectStructureRepository["listRuntimeAssetUsagesPage"]>[0],
   ) {
-    const query = runtimeAssetUsageQuery(input);
+    return this.runtimeAssetUsages(input);
+  }
+
+  private runtimeAssetUsages(
+    input: Parameters<ProjectStructureRepository["listRuntimeAssetUsagesPage"]>[0],
+  ) {
+    const query = runtimeAssetUsageQuery(input, "sqlite");
     const rows = this.handle.client.prepare(query.sql).all(...query.parameters) as Parameters<
       typeof runtimeAssetUsagePage
     >[0];
@@ -138,6 +147,10 @@ export class SqliteProjectStructureRepository implements ProjectStructureReposit
     if (input.afterId) {
       clauses.push("id > ?");
       parameters.push(input.afterId);
+    }
+    if (input.cleanupBefore) {
+      clauses.push("created_at < ?", RUNTIME_ASSET_OUTSIDE_PENDING_VERSION_COPY);
+      parameters.push(input.cleanupBefore);
     }
     const rows = this.handle.client
       .prepare(
@@ -514,16 +527,16 @@ export class SqliteProjectStructureRepository implements ProjectStructureReposit
     return retrySqliteLockContention(() => {
       try {
         return runSqliteWriteTransaction(this.handle, () => {
-          const exists = this.handle.client
-            .prepare("SELECT 1 FROM project_runtime_assets WHERE id = ?")
-            .get(assetId);
-          if (!exists) return { status: "not_found" };
-          const asset = this.findUnreferencedAsset(assetId);
-          if (!asset) return { status: "referenced" };
+          const row = this.handle.client
+            .prepare("SELECT * FROM project_runtime_assets WHERE id = ?")
+            .get(assetId) as AssetRow | undefined;
+          if (!row) return { status: "not_found" };
+          const [reference] = this.runtimeAssetUsages({ runtimeAssetId: assetId, limit: 1 }).items;
+          if (reference) return { status: "referenced", reference };
           this.handle.client
             .prepare("DELETE FROM project_runtime_assets WHERE id = ?")
             .run(assetId);
-          return { status: "deleted", asset };
+          return { status: "deleted", asset: mapAsset(row) };
         });
       } catch (error) {
         if (error instanceof DomainError) throw error;
@@ -666,19 +679,8 @@ export class SqliteProjectStructureRepository implements ProjectStructureReposit
   }
 
   private findUnreferencedAsset(assetId: string): ProjectRuntimeAsset | undefined {
-    const references = this.handle.client
-      .prepare(
-        `SELECT
-           (SELECT COUNT(*) FROM project_adapter_configurations
-             WHERE jdk_asset_id = ? OR jar_bundle_asset_id = ?) +
-           (SELECT COUNT(*) FROM project_version_runtime_assets
-             WHERE jdk_asset_id = ? OR jar_bundle_asset_id = ?) +
-           (SELECT COUNT(*) FROM run_batches
-             WHERE status IN ('queued','dispatching','scheduled','running')
-               AND adapter_runtime_json LIKE ?) AS value`,
-      )
-      .get(assetId, assetId, assetId, assetId, `%\"id\":\"${assetId}\"%`) as { value: number };
-    if (references.value > 0) return undefined;
+    if (this.runtimeAssetUsages({ runtimeAssetId: assetId, limit: 1 }).items.length)
+      return undefined;
     return this.requiredAsset(assetId);
   }
 

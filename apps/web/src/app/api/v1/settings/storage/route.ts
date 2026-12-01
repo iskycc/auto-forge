@@ -1,4 +1,6 @@
 import {
+  cleanupUnusedRuntimeAssetsInputSchema,
+  cleanupUnusedRuntimeAssetsResultSchema,
   deleteStorageRuntimeAssetInputSchema,
   deleteStorageRuntimeAssetResultSchema,
   deleteStorageRuntimeAssetsInputSchema,
@@ -31,6 +33,7 @@ const querySchema = z.object({
 const deleteRequestSchema = z.union([
   deleteStorageRuntimeAssetInputSchema,
   deleteStorageRuntimeAssetsInputSchema,
+  cleanupUnusedRuntimeAssetsInputSchema,
 ]);
 
 export async function GET(request: Request): Promise<NextResponse> {
@@ -87,10 +90,13 @@ export async function DELETE(request: Request): Promise<NextResponse> {
       return NextResponse.json(result);
     }
 
-    const outcomes = await services.projectStructures.deleteRuntimeAssets(input.runtimeAssetIds);
+    const batch =
+      "cleanupUnused" in input
+        ? await services.projectStructures.cleanupUnusedRuntimeAssets(input.continuation)
+        : { outcomes: await services.projectStructures.deleteRuntimeAssets(input.runtimeAssetIds) };
     const deleted: DeleteStorageRuntimeAssetResult[] = [];
     const failures: Array<{ runtimeAssetId: string; code: string; message: string }> = [];
-    for (const outcome of outcomes) {
+    for (const outcome of batch.outcomes) {
       if (outcome.status === "failed") {
         const mapped = mapApiError(outcome.error, currentRequestId);
         failures.push({
@@ -108,14 +114,22 @@ export async function DELETE(request: Request): Promise<NextResponse> {
       );
     }
     if (deleted.length > 0) services.storageInventory.invalidateSummary();
+    const result = {
+      deleted,
+      failures,
+      deletedCount: deleted.length,
+      failedCount: failures.length,
+      deletedBytes: deleted.reduce((total, item) => total + item.deletedBytes, 0),
+    };
     return NextResponse.json(
-      deleteStorageRuntimeAssetsResultSchema.parse({
-        deleted,
-        failures,
-        deletedCount: deleted.length,
-        failedCount: failures.length,
-        deletedBytes: deleted.reduce((total, result) => total + result.deletedBytes, 0),
-      }),
+      "inspectedCount" in batch
+        ? cleanupUnusedRuntimeAssetsResultSchema.parse({
+            ...result,
+            inspectedCount: batch.inspectedCount,
+            retainedCount: batch.retainedCount,
+            continuation: batch.continuation,
+          })
+        : deleteStorageRuntimeAssetsResultSchema.parse(result),
     );
   } catch (error) {
     return apiErrorResponse(error, currentRequestId);

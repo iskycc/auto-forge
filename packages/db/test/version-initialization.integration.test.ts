@@ -25,6 +25,7 @@ import { SqliteProjectStructureRepository } from "../src/sqlite-project-structur
 import { PostgresProjectStructureRepository } from "../src/postgres-project-structure";
 
 const now = "2026-09-26T00:00:00.000Z";
+const membershipReason = "准备版本继承验证用例";
 for (const dialect of ["sqlite", "postgres"] as const) {
   describe.skipIf(dialect === "postgres" && !process.env.AUTOFORGE_TEST_POSTGRES_URL)(
     `${dialect} version initialization`,
@@ -50,9 +51,22 @@ for (const dialect of ["sqlite", "postgres"] as const) {
             projectVersionId: f.source.projectVersionId,
             name: "Mixed regression",
           });
-          await f.caseSuites.addCases(sourceSuite.id, [f.classId]);
+          await f.caseSuites.addCases(
+            sourceSuite.id,
+            [f.classId],
+            undefined,
+            undefined,
+            membershipReason,
+          );
           const revision = (
-            await f.caseSuites.addDdtCases(sourceSuite.id, f.source.testStageId, ["PAY-1"])
+            await f.caseSuites.addDdtCases(
+              sourceSuite.id,
+              f.source.testStageId,
+              ["PAY-1"],
+              undefined,
+              undefined,
+              membershipReason,
+            )
           ).revision;
           const input = { sourceSuiteId: sourceSuite.id, sourceSuiteRevision: revision };
           const copies = await Promise.all([f.apply("suite", input), f.apply("suite", input)]);
@@ -190,9 +204,22 @@ for (const dialect of ["sqlite", "postgres"] as const) {
             projectVersionId: f.source.projectVersionId,
             name: "Paged mixed task",
           });
-          await f.caseSuites.addCases(source.id, [f.classId]);
+          await f.caseSuites.addCases(
+            source.id,
+            [f.classId],
+            undefined,
+            undefined,
+            membershipReason,
+          );
           const revision = (
-            await f.caseSuites.addDdtCases(source.id, f.source.testStageId, ["PAY-1", ...extraIds])
+            await f.caseSuites.addDdtCases(
+              source.id,
+              f.source.testStageId,
+              ["PAY-1", ...extraIds],
+              undefined,
+              undefined,
+              membershipReason,
+            )
           ).revision;
           const input = { sourceSuiteId: source.id, sourceSuiteRevision: revision };
           const first = await f.apply("suite", input);
@@ -231,8 +258,15 @@ for (const dialect of ["sqlite", "postgres"] as const) {
             projectVersionId: f.source.projectVersionId,
             name: "Merge stages",
           });
-          const revision = (await f.caseSuites.addCases(source.id, [f.classId, otherClass]))
-            .revision;
+          const revision = (
+            await f.caseSuites.addCases(
+              source.id,
+              [f.classId, otherClass],
+              undefined,
+              undefined,
+              membershipReason,
+            )
+          ).revision;
           const result = await f.apply("suite", {
             sourceSuiteId: source.id,
             sourceSuiteRevision: revision,
@@ -273,7 +307,13 @@ for (const dialect of ["sqlite", "postgres"] as const) {
             projectVersionId: f.source.projectVersionId,
             name: "Configuration only",
           });
-          await f.caseSuites.addCases(sourceSuite.id, [f.classId]);
+          await f.caseSuites.addCases(
+            sourceSuite.id,
+            [f.classId],
+            undefined,
+            undefined,
+            membershipReason,
+          );
           await expect(
             f.apply("suite", {
               sourceSuiteId: sourceSuite.id,

@@ -16,7 +16,10 @@ import {
 import type { PoolClient, QueryResultRow } from "pg";
 
 import type { PostgresDatabaseHandle } from "./postgres-database";
-import { VERSION_COPY_RESERVED } from "./version-copy-target";
+import {
+  RUNTIME_ASSET_OUTSIDE_PENDING_VERSION_COPY,
+  VERSION_COPY_RESERVED,
+} from "./version-copy-target";
 import { runtimeAssetUsagePage, runtimeAssetUsageQuery } from "./runtime-asset-usage-query";
 
 type VersionRow = QueryResultRow & {
@@ -83,15 +86,7 @@ export class PostgresProjectStructureRepository implements ProjectStructureRepos
     input: Parameters<ProjectStructureRepository["listRuntimeAssetUsagesPage"]>[0],
   ) {
     await this.handle.ready;
-    const query = runtimeAssetUsageQuery(input);
-    let position = 0;
-    const result = await this.handle.pool.query<
-      Parameters<typeof runtimeAssetUsagePage>[0][number]
-    >(
-      query.sql.replaceAll("?", () => `$${++position}`),
-      query.parameters,
-    );
-    return runtimeAssetUsagePage(result.rows, input.limit);
+    return runtimeAssetUsages(this.handle.pool, input);
   }
 
   async list(projectId: string) {
@@ -139,6 +134,13 @@ export class PostgresProjectStructureRepository implements ProjectStructureRepos
     if (input.afterId) {
       parameters.push(input.afterId);
       conditions.push(`id > $${parameters.length}`);
+    }
+    if (input.cleanupBefore) {
+      parameters.push(input.cleanupBefore);
+      conditions.push(
+        `created_at < $${parameters.length}`,
+        RUNTIME_ASSET_OUTSIDE_PENDING_VERSION_COPY,
+      );
     }
     parameters.push(input.limit + 1);
     const result = await this.handle.pool.query<AssetRow>(
@@ -537,10 +539,12 @@ export class PostgresProjectStructureRepository implements ProjectStructureRepos
           [assetId],
         );
         if (!result.rows[0]) return { status: "not_found" };
-        const asset = await findUnreferencedAsset(client, assetId);
-        if (!asset) return { status: "referenced" };
+        const [reference] = (
+          await runtimeAssetUsages(client, { runtimeAssetId: assetId, limit: 1 })
+        ).items;
+        if (reference) return { status: "referenced", reference };
         await client.query("DELETE FROM project_runtime_assets WHERE id = $1", [assetId]);
-        return { status: "deleted", asset };
+        return { status: "deleted", asset: mapAsset(result.rows[0]) };
       });
     } catch (error) {
       if (error instanceof DomainError) throw error;
@@ -722,23 +726,24 @@ async function findUnreferencedAsset(
   client: Queryable,
   assetId: string,
 ): Promise<ProjectRuntimeAsset | undefined> {
-  const references = await client.query<{ value: string }>(
-    `SELECT (
-       (SELECT COUNT(*) FROM project_adapter_configurations
-         WHERE jdk_asset_id = $1 OR jar_bundle_asset_id = $1) +
-       (SELECT COUNT(*) FROM project_version_runtime_assets
-         WHERE jdk_asset_id = $1 OR jar_bundle_asset_id = $1) +
-       (SELECT COUNT(*) FROM run_batches
-         WHERE status IN ('queued','dispatching','scheduled','running')
-           AND adapter_runtime_json LIKE $2)
-     ) AS value`,
-    [assetId, `%\"id\":\"${assetId}\"%`],
-  );
-  if (Number(references.rows[0]?.value ?? 0) > 0) return undefined;
+  const { items } = await runtimeAssetUsages(client, { runtimeAssetId: assetId, limit: 1 });
+  if (items.length) return undefined;
   const asset = await client.query<AssetRow>("SELECT * FROM project_runtime_assets WHERE id = $1", [
     assetId,
   ]);
   return asset.rows[0] ? mapAsset(asset.rows[0]) : undefined;
+}
+
+async function runtimeAssetUsages(
+  client: Queryable,
+  input: Parameters<ProjectStructureRepository["listRuntimeAssetUsagesPage"]>[0],
+) {
+  const query = runtimeAssetUsageQuery(input, "postgres");
+  const result = await client.query<Parameters<typeof runtimeAssetUsagePage>[0][number]>(
+    query.sql,
+    query.parameters,
+  );
+  return runtimeAssetUsagePage(result.rows, input.limit);
 }
 
 async function mapConfiguration(

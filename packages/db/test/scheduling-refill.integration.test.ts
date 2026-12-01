@@ -2994,6 +2994,7 @@ function schedulingRefillCases(createHarness: () => Promise<RefillHarness>): voi
     const harness = await createHarness();
     const projectVersionId = randomUUID();
     const currentBundleId = randomUUID();
+    const historicalBundleId = randomUUID();
     const sourceBatchId = randomUUID();
     const sourceRunId = randomUUID();
     const diagnosticBatchId = randomUUID();
@@ -3043,7 +3044,34 @@ function schedulingRefillCases(createHarness: () => Promise<RefillHarness>): voi
          VALUES (?, ?, ?, 1, ?)`,
         [projectVersionId, harness.projectId, currentBundleId, recordedAt],
       );
+      const historicalCreatedAt = "2026-08-09T00:00:00.000Z";
+      await harness.rawQuery(
+        `INSERT INTO project_runtime_assets
+           (id, project_id, kind, source_type, file_name, object_key, sha256, size_bytes,
+            archive_format, created_at)
+         VALUES (?, ?, 'jar-bundle', 'upload', 'historical.zip', ?, ?, 2048, 'zip', ?)`,
+        [
+          historicalBundleId,
+          harness.projectId,
+          `historical/${historicalBundleId}.zip`,
+          "b".repeat(64),
+          historicalCreatedAt,
+        ],
+      );
 
+      const historicalSnapshot = {
+        suiteName: "adapter-suite",
+        testName: "adapter-test",
+        environmentAddresses: ["10.0.0.11"],
+        jarBundle: {
+          id: historicalBundleId,
+          sourceType: "upload",
+          sha256: "b".repeat(64),
+          sizeBytes: 2048,
+          archiveFormat: "zip",
+          createdAt: historicalCreatedAt,
+        },
+      } as const;
       await harness.batches.create({
         id: sourceBatchId,
         projectId: harness.projectId,
@@ -3054,19 +3082,7 @@ function schedulingRefillCases(createHarness: () => Promise<RefillHarness>): voi
         environmentVariables: [],
         runnerIds: [],
         policy,
-        adapterRuntimeSnapshot: {
-          suiteName: "adapter-suite",
-          testName: "adapter-test",
-          environmentAddresses: ["10.0.0.11"],
-          jarBundle: {
-            id: "historical-bundle",
-            sourceType: "upload",
-            sha256: "b".repeat(64),
-            sizeBytes: 2048,
-            archiveFormat: "zip",
-            createdAt: "2026-08-09T00:00:00.000Z",
-          },
-        },
+        adapterRuntimeSnapshot: { ...historicalSnapshot, environmentAddresses: ["10.0.0.11"] },
         runs: [sourceRun],
         createdAt: recordedAt,
       });
@@ -3097,7 +3113,7 @@ function schedulingRefillCases(createHarness: () => Promise<RefillHarness>): voi
         harness.batches.getRerunSnapshot(sourceBatchId, { executionRunId: sourceRunId }),
       ).resolves.toMatchObject({
         adapterRuntime: {
-          jarBundle: { id: "historical-bundle", createdAt: "2026-08-09T00:00:00.000Z" },
+          jarBundle: { id: historicalBundleId, createdAt: historicalCreatedAt },
         },
       });
       await expect(
@@ -3131,6 +3147,26 @@ function schedulingRefillCases(createHarness: () => Promise<RefillHarness>): voi
       ).resolves.toMatchObject({
         adapterRuntime: { jarBundle: { id: currentBundleId, createdAt: recordedAt } },
       });
+      await harness.rawQuery("UPDATE run_batches SET status='succeeded' WHERE id=?", [
+        sourceBatchId,
+      ]);
+      await harness.rawQuery("DELETE FROM project_runtime_assets WHERE id=?", [historicalBundleId]);
+      await expect(
+        harness.batches.create({
+          id: randomUUID(),
+          projectId: harness.projectId,
+          suiteId: randomUUID(),
+          suiteName: "Old snapshot after runtime cleanup",
+          suiteVersion: 1,
+          retryLimit: 0,
+          environmentVariables: [],
+          runnerIds: [],
+          policy,
+          adapterRuntimeSnapshot: { ...historicalSnapshot, environmentAddresses: ["10.0.0.11"] },
+          runs: [{ ...sourceRun, id: randomUUID() }],
+          createdAt: recordedAt,
+        }),
+      ).rejects.toMatchObject({ code: "ADAPTER_RUNTIME_ASSET_MISSING" });
     } finally {
       await harness.dispose();
       await cleanupTemporaryDirectories();

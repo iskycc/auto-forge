@@ -6,6 +6,7 @@ import {
   projectAdapterConfigurationInputSchema,
   runtimeAssetUrlInputSchema,
   runtimeAssetUsageQuerySchema,
+  type CleanupUnusedRuntimeAssetsInput,
   type RuntimeAssetUsageQuery,
   type CreateProjectVersionInput,
   type CreateTestStageInput,
@@ -29,6 +30,8 @@ import type {
   ProjectStructureRepository,
   CreateProjectRuntimeAssetRecord,
 } from "./ports";
+
+const RUNTIME_ASSET_CLEANUP_PAGE_SIZE = 20;
 
 type UploadedRuntimeAssetInput = {
   projectId: string;
@@ -276,9 +279,22 @@ export class ProjectStructureService {
       throw new DomainError("RUNTIME_ASSET_NOT_FOUND", "指定的运行时资源不存在。");
     }
     if (result.status === "referenced") {
+      const { reference } = result;
+      const { batch } = reference;
+      if (batch) {
+        const label = batch.sequenceNumber ? `批次 #${batch.sequenceNumber}` : "执行批次";
+        const paused = batch.pauseRequestedAt && !batch.terminationRequestedAt;
+        throw new DomainError(
+          "RUNTIME_ASSET_DELETE_CONFLICT",
+          `该资源仍被${label}「${batch.name}」的执行快照使用。${paused ? "该批次已请求暂停，请继续执行或终止批次，等批次结束后重试。" : "请等批次结束后重试。"}`,
+          { details: { reference } },
+        );
+      }
+      const binding = reference.projectVersionName ?? "项目默认（历史配置）";
       throw new DomainError(
         "RUNTIME_ASSET_DELETE_CONFLICT",
-        "该资源仍被项目配置、项目版本或运行中的任务使用，请先解除引用后再删除。",
+        `该资源仍绑定到「${reference.projectName}／${binding}」，请先解除该绑定后再删除。`,
+        { details: { reference } },
       );
     }
 
@@ -315,6 +331,39 @@ export class ProjectStructureService {
       }
     }
     return outcomes;
+  }
+
+  async cleanupUnusedRuntimeAssets(continuation: CleanupUnusedRuntimeAssetsInput["continuation"]) {
+    const now = this.clock.now();
+    const createdBefore = new Date(
+      Math.min(
+        now.getTime(),
+        continuation ? Date.parse(continuation.createdBefore) : now.getTime(),
+      ),
+    ).toISOString();
+    const page = await this.structures.listRuntimeAssetsPage({
+      sourceType: "upload",
+      cleanupBefore: createdBefore,
+      limit: RUNTIME_ASSET_CLEANUP_PAGE_SIZE,
+      ...(continuation ? { afterId: continuation.afterId } : {}),
+    });
+    const outcomes = await this.deleteRuntimeAssets(page.items.map(({ id }) => id));
+    // Conflicts are expected during a sweep. A concurrently removed package also
+    // needs no further cleanup, so report only errors that require a retry.
+    let retainedCount = 0;
+    const results = outcomes.filter((outcome) => {
+      if (outcome.status !== "failed" || !isDomainError(outcome.error)) return true;
+      if (outcome.error.code === "RUNTIME_ASSET_NOT_FOUND") return false;
+      if (outcome.error.code !== "RUNTIME_ASSET_DELETE_CONFLICT") return true;
+      retainedCount++;
+      return false;
+    });
+    return {
+      outcomes: results,
+      inspectedCount: page.items.length,
+      retainedCount,
+      ...(page.nextCursor ? { continuation: { afterId: page.nextCursor, createdBefore } } : {}),
+    };
   }
 }
 

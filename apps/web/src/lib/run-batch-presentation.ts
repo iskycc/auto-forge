@@ -1,4 +1,4 @@
-import type { RunAttempt, RunBatch, RunBatchDetails } from "@autoforge/domain";
+import type { RunAttempt, RunBatch } from "@autoforge/domain";
 
 import { formatPlatformDateTime } from "./platform-date-time";
 
@@ -27,7 +27,11 @@ export function runBatchStatusLabel(status: RunBatch["status"]): string {
 }
 
 export function runBatchCompletionLabel<
-  Batch extends Pick<RunBatchDetails, "status" | "terminationRequestedAt" | "pauseRequestedAt">,
+  Batch extends {
+    status: RunBatch["status"];
+    terminationRequestedAt?: string | undefined;
+    pauseRequestedAt?: string | undefined;
+  },
 >(batch: Batch): string {
   if (batch.terminationRequestedAt && isActiveRunBatch(batch.status)) return "终止中";
   if (batch.pauseRequestedAt && isActiveRunBatch(batch.status))

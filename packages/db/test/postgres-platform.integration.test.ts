@@ -647,7 +647,9 @@ describe.skipIf(!connectionString)("PostgreSQL platform repositories", () => {
           "2026-08-09T00:00:03.750Z",
         ],
       );
-      await expect(structures.deleteRuntimeAssetIfUnreferenced(uploadedJdk.id)).resolves.toEqual({
+      await expect(
+        structures.deleteRuntimeAssetIfUnreferenced(uploadedJdk.id),
+      ).resolves.toMatchObject({
         status: "referenced",
       });
       await handle.pool.query("UPDATE run_batches SET status = 'succeeded' WHERE id = $1", [
@@ -672,9 +674,11 @@ describe.skipIf(!connectionString)("PostgreSQL platform repositories", () => {
         expectedRevision: 2,
         updatedAt: "2026-08-09T00:00:04.000Z",
       });
-      await expect(structures.deleteRuntimeAssetIfUnreferenced(jdkAsset.id)).resolves.toEqual({
-        status: "referenced",
-      });
+      await expect(structures.deleteRuntimeAssetIfUnreferenced(jdkAsset.id)).resolves.toMatchObject(
+        {
+          status: "referenced",
+        },
+      );
       const inheritedRuntimeVersion = await structures.createVersion({
         id: randomUUID(),
         projectId: secondProjectId,

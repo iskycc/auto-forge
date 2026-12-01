@@ -488,6 +488,16 @@ export const runtimeAssetUsageSchema = z.object({
   projectVersionId: z.string().min(1).max(128).optional(),
   projectVersionName: z.string().min(1).optional(),
   versionStatus: z.enum(["active", "archived"]).optional(),
+  batch: z
+    .object({
+      id: identifierSchema,
+      name: z.string().min(1),
+      sequenceNumber: z.number().int().nonnegative(),
+      status: z.enum(["queued", "dispatching", "scheduled", "running"]),
+      pauseRequestedAt: z.string().optional(),
+      terminationRequestedAt: z.string().optional(),
+    })
+    .optional(),
 });
 
 export const runtimeAssetUsagePageSchema = z.object({
@@ -562,6 +572,18 @@ export const deleteStorageRuntimeAssetsInputSchema = z.object({
     }),
 });
 
+const runtimeAssetCleanupContinuationSchema = z.object({
+  afterId: z.string().min(1).max(128),
+  createdBefore: z.iso.datetime(),
+});
+
+export const cleanupUnusedRuntimeAssetsInputSchema = z.object({
+  cleanupUnused: z.literal(true),
+  continuation: runtimeAssetCleanupContinuationSchema.optional(),
+});
+
+export type CleanupUnusedRuntimeAssetsInput = z.infer<typeof cleanupUnusedRuntimeAssetsInputSchema>;
+
 export const deleteStorageRuntimeAssetResultSchema = z.object({
   runtimeAssetId: z.string().min(1).max(128),
   projectId: z.string().min(1).max(128),
@@ -584,6 +606,14 @@ export const deleteStorageRuntimeAssetsResultSchema = z.object({
   failedCount: z.number().int().nonnegative(),
   deletedBytes: z.number().int().nonnegative(),
 });
+
+export const cleanupUnusedRuntimeAssetsResultSchema = deleteStorageRuntimeAssetsResultSchema.extend(
+  {
+    inspectedCount: z.number().int().nonnegative(),
+    retainedCount: z.number().int().nonnegative(),
+    continuation: runtimeAssetCleanupContinuationSchema.optional(),
+  },
+);
 
 export const storageInventorySummarySchema = z.object({
   objectFileCount: z.number().int().nonnegative().optional(),

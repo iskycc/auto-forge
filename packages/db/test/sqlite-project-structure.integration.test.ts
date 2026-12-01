@@ -164,7 +164,9 @@ describe("SQLite project version structure", () => {
           now,
           now,
         );
-      await expect(repository.deleteRuntimeAssetIfUnreferenced(uploadedJdk.id)).resolves.toEqual({
+      await expect(
+        repository.deleteRuntimeAssetIfUnreferenced(uploadedJdk.id),
+      ).resolves.toMatchObject({
         status: "referenced",
       });
       handle.client
@@ -191,7 +193,7 @@ describe("SQLite project version structure", () => {
           updatedAt: now,
         }),
       ).rejects.toMatchObject({ code: "PROJECT_ADAPTER_CONFIGURATION_REVISION_CONFLICT" });
-      await expect(repository.deleteRuntimeAssetIfUnreferenced(jdk.id)).resolves.toEqual({
+      await expect(repository.deleteRuntimeAssetIfUnreferenced(jdk.id)).resolves.toMatchObject({
         status: "referenced",
       });
 

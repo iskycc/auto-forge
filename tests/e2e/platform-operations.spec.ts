@@ -6,16 +6,23 @@ import { dirname, resolve } from "node:path";
 
 import {
   acceptSystemDialog,
+  browserJson,
   ensureAdministrator,
   expandAdministrationGroup,
+  uniqueName,
 } from "./support/session";
 import {
   expectPageFitsViewport,
   expectUiIntegrity,
   waitForUiTransitions,
 } from "./support/ui-guard";
-import { infrastructureUsageSchema, systemDiagnosticSchema } from "@autoforge/contracts";
+import {
+  cleanupUnusedRuntimeAssetsResultSchema,
+  infrastructureUsageSchema,
+  systemDiagnosticSchema,
+} from "@autoforge/contracts";
 import { openE2eObjectStore } from "./support/platform-object-store";
+import { openHistoryFixtureConnection } from "./support/history-fixture-connection";
 
 const SQLITE_FIXTURE_LATEST_MODIFIED_AT = "2026-09-01T02:00:00.000Z";
 const SQLITE_FIXTURE_BATCH_ID = "00000000-0000-7000-8000-000000918273";
@@ -1268,4 +1275,231 @@ test("middleware usage opens lazily with real counters, bounded failure handling
   await dialog.getByRole("button", { name: /刷新指标/u }).click();
   await expect(dialog).not.toContainText("测试：指标暂不可用");
   await expect(dialog.locator(".ant-descriptions")).toBeVisible();
+});
+
+test("global storage cleanup paginates and protects bound and in-flight runtime packages", async ({
+  page,
+  browser,
+}, testInfo) => {
+  await ensureAdministrator(page);
+  const projectName = uniqueName("runtime-package-cleanup");
+  const project = await browserJson<{ id: string }>(page, "/api/v1/projects", {
+    method: "POST",
+    body: { name: projectName, slug: projectName },
+  });
+  expect(project.status).toBe(201);
+  const projectId = project.body.id;
+  const version = await browserJson<{ id: string }>(
+    page,
+    `/api/v1/projects/${projectId}/versions`,
+    {
+      method: "POST",
+      body: { name: "保留依赖的版本" },
+    },
+  );
+  expect(version.status).toBe(201);
+  const endpoint = "/api/v1/settings/storage";
+  const origin = new URL(page.url()).origin;
+  const anonymous = await browser.newContext();
+  try {
+    expect(
+      (
+        await anonymous.request.delete(`${origin}${endpoint}`, {
+          headers: { origin },
+          data: { cleanupUnused: true },
+        })
+      ).status(),
+    ).toBe(401);
+  } finally {
+    await anonymous.close();
+  }
+
+  const postgresUrl = process.env.AUTOFORGE_E2E_POSTGRES_URL;
+  const fixture = await openHistoryFixtureConnection(
+    postgresUrl ? { postgresUrl } : { directory: process.env.AUTOFORGE_E2E_DATA_DIR },
+  );
+  const objects = await openE2eObjectStore();
+  const content = Buffer.from("runtime package cleanup fixture");
+  const digest = createHash("sha256").update(content).digest("hex");
+  const old = "2000-01-01T00:00:00.000Z";
+  const cutoff = "2000-01-02T00:00:00.000Z";
+  const now = new Date().toISOString();
+  const batchId = randomUUID();
+  const copyId = randomUUID();
+  const createdObjects: string[] = [];
+  async function upload(kind: "jdk" | "jar-bundle", createdAt = old, versionCopyId?: string) {
+    const id = randomUUID();
+    const directory = versionCopyId ? `version-copies/${versionCopyId}/objects` : "runtime-assets";
+    const objectKey = `projects/${projectId}/${directory}/${id}.zip`;
+    createdObjects.push(objectKey);
+    await objects.putObject({
+      objectKey,
+      sha256: digest,
+      sizeBytes: content.length,
+      mediaType: "application/zip",
+      content: (async function* () {
+        yield content;
+      })(),
+    });
+    await fixture.execute(
+      `INSERT INTO project_runtime_assets(id,project_id,kind,source_type,file_name,object_key,sha256,size_bytes,archive_format,created_at)
+       VALUES (?,?,?,'upload',?,?,?,?,'zip',?)`,
+      [
+        id,
+        projectId,
+        kind,
+        `${projectName}-${id}.zip`,
+        objectKey,
+        digest,
+        content.length,
+        createdAt,
+      ],
+    );
+    return { id, objectKey };
+  }
+  try {
+    const unused = [];
+    for (let index = 0; index < 21; index++)
+      unused.push(await upload(index % 2 === 0 ? "jdk" : "jar-bundle"));
+    const bound = await upload("jdk");
+    const paused = await upload("jar-bundle");
+    const later = await upload("jar-bundle", now);
+    const copyTarget = await browserJson<{ id: string }>(
+      page,
+      `/api/v1/projects/${projectId}/versions`,
+      { method: "POST", body: { name: "等待复制恢复的版本" } },
+    );
+    expect(copyTarget.status).toBe(201);
+    await fixture.execute(
+      `INSERT INTO project_version_copies
+        (id,source_project_id,source_version_id,source_version_name,target_project_id,target_version_id,
+         target_version_name,request_key,requested_by,status,phase,created_at,updated_at)
+       VALUES (?,?,?,'来源版本',?,?,'等待复制恢复的版本',?,'e2e','failed','records',?,?)`,
+      [copyId, projectId, version.body.id, projectId, copyTarget.body.id, copyId, old, old],
+    );
+    const copying = await upload("jar-bundle", old, copyId);
+    await fixture.execute(
+      "INSERT INTO project_version_runtime_assets(project_version_id,project_id,jdk_asset_id,updated_at) VALUES (?,?,?,?)",
+      [version.body.id, projectId, bound.id, now],
+    );
+    await fixture.execute(
+      `INSERT INTO run_batches
+        (id,project_id,suite_id,suite_name,suite_version,status,retry_limit,environment_json,total_runs,
+         adapter_runtime_json,pause_requested_at,created_at,updated_at,sequence_number)
+       VALUES (?,?,?,'暂停用例回归',1,'queued',0,'[]',1,?,?,?,?,${fixture.nextBatchSequence})`,
+      [
+        batchId,
+        projectId,
+        randomUUID(),
+        JSON.stringify({ jarBundle: { id: paused.id } }),
+        now,
+        now,
+        now,
+      ],
+    );
+    const external = await browserJson<{ id: string }>(
+      page,
+      `/api/v1/projects/${projectId}/runtime-assets/url`,
+      {
+        method: "POST",
+        body: {
+          kind: "jar-bundle",
+          archiveFormat: "zip",
+          fileName: `${projectName}-external.zip`,
+          url: "http://runtime.invalid/external.zip",
+          sha256: digest,
+          sizeBytes: content.length,
+        },
+      },
+    );
+    expect(external.status).toBe(201);
+    await fixture.execute("UPDATE project_runtime_assets SET created_at=? WHERE id=?", [
+      old,
+      external.body.id,
+    ]);
+
+    const requests: string[] = [];
+    await page.route(
+      (url) => url.pathname === endpoint,
+      async (route) => {
+        if (route.request().method() !== "DELETE") return route.continue();
+        const input = route.request().postDataJSON() as {
+          cleanupUnused: true;
+          continuation?: { afterId: string; createdBefore: string };
+        };
+        expect(input.cleanupUnused).toBe(true);
+        requests.push(input.continuation?.afterId ?? "");
+        // Use a historical cutoff so the global operation only touches this test's fixtures.
+        return route.continue({
+          postData: JSON.stringify({
+            cleanupUnused: true,
+            continuation: input.continuation ?? { afterId: "0", createdBefore: cutoff },
+          }),
+        });
+      },
+    );
+    const action = page.getByRole("button", { name: "清理未使用运行包", exact: true });
+    for (const [width, mode] of [
+      [1024, "light"],
+      [1536, "dark"],
+    ] as const) {
+      await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      await page.context().addCookies([{ name: "autoforge-color-mode", value: mode, url: origin }]);
+      await page.goto("/objects?section=storage&category=dependency&query=only-this-filter");
+      await expect(action).toBeEnabled();
+      await expectUiIntegrity(page);
+      await page.screenshot({ path: testInfo.outputPath(`runtime-cleanup-entry-${width}.png`) });
+      await action.click();
+      const dialog = page.getByRole("dialog", { name: "清理未使用运行包", exact: true });
+      await expect(dialog).toContainText("全平台");
+      await expectUiIntegrity(page);
+      await page.screenshot({ path: testInfo.outputPath(`runtime-cleanup-confirm-${width}.png`) });
+      await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    }
+    expect(requests).toEqual([]);
+    const firstPage = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === endpoint && response.request().method() === "DELETE",
+    );
+    await action.click();
+    await acceptSystemDialog(page, "清理未使用运行包", "确认清理");
+    const response = await firstPage;
+    expect(response.status()).toBe(200);
+    expect(cleanupUnusedRuntimeAssetsResultSchema.parse(await response.json()).inspectedCount).toBe(
+      20,
+    );
+    const result = page.locator(".toast-card");
+    await expect(result).toContainText("已删除 21 个运行包");
+    await expect(result).toContainText("保留 2 个使用中的运行包");
+    expect(requests).toHaveLength(2);
+    for (const { objectKey } of unused) expect(await objects.exists(objectKey)).toBe(false);
+    for (const { objectKey } of [bound, paused, later, copying])
+      expect(await objects.exists(objectKey)).toBe(true);
+    // The copy worker can still need a previous source archive while it reads its snapshot files.
+    await fixture.execute("UPDATE project_version_copies SET phase='files' WHERE id=?", [copyId]);
+    await fixture.execute("UPDATE project_runtime_assets SET created_at=? WHERE id=?", [
+      old,
+      later.id,
+    ]);
+    const duringCopy = await page.request.delete(endpoint, {
+      headers: { origin },
+      data: { cleanupUnused: true, continuation: { createdBefore: cutoff, afterId: "0" } },
+    });
+    expect(duringCopy.status()).toBe(200);
+    expect(cleanupUnusedRuntimeAssetsResultSchema.parse(await duringCopy.json()).deletedCount).toBe(
+      0,
+    );
+    expect(await objects.exists(later.objectKey)).toBe(true);
+    const externalDelete = await page.request.delete(endpoint, {
+      headers: { origin },
+      data: { runtimeAssetId: external.body.id },
+    });
+    expect(externalDelete.status()).toBe(200);
+  } finally {
+    await fixture.execute("DELETE FROM run_batches WHERE id=?", [batchId]);
+    await fixture.execute("DELETE FROM project_version_copies WHERE id=?", [copyId]);
+    await fixture.execute("DELETE FROM projects WHERE id=?", [projectId]);
+    for (const key of createdObjects) await objects.delete(key);
+    await fixture.close();
+  }
 });

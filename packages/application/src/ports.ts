@@ -8,6 +8,7 @@ import type {
   RunnerCaseProcessContext,
 } from "@autoforge/contracts";
 import type {
+  RuntimeAssetUsage,
   RuntimeAssetUsageQuery,
   RuntimeAssetUsagePage,
   DdtScopeClearPage,
@@ -175,7 +176,7 @@ export type CreateProjectRuntimeAssetRecord = ProjectRuntimeAsset;
 
 export type DeleteRuntimeAssetMetadataResult =
   | { status: "deleted"; asset: ProjectRuntimeAsset }
-  | { status: "referenced" }
+  | { status: "referenced"; reference: RuntimeAssetUsage }
   | { status: "not_found" };
 
 export interface ProjectStructureRepository {
@@ -184,6 +185,8 @@ export interface ProjectStructureRepository {
   listRuntimeAssetsPage(input: {
     sourceType?: ProjectRuntimeAsset["sourceType"];
     afterId?: string;
+    /** Only packages uploaded before this time and outside reserved version copies. */
+    cleanupBefore?: string;
     limit: number;
   }): Promise<{ items: ProjectRuntimeAsset[]; nextCursor?: string }>;
   findRuntimeAssetsByObjectKeys(objectKeys: readonly string[]): Promise<ProjectRuntimeAsset[]>;

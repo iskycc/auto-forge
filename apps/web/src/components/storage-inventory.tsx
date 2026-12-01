@@ -12,7 +12,10 @@ import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { uiPatterns } from "@/components/ui/patterns";
 
-import { storageInventoryPageSchema } from "@autoforge/contracts";
+import {
+  cleanupUnusedRuntimeAssetsResultSchema,
+  storageInventoryPageSchema,
+} from "@autoforge/contracts";
 import {
   browserCacheEpoch,
   clearBrowserSnapshots,
@@ -21,6 +24,7 @@ import {
 } from "@/lib/browser-read-cache";
 
 import type {
+  CleanupUnusedRuntimeAssetsInput,
   DeleteStorageRuntimeAssetResult,
   DeleteStorageRuntimeAssetsResult,
   StorageInventoryCategory,
@@ -28,7 +32,7 @@ import type {
   StorageInventoryPage,
   StorageInventorySummary,
 } from "@autoforge/contracts";
-import { Database, HardDrive, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { Database, Eraser, HardDrive, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
   type FormEvent,
@@ -97,6 +101,10 @@ export function StorageInventory({
   const [pendingRuntimeAssetIds, setPendingRuntimeAssetIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const [cleanupProgress, setCleanupProgress] = useState<number>();
+  const cleanupAbort = useRef<AbortController | undefined>(undefined);
+  const cleaningUnused = cleanupProgress !== undefined;
+  const deletionPending = cleaningUnused || pendingRuntimeAssetIds.size > 0;
   const handledRefreshSequence = useRef(0);
   const removedRuntimeAssets = useRef(new Set<string>());
   const [removedObjectAssetIds, setRemovedObjectAssetIds] = useState<ReadonlySet<string>>(
@@ -105,6 +113,8 @@ export function StorageInventory({
   const inventoryAbort = useRef<AbortController | undefined>(undefined);
   const deletionScrollPosition = useRef<number | undefined>(undefined);
   const browseObjectStore = summary?.objectStore === "minio";
+
+  useEffect(() => () => cleanupAbort.current?.abort(), []);
 
   useLayoutEffect(() => {
     const scrollTop = deletionScrollPosition.current;
@@ -184,6 +194,7 @@ export function StorageInventory({
 
   function applyFilters(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
+    if (cleaningUnused) return;
     setLoading(true);
     setError("");
     const query = draftQuery.trim();
@@ -317,6 +328,84 @@ export function StorageInventory({
       toast.error(message);
     } finally {
       setPendingRuntimeAssetIds(new Set());
+    }
+  }
+
+  async function cleanupUnusedRuntimeAssets(): Promise<void> {
+    if (cleanupAbort.current) return;
+    const controller = new AbortController();
+    cleanupAbort.current = controller;
+    const accepted = await confirmAction({
+      title: "清理未使用运行包",
+      description:
+        "将永久删除全平台未绑定到项目或版本、且未被在途批次使用的已上传 JDK 和依赖 JAR 压缩包。已结束批次的旧快照可能仍需原包才能重跑，请确认这些包可以清理。",
+      confirmLabel: "确认清理",
+      cancelLabel: "取消",
+      tone: "danger",
+    });
+    if (!accepted || controller.signal.aborted) {
+      cleanupAbort.current = undefined;
+      return;
+    }
+
+    let inspectedCount = 0;
+    let retainedCount = 0;
+    let deletedBytes = 0;
+    let failedCount = 0;
+    let firstFailure: string | undefined;
+    const deleted = new Set<string>();
+    let continuation: CleanupUnusedRuntimeAssetsInput["continuation"];
+    setCleanupProgress(0);
+    setError("");
+    toast.dismissAll();
+    try {
+      do {
+        const response = await fetch("/api/v1/settings/storage", {
+          method: "DELETE",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ cleanupUnused: true, continuation }),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(90_000)]),
+        });
+        const error = await readApiErrorMessage(response, "清理未使用运行包失败。");
+        if (error) throw new Error(error);
+        const page = cleanupUnusedRuntimeAssetsResultSchema.parse(await response.json());
+        for (const asset of page.deleted) deleted.add(asset.runtimeAssetId);
+        inspectedCount += page.inspectedCount;
+        retainedCount += page.retainedCount;
+        deletedBytes += page.deletedBytes;
+        failedCount += page.failedCount;
+        firstFailure ??= page.failures[0]?.message;
+        setCleanupProgress(inspectedCount);
+        if (page.continuation?.afterId === continuation?.afterId && continuation) {
+          throw new Error("清理分页未前进，请重试。");
+        }
+        continuation = page.continuation;
+      } while (continuation);
+
+      const result = deleted.size
+        ? `已删除 ${deleted.size} 个运行包，清理 ${formatBytes(deletedBytes)}。`
+        : "没有可清理的未使用运行包。";
+      const retained = retainedCount ? `保留 ${retainedCount} 个使用中的运行包。` : "";
+      if (failedCount > 0) {
+        const message = `已删除 ${deleted.size} 个运行包，${failedCount} 个清理失败。${retained}${firstFailure ?? ""}`;
+        setError(message);
+        toast.warning(message);
+      } else {
+        toast.success(result + retained);
+      }
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      const reason = cause instanceof Error ? cause.message : "请稍后重试。";
+      const message = `已删除 ${deleted.size} 个运行包，清理中断。${reason}`;
+      setError(message);
+      toast.error(message);
+    } finally {
+      if (deleted.size > 0) {
+        if (controller.signal.aborted) clearBrowserSnapshots();
+        else applyDeletedRuntimeAssets(deleted);
+      }
+      cleanupAbort.current = undefined;
+      if (!controller.signal.aborted) setCleanupProgress(undefined);
     }
   }
 
@@ -522,7 +611,12 @@ export function StorageInventory({
               伴随文件合并后可展开查看。
             </p>
           </div>
-          <Button disabled={loading} onClick={refreshInventory} type="button" variant="secondary">
+          <Button
+            disabled={loading || cleaningUnused}
+            onClick={refreshInventory}
+            type="button"
+            variant="secondary"
+          >
             <RefreshCw size={15} /> 重新扫描
           </Button>
         </div>
@@ -558,7 +652,7 @@ export function StorageInventory({
               value={draftQuery}
             />
           </label>
-          <Button type="submit" variant="secondary">
+          <Button type="submit" variant="secondary" disabled={cleaningUnused}>
             <Search size={15} /> 应用筛选
           </Button>
         </form>
@@ -573,7 +667,7 @@ export function StorageInventory({
               <Input
                 aria-label="选择当前结果中的全部可删除资源"
                 checked={allRuntimeAssetsSelected}
-                disabled={loading || pendingRuntimeAssetIds.size > 0}
+                disabled={loading || deletionPending}
                 onChange={(event) => toggleAllRuntimeAssets(event.currentTarget.checked)}
                 type="checkbox"
               />
@@ -613,7 +707,7 @@ export function StorageInventory({
               : {})}
             deletion={{
               canManage,
-              disabled: loading || pendingRuntimeAssetIds.size > 0,
+              disabled: loading || deletionPending,
               pendingRuntimeAssetIds,
               selectedRuntimeAssetIds,
               onDelete: (item) => void deleteRuntimeAsset(item),
@@ -626,45 +720,62 @@ export function StorageInventory({
           </EmptyState>
         ) : null}
       </Card>
-      {selectedRuntimeAssetIds.size > 0 ? (
-        <div
-          aria-label="批量删除存储资源"
-          className={cn(
-            "storage-deletion-floating-action",
-            storageInventoryStyles["storage-deletion-floating-action"],
-          )}
-          role="region"
-        >
-          <span>
-            已选择 <strong>{selectedRuntimeAssetIds.size.toLocaleString()}</strong> 项
-          </span>
-          <Button
-            aria-label="清空已选择资源"
-            disabled={pendingRuntimeAssetIds.size > 0}
-            onClick={() => setSelectedRuntimeAssetIds(new Set())}
-            size="compact"
-            type="button"
-            variant="ghost"
-          >
-            <X aria-hidden="true" size={15} /> 清空
-          </Button>
-          <Button
-            disabled={loading || pendingRuntimeAssetIds.size > 0}
-            onClick={() => void deleteSelectedRuntimeAssets()}
-            size="compact"
-            type="button"
-            variant="danger"
-          >
-            {pendingRuntimeAssetIds.size > 0 ? (
-              <LoadingIcon
-                aria-hidden="true"
+      {canManage ? (
+        <div className="fixed bottom-7 right-8 z-40 flex flex-col items-end gap-2 max-[1181px]:bottom-5 max-[1181px]:right-5">
+          {selectedRuntimeAssetIds.size > 0 ? (
+            <div
+              aria-label="批量删除存储资源"
+              className={cn(
+                "storage-deletion-floating-action",
+                storageInventoryStyles["storage-deletion-floating-action"],
+              )}
+              role="region"
+            >
+              <span>
+                已选择 <strong>{selectedRuntimeAssetIds.size.toLocaleString()}</strong> 项
+              </span>
+              <Button
+                aria-label="清空已选择资源"
+                disabled={deletionPending}
+                onClick={() => setSelectedRuntimeAssetIds(new Set())}
+                size="compact"
+                type="button"
+                variant="ghost"
+              >
+                <X aria-hidden="true" size={15} /> 清空
+              </Button>
+              <Button
+                disabled={loading || deletionPending}
+                onClick={() => void deleteSelectedRuntimeAssets()}
+                size="compact"
+                type="button"
+                variant="danger"
+              >
+                {pendingRuntimeAssetIds.size > 0 ? (
+                  <LoadingIcon
+                    aria-hidden="true"
 
-                size={15}
-              />
-            ) : (
-              <Trash2 aria-hidden="true" size={15} />
-            )}
-            {pendingRuntimeAssetIds.size > 0 ? "正在删除…" : "批量删除"}
+                    size={15}
+                  />
+                ) : (
+                  <Trash2 aria-hidden="true" size={15} />
+                )}
+                {pendingRuntimeAssetIds.size > 0 ? "正在删除…" : "批量删除"}
+              </Button>
+            </div>
+          ) : null}
+          <Button
+            className="rounded-full shadow-sm"
+            disabled={loading || pendingRuntimeAssetIds.size > 0}
+            loading={cleaningUnused}
+            onClick={() => void cleanupUnusedRuntimeAssets()}
+            type="button"
+            variant="secondary"
+          >
+            {!cleaningUnused ? <Eraser aria-hidden="true" size={16} /> : null}
+            {cleaningUnused
+              ? `正在清理 · 已检查 ${cleanupProgress.toLocaleString()} 个`
+              : "清理未使用运行包"}
           </Button>
         </div>
       ) : null}
@@ -830,7 +941,7 @@ const storageInventoryStyles = {
   "storage-category-track":
     "h-[5px] overflow-hidden rounded-full bg-muted [&_i]:block [&_i]:h-full [&_i]:rounded-xl [&_i]:bg-primary",
   "storage-deletion-floating-action":
-    "fixed z-40 right-8 bottom-7 flex items-center gap-2 border border-solid border-border rounded-full [padding:9px_10px_9px_16px] [background:color-mix(in_srgb,_var(--card)_94%,_transparent)] shadow-xs [&_>_span]:text-muted-foreground [&_>_span]:text-sm [&_>_span]:font-semibold [&_>_span]:whitespace-nowrap [&_>_span_strong]:text-destructive [&_>_span_strong]:tabular-nums max-[1181px]:right-5 max-[1181px]:bottom-5",
+    "flex items-center gap-2 border border-solid border-border rounded-full [padding:9px_10px_9px_16px] [background:color-mix(in_srgb,_var(--card)_94%,_transparent)] shadow-xs [&_>_span]:text-muted-foreground [&_>_span]:text-sm [&_>_span]:font-semibold [&_>_span]:whitespace-nowrap [&_>_span_strong]:text-destructive [&_>_span_strong]:tabular-nums",
   "storage-inventory":
     'gap-4 [&_[role="status"]:empty]:hidden [&_.settings-section_>_.section-heading_p]:hidden [&_.settings-section_>_p:empty]:hidden [&_.storage-category-grid]:gap-2 [&_.storage-category-grid]:mt-3 [&_.storage-category-card]:py-2 [&_.storage-category-card]:px-3',
   "storage-inventory-filters":

@@ -3,6 +3,7 @@ import {
   COTEST_ADAPTER_CAPABILITY,
   DDT_CASE_ID_CAPABILITY,
   DDT_INSIGHT_URL_CAPABILITY,
+  DomainError,
   DEFAULT_EXECUTION_RESOURCE_LIMITS,
   PROJECT_RUNTIME_ASSETS_CAPABILITY,
   REQUIRED_EXECUTION_CAPABILITIES,
@@ -30,6 +31,24 @@ export type ProjectAdapterRuntime = {
   jdk?: RuntimeAssetSnapshot;
   jarBundle?: RuntimeAssetSnapshot;
 };
+
+export function runtimeUploadIds(runtime: ProjectAdapterRuntime | undefined): string[] {
+  return [
+    ...new Set(
+      [runtime?.jdk, runtime?.jarBundle].flatMap((asset) =>
+        asset?.sourceType === "upload" ? [asset.id] : [],
+      ),
+    ),
+  ];
+}
+
+export function assertRuntimeUploadsAvailable(expectedCount: number, availableCount: number): void {
+  if (availableCount === expectedCount) return;
+  throw new DomainError(
+    "ADAPTER_RUNTIME_ASSET_MISSING",
+    "本次执行所需的运行包已被清理，请使用项目版本的当前配置重新发起执行。",
+  );
+}
 
 export function parseProjectAdapterRuntime(
   snapshot: string | null,

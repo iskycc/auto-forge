@@ -160,6 +160,7 @@ function domainErrorStatus(code: string): number {
   )
     return 409;
   if (code === "RUN_BATCH_NOT_ACTIVE") return 409;
+  if (code === "ADAPTER_RUNTIME_ASSET_MISSING") return 409;
   if (
     code === "PUBLIC_SUITE_EXECUTION_ACTIVE" ||
     code === "PUBLIC_SUITE_ENVIRONMENT_REVISION_CONFLICT"

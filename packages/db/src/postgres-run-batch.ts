@@ -137,9 +137,11 @@ import {
 import {
   adapterEnvironmentAddress,
   adapterEnvironmentAddressFromExecutionSpec,
+  assertRuntimeUploadsAvailable,
   executionResourceLimitsForInputs,
   parseProjectAdapterRuntime,
   projectAdapterRequiredCapabilities,
+  runtimeUploadIds,
   supportsProjectAdapterRuntime,
   type ProjectAdapterRuntime,
   type RuntimeAssetSnapshot,
@@ -341,6 +343,17 @@ export class PostgresRunBatchRepository
           if (result.rows.length < 100) break;
           afterId = result.rows.at(-1)!.id;
         }
+      }
+      const uploadIds = runtimeUploadIds(adapterRuntime);
+      if (uploadIds.length > 0) {
+        // Hold the snapshot inputs until the batch is visible to the delete guard.
+        const uploads = await transaction
+          .select({ id: pgProjectRuntimeAssets.id })
+          .from(pgProjectRuntimeAssets)
+          .where(inArray(pgProjectRuntimeAssets.id, uploadIds))
+          .orderBy(pgProjectRuntimeAssets.id)
+          .for("share");
+        assertRuntimeUploadsAvailable(uploadIds.length, uploads.length);
       }
       // 展示编号在同一插入语句内取序列（nextval 不参与回滚，空洞不影响展示），
       // RETURNING 直接带回完整批次行，创建完成后无需再往返读取摘要。

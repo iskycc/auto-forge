@@ -136,9 +136,11 @@ import {
 import {
   adapterEnvironmentAddress,
   adapterEnvironmentAddressFromExecutionSpec,
+  assertRuntimeUploadsAvailable,
   executionResourceLimitsForInputs,
   parseProjectAdapterRuntime,
   projectAdapterRequiredCapabilities,
+  runtimeUploadIds,
   supportsProjectAdapterRuntime,
   type ProjectAdapterRuntime,
   type RuntimeAssetSnapshot,
@@ -166,6 +168,7 @@ import {
   runBatchRetryConcurrencyStates,
   runBatchRoundConcurrencies,
   runBatches,
+  projectRuntimeAssets,
   caseSuites,
   runBatchStatusEvents,
   runners,
@@ -335,6 +338,15 @@ export class SqliteRunBatchRepository
             if (rows.length < 100) break;
             afterId = rows.at(-1)!.id;
           }
+        }
+        const uploadIds = runtimeUploadIds(adapterRuntime);
+        if (uploadIds.length > 0) {
+          const uploads = this.handle.db
+            .select({ id: projectRuntimeAssets.id })
+            .from(projectRuntimeAssets)
+            .where(inArray(projectRuntimeAssets.id, uploadIds))
+            .all();
+          assertRuntimeUploadsAvailable(uploadIds.length, uploads.length);
         }
         // SQLite 单写者下，同一事务内取 MAX+1 即为全局唯一递增编号。
         const nextSequence = (

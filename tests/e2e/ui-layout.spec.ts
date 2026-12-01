@@ -24,8 +24,11 @@ import {
 import { insertRunnerInstallationProfileFixture } from "./support/runner-installation-profile-fixture";
 import { freshRunnerBootstrapToken } from "./support/runner-bootstrap";
 import { legacyExecutionPath } from "./support/legacy-public-links";
+import { openHistoryFixtureConnection } from "./support/history-fixture-connection";
+import { randomUUID } from "node:crypto";
 
 import {
+  acceptSystemDialog,
   browserJson,
   ensureAdministrator,
   selectProjectContext,
@@ -2179,6 +2182,166 @@ test("runtime archives show resource times and paginated project version usage w
   expect(((await after.json()) as { items: unknown[] }).items).toHaveLength(
     beforePage.items.length - 1,
   );
+});
+
+test("storage explains why an inherited dependency is still held by a paused batch", async ({
+  page,
+}, testInfo) => {
+  await ensureAdministrator(page);
+  const { projectId, projectVersionId: sourceVersion } = await createUiProject(page);
+  const origin = new URL(page.url()).origin;
+  const fileName = `${uniqueName("继承前依赖包")}.zip`;
+  const archive = await page.request.post(
+    `/api/v1/projects/${projectId}/runtime-assets/upload?kind=jar-bundle&archiveFormat=zip`,
+    {
+      headers: {
+        origin,
+        "content-type": "application/zip",
+        "x-autoforge-file-name": encodeURIComponent(fileName),
+      },
+      data: Buffer.from(zipSync({ "test-jars/fixture.jar": new Uint8Array([1]) })),
+    },
+  );
+  expect(archive.status(), await archive.text()).toBe(201);
+  const { id: oldAsset } = (await archive.json()) as { id: string };
+  const version = await browserJson<{ id: string }>(
+    page,
+    `/api/v1/projects/${projectId}/versions`,
+    {
+      method: "POST",
+      body: { name: "继承后的版本" },
+    },
+  );
+  expect(version.status).toBe(201);
+  const targetVersion = version.body.id;
+  const configurationUrl = (id: string) =>
+    `/api/v1/projects/${projectId}/versions/${id}/adapter-configuration`;
+  const bindBundle = (id: string, jarBundleAssetId: string, expectedRevision: number) =>
+    browserJson(page, configurationUrl(id), {
+      method: "PUT",
+      body: { jarBundleAssetId, expectedRevision },
+    });
+  expect((await bindBundle(sourceVersion, oldAsset, 0)).status).toBe(200);
+  const inherited = await browserJson(
+    page,
+    `/api/v1/projects/${projectId}/versions/${targetVersion}/inherit-runtime`,
+    {
+      method: "POST",
+      body: { sourceProjectVersionId: sourceVersion, expectedRevision: 0 },
+    },
+  );
+  expect(inherited.status).toBe(200);
+  for (const id of [sourceVersion, targetVersion]) {
+    const replacement = await browserJson<{ id: string }>(
+      page,
+      `/api/v1/projects/${projectId}/runtime-assets/url`,
+      {
+        method: "POST",
+        body: {
+          kind: "jar-bundle",
+          archiveFormat: "zip",
+          fileName: "updated-dependency.zip",
+          url: "http://runtime.invalid/updated-dependency.zip",
+          sha256: "a".repeat(64),
+          sizeBytes: 128,
+        },
+      },
+    );
+    expect(replacement.status).toBe(201);
+    expect((await bindBundle(id, replacement.body.id, 1)).status).toBe(200);
+  }
+
+  const fixture = await openHistoryFixtureConnection(
+    process.env.AUTOFORGE_E2E_POSTGRES_URL
+      ? { postgresUrl: process.env.AUTOFORGE_E2E_POSTGRES_URL }
+      : { directory: process.env.AUTOFORGE_E2E_DATA_DIR },
+  );
+  const batchId = randomUUID();
+  const batchName = "钱包与跨境支付回归 · 更新前创建并已暂停的执行批次";
+  const now = new Date().toISOString();
+  try {
+    await fixture.execute(
+      `INSERT INTO run_batches (id,project_id,suite_id,suite_name,suite_version,status,retry_limit,
+        environment_json,total_runs,adapter_runtime_json,pause_requested_at,created_at,updated_at,sequence_number)
+        VALUES (?,?,?,?,1,'queued',1,'[]',1,?,?,?,?,${fixture.nextBatchSequence})`,
+      [
+        batchId,
+        projectId,
+        randomUUID(),
+        batchName,
+        JSON.stringify({ jarBundle: { id: oldAsset } }),
+        now,
+        now,
+        now,
+      ],
+    );
+    await fixture.execute(
+      `INSERT INTO execution_runs(id,batch_id,case_definition_id,case_version,display_name,class_name,status,created_at,updated_at)
+       VALUES (?,?,?,1,'WalletBalanceTest','example.WalletBalanceTest','queued',?,?)`,
+      [randomUUID(), batchId, randomUUID(), now, now],
+    );
+    const storageUrl = `/objects?section=storage&category=dependency&query=${encodeURIComponent(fileName)}`;
+    const file = page.locator(".storage-tree-file").filter({ hasText: fileName });
+    const usage = file.getByRole("region", { name: "项目与版本引用", exact: true });
+    for (const [width, appearance] of [
+      [1024, "light"],
+      [1536, "dark"],
+    ] as const) {
+      await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      await page
+        .context()
+        .addCookies([{ name: "autoforge-color-mode", value: appearance, url: origin }]);
+      await page.goto(storageUrl);
+      await page.getByRole("button", { name: "重新扫描", exact: true }).click();
+      if (process.env.AUTOFORGE_E2E_POSTGRES_URL) {
+        for (const path of [
+          "",
+          ":projects",
+          `:projects/${projectId}`,
+          `:projects/${projectId}/runtime-assets`,
+        ]) {
+          await page
+            .locator(`[data-tree-node-id="storage-location:object-store${path}"]`)
+            .locator(":scope > .ant-collapse > .ant-collapse-item > .ant-collapse-header")
+            .click();
+        }
+      }
+      await file.locator(".storage-tree-file-name").click();
+      await expect(usage.getByRole("link", { name: new RegExp(batchName, "u") })).toHaveAttribute(
+        "href",
+        `/run-batches/${batchId}`,
+      );
+      await expect(usage).toContainText("已暂停");
+      await usage.scrollIntoViewIfNeeded();
+      await expectUiIntegrity(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`dependency-usage-${appearance}-${width}.png`),
+        animations: "disabled",
+      });
+    }
+    const deleteButton = file.getByRole("button", { name: `删除依赖包 ${fileName}` });
+    await deleteButton.click();
+    const refused = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/v1/settings/storage") &&
+        response.request().method() === "DELETE",
+    );
+    await acceptSystemDialog(page, "删除依赖包", "确认永久删除");
+    const refusedResponse = await refused;
+    expect(refusedResponse.status()).toBe(409);
+    expect(await refusedResponse.json()).toMatchObject({
+      error: { code: "RUNTIME_ASSET_DELETE_CONFLICT", message: expect.stringContaining(batchName) },
+    });
+    await fixture.execute("UPDATE run_batches SET status='cancelled' WHERE id=?", [batchId]);
+    await usage.getByRole("button", { name: "刷新引用", exact: true }).click();
+    await expect(usage).toContainText("当前没有项目、版本或在途批次引用此资源");
+    await deleteButton.click();
+    await acceptSystemDialog(page, "删除依赖包", "确认永久删除");
+    await expect(file).toHaveCount(0);
+  } finally {
+    await fixture.execute("DELETE FROM run_batches WHERE id=?", [batchId]);
+    await fixture.close();
+  }
 });
 
 test("many project versions stay compact and configure only the selected version", async ({

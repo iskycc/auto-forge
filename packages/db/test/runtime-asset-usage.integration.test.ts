@@ -9,45 +9,170 @@ import { createPostgresDatabase } from "../src/postgres-database";
 import { SqliteProjectStructureRepository } from "../src/sqlite-project-structure";
 import { PostgresProjectStructureRepository } from "../src/postgres-project-structure";
 
+const now = "2026-11-06T01:02:03.000Z";
+
+async function openFixture(dialect: "sqlite" | "postgres") {
+  const directory = await mkdtemp(resolve(tmpdir(), "runtime-asset-usage-"));
+  const sqlite =
+    dialect === "sqlite"
+      ? createSqliteDatabase({
+          databasePath: resolve(directory, "db.sqlite"),
+          migrationsFolder: resolve("packages/db/drizzle/sqlite"),
+        })
+      : undefined;
+  const postgres =
+    dialect === "postgres"
+      ? createPostgresDatabase({
+          connectionString: process.env.AUTOFORGE_TEST_POSTGRES_URL!,
+          migrationsFolder: resolve("packages/db/drizzle/postgresql"),
+        })
+      : undefined;
+  await postgres?.ready;
+  return {
+    repository: sqlite
+      ? new SqliteProjectStructureRepository(sqlite)
+      : new PostgresProjectStructureRepository(postgres!),
+    async execute(sql: string, values: Array<string | number> = []) {
+      if (sqlite) sqlite.client.prepare(sql).run(...values);
+      else {
+        let position = 0;
+        await postgres!.pool.query(
+          sql.replaceAll("?", () => `$${++position}`),
+          values,
+        );
+      }
+    },
+    async close() {
+      sqlite?.close();
+      await postgres?.close();
+      await rm(directory, { recursive: true, force: true });
+    },
+  };
+}
+
 for (const dialect of ["sqlite", "postgres"] as const) {
   describe.skipIf(dialect === "postgres" && !process.env.AUTOFORGE_TEST_POSTGRES_URL)(
     `${dialect} runtime asset usage`,
     () => {
+      it("shows the active execution snapshot after both inherited versions replace their bundle", async () => {
+        const { repository, execute, close } = await openFixture(dialect);
+        const projectId = randomUUID();
+        const sourceVersionId = randomUUID();
+        const targetVersionId = randomUUID();
+        const batchId = randomUUID();
+        const originalId = randomUUID();
+        async function createBundle(id: string) {
+          await repository.createRuntimeAsset({
+            id,
+            projectId,
+            kind: "jar-bundle",
+            sourceType: "upload",
+            fileName: "dependencies.zip",
+            objectKey: `projects/${projectId}/runtime-assets/${id}.zip`,
+            sha256: "a".repeat(64),
+            sizeBytes: 128,
+            archiveFormat: "zip",
+            createdAt: now,
+          });
+        }
+        try {
+          await execute(
+            "INSERT INTO projects(id,name,slug,created_at,updated_at) VALUES (?,?,?,?,?)",
+            [projectId, "依赖引用测试", projectId, now, now],
+          );
+          for (const id of [sourceVersionId, targetVersionId])
+            await repository.createVersion({
+              id,
+              projectId,
+              name: id,
+              normalizedName: id,
+              recordedAt: now,
+            });
+          await createBundle(originalId);
+          await repository.updateAdapterConfiguration({
+            projectId,
+            projectVersionId: sourceVersionId,
+            jarBundleAssetId: originalId,
+            expectedRevision: 0,
+            updatedAt: now,
+          });
+          await repository.inheritAdapterConfiguration({
+            projectId,
+            sourceProjectVersionId: sourceVersionId,
+            targetProjectVersionId: targetVersionId,
+            expectedRevision: 0,
+            updatedAt: now,
+          });
+          await execute(
+            `INSERT INTO run_batches
+             (id, project_id, suite_id, suite_name, suite_version, status, retry_limit, environment_json,
+              total_runs, adapter_runtime_json, pause_requested_at, created_at, updated_at)
+             VALUES (?, ?, ?, '旧版本回归', 1, 'queued', 2, '[]', 1, ?, ?, ?, ?)`,
+            [
+              batchId,
+              projectId,
+              randomUUID(),
+              JSON.stringify({ jarBundle: { id: originalId } }, null, 2),
+              now,
+              now,
+              now,
+            ],
+          );
+          for (const projectVersionId of [targetVersionId, sourceVersionId]) {
+            const jarBundleAssetId = randomUUID();
+            await createBundle(jarBundleAssetId);
+            await repository.updateAdapterConfiguration({
+              projectId,
+              projectVersionId,
+              jarBundleAssetId,
+              expectedRevision: 1,
+              updatedAt: now,
+            });
+          }
+
+          const usage = { runtimeAssetId: originalId, limit: 1 };
+          await expect(repository.listRuntimeAssetUsagesPage(usage)).resolves.toMatchObject({
+            items: [
+              {
+                referenceId: `batch:${batchId}`,
+                projectId,
+                batch: { id: batchId, name: "旧版本回归", status: "queued", pauseRequestedAt: now },
+              },
+            ],
+          });
+          await expect(
+            repository.deleteRuntimeAssetIfUnreferenced(originalId),
+          ).resolves.toMatchObject({
+            status: "referenced",
+            reference: { batch: { id: batchId } },
+          });
+          await execute("UPDATE run_batches SET status='cancelled' WHERE id=?", [batchId]);
+          await expect(repository.listRuntimeAssetUsagesPage(usage)).resolves.toEqual({
+            items: [],
+          });
+          await execute(
+            "UPDATE run_batches SET status='running', adapter_runtime_json=? WHERE id=?",
+            [JSON.stringify({ other: { id: originalId } }), batchId],
+          );
+          await expect(
+            repository.deleteRuntimeAssetIfUnreferenced(originalId),
+          ).resolves.toMatchObject({
+            status: "deleted",
+            asset: { id: originalId },
+          });
+        } finally {
+          await execute("DELETE FROM run_batches WHERE id=?", [batchId]);
+          await execute("DELETE FROM projects WHERE id=?", [projectId]);
+          await close();
+        }
+      });
+
       it.each(["jdk", "jar-bundle"] as const)(
         "pages %s bindings across projects and versions, including archived references",
         async (kind) => {
-          const directory = await mkdtemp(resolve(tmpdir(), "runtime-asset-usage-"));
-          const sqlite =
-            dialect === "sqlite"
-              ? createSqliteDatabase({
-                  databasePath: resolve(directory, "db.sqlite"),
-                  migrationsFolder: resolve("packages/db/drizzle/sqlite"),
-                })
-              : undefined;
-          const postgres =
-            dialect === "postgres"
-              ? createPostgresDatabase({
-                  connectionString: process.env.AUTOFORGE_TEST_POSTGRES_URL!,
-                  migrationsFolder: resolve("packages/db/drizzle/postgresql"),
-                })
-              : undefined;
-          await postgres?.ready;
-          const repository = sqlite
-            ? new SqliteProjectStructureRepository(sqlite)
-            : new PostgresProjectStructureRepository(postgres!);
-          const execute = async (sql: string, values: Array<string | number> = []) => {
-            if (sqlite) sqlite.client.prepare(sql).run(...values);
-            else {
-              let position = 0;
-              await postgres!.pool.query(
-                sql.replaceAll("?", () => `$${++position}`),
-                values,
-              );
-            }
-          };
+          const { repository, execute, close } = await openFixture(dialect);
           const projects = [randomUUID(), randomUUID()];
           const assetId = randomUUID();
-          const now = "2026-11-06T01:02:03.000Z";
           try {
             for (const [index, id] of projects.entries())
               await execute(
@@ -132,9 +257,7 @@ for (const dialect of ["sqlite", "postgres"] as const) {
           } finally {
             for (const id of projects.reverse())
               await execute("DELETE FROM projects WHERE id=?", [id]);
-            sqlite?.close();
-            await postgres?.close();
-            await rm(directory, { recursive: true, force: true });
+            await close();
           }
         },
       );

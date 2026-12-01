@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { runtimeAssetUsagePageSchema, type RuntimeAssetUsagePage } from "@autoforge/contracts";
 import { Button } from "@/components/ui";
 import { readApiErrorMessage } from "@/lib/client-api";
+import { runBatchCompletionLabel } from "@/lib/run-batch-presentation";
 
 /** Mounted only for an expanded runtime archive. Other files never issue usage queries. */
 export function RuntimeAssetUsage({ runtimeAssetId }: { runtimeAssetId: string }) {
@@ -66,7 +67,7 @@ export function RuntimeAssetUsage({ runtimeAssetId }: { runtimeAssetId: string }
         </Button>
       </div>
       <p className="m-0 text-xs text-muted-foreground">
-        显示当前资源绑定，包含已归档的项目与版本；历史执行快照不计入此清单。
+        显示项目与版本绑定，以及仍使用该资源的在途批次。暂停中的批次会保留对资源的引用。
       </p>
       {error ? <Alert type="error" showIcon title={error} /> : null}
       <Spin spinning={loading}>
@@ -86,7 +87,7 @@ export function RuntimeAssetUsage({ runtimeAssetId }: { runtimeAssetId: string }
                     ? "正在读取使用范围…"
                     : error
                       ? "引用暂时无法读取"
-                      : "当前没有项目或版本引用此资源"
+                      : "当前没有项目、版本或在途批次引用此资源"
                 }
               />
             ),
@@ -109,22 +110,40 @@ export function RuntimeAssetUsage({ runtimeAssetId }: { runtimeAssetId: string }
               ),
             },
             {
-              title: "版本",
+              title: "版本或执行批次",
               key: "version",
               width: "50%",
-              render: (_, reference) => (
-                <div className="grid min-w-0 gap-1">
-                  <Typography.Paragraph
-                    className="!mb-0"
-                    ellipsis={{ rows: 2, tooltip: reference.projectVersionName }}
-                  >
-                    {reference.projectVersionName ?? "项目默认（历史配置）"}
-                  </Typography.Paragraph>
-                  {reference.versionStatus === "archived" ? (
-                    <Tag className="m-0 w-fit">版本已归档</Tag>
-                  ) : null}
-                </div>
-              ),
+              render: (_, reference) =>
+                reference.batch ? (
+                  <div className="grid min-w-0 gap-1">
+                    <Typography.Paragraph
+                      className="!mb-0"
+                      ellipsis={{ rows: 2, tooltip: reference.batch.name }}
+                    >
+                      <Typography.Link
+                        href={`/run-batches/${encodeURIComponent(reference.batch.id)}`}
+                      >
+                        {reference.batch.sequenceNumber
+                          ? `批次 #${reference.batch.sequenceNumber} · `
+                          : "执行批次 · "}
+                        {reference.batch.name}
+                      </Typography.Link>
+                    </Typography.Paragraph>
+                    <Tag className="m-0 w-fit">{runBatchCompletionLabel(reference.batch)}</Tag>
+                  </div>
+                ) : (
+                  <div className="grid min-w-0 gap-1">
+                    <Typography.Paragraph
+                      className="!mb-0"
+                      ellipsis={{ rows: 2, tooltip: reference.projectVersionName }}
+                    >
+                      {reference.projectVersionName ?? "项目默认（历史配置）"}
+                    </Typography.Paragraph>
+                    {reference.versionStatus === "archived" ? (
+                      <Tag className="m-0 w-fit">版本已归档</Tag>
+                    ) : null}
+                  </div>
+                ),
             },
           ]}
         />
