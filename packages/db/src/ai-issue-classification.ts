@@ -1,4 +1,5 @@
 import {
+  AI_STACK_LINE_SIGNATURE_PREFIX,
   renderPreliminaryConclusion,
   type AiGroupWork,
   type AiIssueBatchWork,
@@ -9,11 +10,19 @@ import {
 import {
   AI_BATCH_CLASSIFICATION_STRATEGY,
   AI_BULK_ISSUE_MINIMUM,
+  AI_SEMANTIC_CLASSIFICATION_STRATEGY,
   aiIssueScopeSchema,
   aiPreliminaryConclusionSchema,
   type AiPreliminaryConclusion,
 } from "@autoforge/contracts";
 import type { AiSql, AiSqlBatch, AiSqlStatement } from "./ai-analysis-repository";
+import {
+  issueStatement as sql,
+  issueMemberKey,
+  moveIssueBatch,
+  ownedIssueBatch,
+} from "./ai-issue-batch-write";
+import { SqlAiStackCandidates } from "./ai-stack-candidates";
 
 const PLAN_PAGE = 50;
 const PUBLICATION_PAGE = 100;
@@ -29,15 +38,14 @@ function mapCategory(row: Record<string, unknown>): AiIssueCandidate {
   };
 }
 
-function sql(text: string, ...values: AiSqlStatement["values"]): AiSqlStatement {
-  return { text, values };
-}
-
 export class SqlAiIssueClassification implements AiIssueClassificationRepository {
+  readonly semantic: SqlAiStackCandidates;
   constructor(
     private readonly query: AiSql,
     private readonly write: AiSqlBatch,
-  ) {}
+  ) {
+    this.semantic = new SqlAiStackCandidates(query, write);
+  }
 
   async claimBatch(
     token: string,
@@ -46,12 +54,13 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
   ): Promise<AiIssueBatchWork | null> {
     const eligible = sql(
       `SELECT j.id FROM ai_analysis_jobs j
-       WHERE j.strategy=? AND j.status='summarizing' AND j.next_intake_at<=?
+       WHERE j.strategy IN (?,?) AND j.status='summarizing' AND j.next_intake_at<=?
        AND (j.lease_expires_at IS NULL OR j.lease_expires_at<=?)
        AND (j.issue_phase<>'refine' OR NOT EXISTS (
          SELECT 1 FROM ai_analysis_groups g WHERE g.job_id=j.id AND g.status NOT IN ('completed','failed')
        )) ORDER BY j.updated_at,j.id LIMIT 1`,
       AI_BATCH_CLASSIFICATION_STRATEGY,
+      AI_SEMANTIC_CLASSIFICATION_STRATEGY,
       now,
       now,
     );
@@ -77,37 +86,10 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
       requestedBy: String(row.requested_by),
       leaseToken: token,
       phase: row.issue_phase as AiIssueBatchWork["phase"],
+      strategy: row.strategy as NonNullable<AiIssueBatchWork["strategy"]>,
       cursor: String(row.issue_cursor),
       attempts: Number(row.issue_attempts),
     };
-  }
-
-  private ownedBatch(work: AiIssueBatchWork, now: string) {
-    return sql(
-      "id=? AND status='summarizing' AND issue_phase=? AND lease_token=? AND lease_expires_at>?",
-      work.jobId,
-      work.phase,
-      work.leaseToken,
-      now,
-    );
-  }
-
-  private moveBatch(
-    work: AiIssueBatchWork,
-    phase: AiIssueBatchWork["phase"],
-    cursor: string,
-    now: string,
-  ) {
-    const owned = this.ownedBatch(work, now);
-    return sql(
-      `UPDATE ai_analysis_jobs SET issue_phase=?,issue_cursor=?,issue_attempts=0,
-       lease_token=NULL,lease_expires_at=NULL,reason=NULL,revision=revision+1,updated_at=?
-       WHERE ${owned.text} RETURNING id`,
-      phase,
-      cursor,
-      now,
-      ...owned.values,
-    );
   }
 
   async advanceBatch(work: AiIssueBatchWork, now: string): Promise<void> {
@@ -115,8 +97,11 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
       case "plan":
         await this.plan(work, now);
         return;
+      case "seal":
+        await this.semantic.seal(work, now);
+        return;
       case "refine":
-        await this.write([this.moveBatch(work, "rank", "", now)]);
+        await this.write([moveIssueBatch(work, "rank", "", now)]);
         return;
       case "rank":
         await this.rank(work, now);
@@ -125,6 +110,10 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
         await this.publish(work, now);
         return;
       case "classify":
+        if (work.strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY) {
+          await this.write([moveIssueBatch(work, "seal", "", now)]);
+          return;
+        }
         throw new Error("Stack classification requires a model verdict.");
     }
   }
@@ -140,42 +129,59 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
         PLAN_PAGE,
       ),
     );
-    const owned = this.ownedBatch(work, now);
-    const smallSignatures = rows
-      .filter((row) => Number(row.member_count) < AI_BULK_ISSUE_MINIMUM)
-      .map((row) => String(row.signature));
+    const owned = ownedIssueBatch(work, now);
+    const semantic = work.strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY;
+    const candidates = rows.filter((row) =>
+      semantic
+        ? String(row.signature).startsWith(AI_STACK_LINE_SIGNATURE_PREFIX)
+        : Number(row.member_count) >= AI_BULK_ISSUE_MINIMUM,
+    );
+    const candidateSignatures = new Set(candidates.map((row) => String(row.signature)));
+    const independent = rows
+      .map((row) => String(row.signature))
+      .filter((signature) => !candidateSignatures.has(signature));
     await this.write([
-      ...rows
-        .filter((row) => Number(row.member_count) >= AI_BULK_ISSUE_MINIMUM)
-        .map((row) =>
-          sql(
-            `INSERT INTO ai_analysis_groups(id,job_id,signature,member_count,status,available_at,updated_at)
-         SELECT ?,?,?,?,'classifying',?,? WHERE EXISTS(SELECT 1 FROM ai_analysis_jobs WHERE ${owned.text})
-         ON CONFLICT(job_id,signature) DO NOTHING RETURNING id`,
-            `${work.jobId}:${String(row.signature)}`,
+      ...candidates.map((row) => {
+        const signature = String(row.signature);
+        const memberCount = Number(row.member_count);
+        if (semantic)
+          return sql(
+            `INSERT INTO ai_analysis_stack_candidates(job_id,signature,member_count)
+             SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM ai_analysis_jobs WHERE ${owned.text})
+             ON CONFLICT(job_id,signature) DO NOTHING RETURNING signature`,
             work.jobId,
-            String(row.signature),
-            Number(row.member_count),
-            now,
-            now,
+            signature,
+            memberCount,
             ...owned.values,
-          ),
-        ),
-      ...(smallSignatures.length
+          );
+        return sql(
+          `INSERT INTO ai_analysis_groups(id,job_id,signature,member_count,status,available_at,updated_at)
+           SELECT ?,?,?,?,'classifying',?,? WHERE EXISTS(SELECT 1 FROM ai_analysis_jobs WHERE ${owned.text})
+           ON CONFLICT(job_id,signature) DO NOTHING RETURNING id`,
+          `${work.jobId}:${signature}`,
+          work.jobId,
+          signature,
+          memberCount,
+          now,
+          now,
+          ...owned.values,
+        );
+      }),
+      ...(independent.length
         ? [
             sql(
               `UPDATE ai_analysis_items SET status='ready',available_at=?,updated_at=?
-               WHERE job_id=? AND status='group_ready' AND signature IN (${smallSignatures.map(() => "?").join(",")})
+               WHERE job_id=? AND status='group_ready' AND signature IN (${independent.map(() => "?").join(",")})
                  AND EXISTS(SELECT 1 FROM ai_analysis_jobs WHERE ${owned.text}) RETURNING id`,
               now,
               now,
               work.jobId,
-              ...smallSignatures,
+              ...independent,
               ...owned.values,
             ),
           ]
         : []),
-      this.moveBatch(
+      moveIssueBatch(
         work,
         rows.length < PLAN_PAGE ? "classify" : "plan",
         String(rows.at(-1)?.signature ?? work.cursor),
@@ -207,7 +213,7 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
     labels: ReadonlyArray<{ id: string; summary: string }>,
     now: string,
   ) {
-    const owned = this.ownedBatch(work, now);
+    const owned = ownedIssueBatch(work, now);
     await this.write([
       ...labels.map((label) =>
         sql(
@@ -221,7 +227,7 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
           ...owned.values,
         ),
       ),
-      this.moveBatch(work, labels.length ? "classify" : "refine", "", now),
+      moveIssueBatch(work, labels.length ? "classify" : "refine", "", now),
     ]);
   }
 
@@ -233,7 +239,7 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
     consumeAttempt: boolean,
     now: string,
   ) {
-    const owned = this.ownedBatch(work, now);
+    const owned = ownedIssueBatch(work, now);
     await this.write([
       sql(
         `UPDATE ai_analysis_jobs SET status=?,issue_attempts=issue_attempts+?,reason=?,next_intake_at=?,
@@ -303,11 +309,12 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
     finding?: AiPreliminaryConclusion,
   ) {
     const owned = this.ownedGroup(work, now);
+    const memberKey = issueMemberKey(work);
     await this.write([
       sql(
         `INSERT INTO ai_analysis_issue_categories(id,job_id,group_id,member_count,summary,conclusion_json,affected_subjects_json)
          SELECT ?,?,?,1,?,?,? WHERE EXISTS(${owned.text})
-           AND EXISTS(SELECT 1 FROM ai_analysis_items WHERE id=? AND job_id=? AND signature=?
+           AND EXISTS(SELECT 1 FROM ai_analysis_items WHERE id=? AND job_id=? AND ${memberKey.column}=?
              AND status='group_ready' AND issue_category_id IS NULL)
          ON CONFLICT(id) DO UPDATE SET member_count=ai_analysis_issue_categories.member_count+1,
            summary=excluded.summary,conclusion_json=excluded.conclusion_json,
@@ -322,16 +329,17 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
         ...owned.values,
         memberId,
         work.jobId,
-        work.signature,
+        memberKey.value,
       ),
       sql(
         `UPDATE ai_analysis_items SET issue_category_id=?,issue_finding_json=?,updated_at=? WHERE id=? AND job_id=?
-         AND status='group_ready' AND issue_category_id IS NULL AND EXISTS(${owned.text}) RETURNING id`,
+         AND ${memberKey.column}=? AND status='group_ready' AND issue_category_id IS NULL AND EXISTS(${owned.text}) RETURNING id`,
         category.id,
         finding ? JSON.stringify(finding) : null,
         now,
         memberId,
         work.jobId,
+        memberKey.value,
         ...owned.values,
       ),
       sql(
@@ -366,14 +374,15 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
   }
 
   async releaseSmallCategories(work: AiGroupWork, now: string) {
+    const memberKey = issueMemberKey(work);
     const items = await this.query(
       sql(
         `SELECT i.id,c.member_count FROM ai_analysis_items i
          LEFT JOIN ai_analysis_issue_categories c ON c.id=i.issue_category_id
-         WHERE i.job_id=? AND i.signature=? AND i.id>? AND i.status='group_ready'
+         WHERE i.job_id=? AND i.${memberKey.column}=? AND i.id>? AND i.status='group_ready'
          ORDER BY i.id LIMIT ?`,
         work.jobId,
-        work.signature,
+        memberKey.value,
         work.releaseAfter!,
         PUBLICATION_PAGE,
       ),
@@ -493,7 +502,7 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
         PLAN_PAGE,
       ),
     );
-    const owned = this.ownedBatch(work, now);
+    const owned = ownedIssueBatch(work, now);
     await this.write([
       ...rows.map((row) =>
         sql(
@@ -505,7 +514,7 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
           ...owned.values,
         ),
       ),
-      this.moveBatch(work, rows.length < PLAN_PAGE ? "publish" : "rank", "", now),
+      moveIssueBatch(work, rows.length < PLAN_PAGE ? "publish" : "rank", "", now),
     ]);
   }
 
@@ -520,7 +529,7 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
         PUBLICATION_PAGE,
       ),
     );
-    const owned = this.ownedBatch(work, now);
+    const owned = ownedIssueBatch(work, now);
     const guard = `EXISTS(SELECT 1 FROM ai_analysis_jobs WHERE ${owned.text})`;
     const statements: AiSqlStatement[] = [];
     let completed = 0;

@@ -80,6 +80,7 @@ export * from "./log-archives";
 
 export * from "./storage-monitoring";
 export * from "./ai-analysis-ports";
+export { stackRecallText } from "./ai-stack-recall";
 export * from "./ai-analysis";
 export * from "./ai-analysis-worker";
 export { renderPreliminaryConclusion } from "./ai-analysis-prompts";

@@ -14,6 +14,7 @@ import {
 } from "@autoforge/application";
 import {
   AI_BATCH_CLASSIFICATION_STRATEGY,
+  AI_SEMANTIC_CLASSIFICATION_STRATEGY,
   aiModelConfigurationSchema,
   type AiAnalysisJob,
 } from "@autoforge/contracts";
@@ -36,6 +37,143 @@ const cases = [
 
 for (const mode of ["sqlite", "postgres"] as const) {
   describe.skipIf(mode === "postgres" && !process.env.AUTOFORGE_TEST_POSTGRES_URL)(mode, () => {
+    it("resumes cross-page matching and seals only groups that reach five cases", async () => {
+      const db = await openDatabase(mode);
+      const { issues } = db.repository;
+      const jobId = "stack-context-job";
+      const unrelatedCount = 100;
+      const now = new Date(initialTime).toISOString();
+      const resumedAt = new Date(initialTime + 2000).toISOString();
+      let token = 0;
+      const claim = (at = now) =>
+        issues.claimBatch(`lease-${++token}`, at, new Date(Date.parse(at) + 1000).toISOString());
+      try {
+        await db.upgrade();
+        const signatures = [
+          ...Array(3).fill("00"),
+          ...Array.from({ length: unrelatedCount }, (_, index) =>
+            String(index + 1).padStart(3, "0"),
+          ),
+          "zz",
+          "zz",
+        ].map((key) => `stack-line-v3:${key}`);
+        await db.query(
+          "INSERT INTO run_batches(id,suite_id,suite_name,suite_version,status,retry_limit,environment_json,total_runs,project_id,created_at,updated_at) VALUES (?,'suite','fixture',1,'failed',0,'[]',?,?,?,?)",
+          [batchId, signatures.length, projectId, now, now],
+        );
+        await db.query(
+          `INSERT INTO ai_analysis_jobs(id,batch_id,project_id,requested_by,request_key,status,
+             strategy,total,prepared,created_at,updated_at)
+           VALUES (?,?,?,'actor','fixture','summarizing',?,?,?,?,?)`,
+          [
+            jobId,
+            batchId,
+            projectId,
+            AI_SEMANTIC_CLASSIFICATION_STRATEGY,
+            signatures.length,
+            signatures.length,
+            now,
+            now,
+          ],
+        );
+        for (const [index, signature] of signatures.entries()) {
+          const id = `run-${String(index).padStart(3, "0")}`;
+          await db.query(
+            `INSERT INTO execution_runs(id,batch_id,case_definition_id,case_version,display_name,
+                class_name,status,attempt_count,created_at,updated_at)
+             VALUES (?,?,?,1,?,'example.Test','failed',1,?,?)`,
+            [id, batchId, id, id, now, now],
+          );
+          await db.query(
+            `INSERT INTO ai_analysis_items(id,job_id,execution_run_id,attempt_id,display_name,status,
+                evidence_key,signature,available_at,created_at,updated_at)
+             VALUES (?,?,?,?,?,'group_ready',?,?,?,?,?)`,
+            [id, jobId, id, id, id, id, signature, now, now, now],
+          );
+        }
+        for (let page = 0; page < 3; page++) {
+          const work = (await claim())!;
+          expect(work.phase).toBe("plan");
+          await issues.advanceBatch(work, now);
+        }
+        const features = ["shared-failure-phrase", "shared-business-frame"];
+        const initial = signatures[0]!;
+        for (let index = 0; index <= unrelatedCount; index++) {
+          const current = (await claim())!;
+          const stack = (await issues.semantic.next(current))!;
+          if (index === 1) {
+            await issues.semantic.fallback(current, "fixture unavailable", now);
+          } else {
+            await issues.semantic.save(
+              current,
+              {
+                signature: stack.signature,
+                groupSignature: stack.signature,
+                summary: "候选问题",
+                features: index === 0 ? features : [],
+              },
+              now,
+            );
+          }
+        }
+        const expired = (await claim())!;
+        const finalStack = (await issues.semantic.next(expired))!;
+        expect(finalStack).toMatchObject({ signature: signatures.at(-1), memberCount: 2 });
+        expect(await issues.semantic.matches(expired, features)).toMatchObject([
+          { signature: initial, memberCount: 3 },
+        ]);
+        const resumed = (await claim(resumedAt))!;
+        const decision = {
+          signature: finalStack.signature,
+          groupSignature: initial,
+          summary: "同类候选",
+          features,
+        };
+        await issues.semantic.save(expired, decision, resumedAt);
+        expect((await issues.semantic.next(resumed))?.signature).toBe(finalStack.signature);
+        await issues.semantic.save(resumed, decision, resumedAt);
+        await issues.semantic.save(resumed, decision, resumedAt);
+        expect(await issues.semantic.matches(resumed, features)).toMatchObject([
+          { signature: initial, memberCount: 5, summary: "同类候选" },
+        ]);
+        const classify = (await claim(resumedAt))!;
+        expect(await issues.semantic.next(classify)).toBeNull();
+        await issues.advanceBatch(classify, resumedAt);
+        const groupLeaseUntil = new Date(initialTime + 5000).toISOString();
+        const firstSeal = (await claim(resumedAt))!;
+        expect(firstSeal.phase).toBe("seal");
+        await issues.advanceBatch(firstSeal, resumedAt);
+        expect(
+          await db.repository.claimGroup("group-worker", resumedAt, groupLeaseUntil),
+        ).toBeNull();
+        const finalSeal = (await claim(resumedAt))!;
+        expect(finalSeal).toMatchObject({ phase: "seal", cursor: "run-099" });
+        await issues.advanceBatch(finalSeal, resumedAt);
+        const group = (await db.repository.claimGroup("group-worker", resumedAt, groupLeaseUntil))!;
+        expect(group).toMatchObject({ id: `${jobId}:${initial}`, memberCount: 5 });
+        expect((await db.repository.groupMembers(group, 10)).map(({ id }) => id)).toEqual([
+          "run-000",
+          "run-001",
+          "run-002",
+          "run-103",
+          "run-104",
+        ]);
+        const firstPage = (await db.repository.view({ batchId, jobId, limit: 100 }))!;
+        expect(firstPage.nextCursor).toBe("run-099");
+        const lastPage = (await db.repository.view({
+          batchId,
+          jobId,
+          limit: 100,
+          after: firstPage.nextCursor!,
+        }))!;
+        const items = [...firstPage.items, ...lastPage.items];
+        expect(items.filter(({ status }) => status === "ready")).toHaveLength(unrelatedCount);
+        expect(items.filter(({ status }) => status === "group_ready")).toHaveLength(5);
+      } finally {
+        await db.close();
+      }
+    }, 45000);
+
     it("refines identical stacks by actual cause, ranks stable groups, and protects the common export", async () => {
       const db = await openDatabase(mode);
       const analysis = db.repository;

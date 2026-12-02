@@ -2,9 +2,13 @@ import { describe, it, expect, vi } from "vitest";
 import type { AuthenticatedIdentity, Permission } from "@autoforge/domain";
 import type { IdentityAccessRepository } from "../src/ports";
 import { AiAnalysisService, assertAiPermission, resolveAiActor } from "../src/ai-analysis";
-import { aiModelConfigurationSchema } from "@autoforge/contracts";
+import {
+  AI_SEMANTIC_CLASSIFICATION_STRATEGY,
+  aiModelConfigurationSchema,
+} from "@autoforge/contracts";
 import type {
   AiAnalysisRepository,
+  AiIssueBatchWork,
   AiGroupWork,
   AiWork,
   AiModelGatewayPort,
@@ -343,9 +347,91 @@ function groupWorker() {
     complete,
     canWork,
     busy,
+    identities,
     configuration,
   };
 }
+
+describe("cross-stack classification failure handling", () => {
+  function classificationWorker() {
+    const fixture = groupWorker();
+    const work: AiIssueBatchWork = {
+      phase: "classify",
+      strategy: AI_SEMANTIC_CLASSIFICATION_STRATEGY,
+      jobId: "job",
+      batchId: "batch",
+      projectId: "project",
+      requestedBy: "actor",
+      leaseToken: "stack-lease",
+      cursor: "",
+      attempts: fixture.configuration.maximumRetries,
+    };
+    const deferBatch = vi.fn();
+    const fallback = vi.fn();
+    const save = vi.fn();
+    fixture.repository.issues.claimBatch = async () => work;
+    fixture.repository.issues.deferBatch = deferBatch;
+    fixture.repository.issues.semantic = {
+      next: async () => ({ signature: "current", memberCount: 2, evidenceKeys: ["current"] }),
+      matches: async () => [{ signature: "previous", memberCount: 3, evidenceKeys: ["previous"] }],
+      save,
+      fallback,
+    };
+    fixture.evidence.read = async (key) => ({
+      version: 1,
+      executionRunId: key,
+      attemptId: key,
+      signature: key,
+      parts: [],
+      limitations: [],
+      stackLine: "发布操作等候依赖响应超时",
+    });
+    fixture.reserveModel.mockResolvedValue(true);
+    return { ...fixture, work, deferBatch, fallback, save };
+  }
+
+  it("keeps exact-stack fallback when the model error comes from another bundle", async () => {
+    const fixture = classificationWorker();
+    fixture.complete.mockRejectedValue(
+      Object.assign(new Error("模型归并暂时不可用"), {
+        name: "AiModelRequestError",
+        retryable: true,
+      }),
+    );
+    await fixture.worker.tick(new AbortController().signal);
+    expect(fixture.complete).toHaveBeenCalledOnce();
+    expect(fixture.fallback).toHaveBeenCalledWith(
+      fixture.work,
+      "模型归并暂时不可用",
+      expect.any(String),
+    );
+    expect(fixture.deferBatch).not.toHaveBeenCalled();
+    expect(fixture.save).not.toHaveBeenCalled();
+  });
+
+  it("fails classification after the initiator loses permission during inference", async () => {
+    const fixture = classificationWorker();
+    const initiatingUser = await fixture.identities.findUser("actor");
+    fixture.identities.findUser = vi
+      .fn()
+      .mockResolvedValueOnce(initiatingUser)
+      .mockResolvedValueOnce(initiatingUser)
+      .mockResolvedValue(null);
+    fixture.complete.mockResolvedValue({ role: "assistant", content: null });
+    await fixture.worker.tick(new AbortController().signal);
+    expect(fixture.complete).toHaveBeenCalledOnce();
+    expect(fixture.deferBatch).toHaveBeenCalledWith(
+      fixture.work,
+      "初析发起账号已失效。",
+      expect.any(String),
+      true,
+      true,
+      expect.any(String),
+    );
+    expect(fixture.fallback).not.toHaveBeenCalled();
+    expect(fixture.save).not.toHaveBeenCalled();
+  });
+});
 
 describe("concise stack-first analysis", () => {
   it.each([1, 9])(
@@ -754,7 +840,7 @@ describe("automatic final-round intake", () => {
       service.create(identity, { batchId: "batch", requestKey: "manual" }),
     ).rejects.toMatchObject({ code: "AI_BATCH_ACTIVE" });
     await expect(service.createAutomatic(identity, "batch")).resolves.toMatchObject({
-      strategy: "stack_refinement_v3",
+      strategy: "stack_context_v4",
       requestedBy: "actor",
     });
     expect(create).toHaveBeenCalledWith(

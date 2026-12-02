@@ -9,6 +9,7 @@ import { DEFAULT_PROJECT_ID } from "@autoforge/domain";
 import { readExportedWorkbook } from "./support/export-workbook";
 import { createAttemptLogStore } from "../../packages/db/src/attempt-log-store";
 import { insertFailureAnalysisFixture } from "./support/failure-analysis-fixture";
+import { insertStackContextFixture } from "./support/ai-stack-context-fixture";
 import {
   browserJson,
   acceptSystemDialog,
@@ -17,6 +18,233 @@ import {
   uniqueName,
 } from "./support/session";
 import { expectUiIntegrity } from "./support/ui-guard";
+
+test("AI merges different input values across stack signatures and refines the final Excel category", async ({
+  page,
+}, testInfo) => {
+  const timeout = "发布请求已受理，持久化响应超时";
+  const rejected = "入参触发校验拒绝";
+  const inputs = [
+    { name: "周一宁", date: "2026-12-01", count: 3, cause: timeout },
+    { name: "王晴", date: "2026-12-09", count: 2, cause: timeout },
+    { name: "沈青云", date: "2027-01-02", count: 2, cause: rejected },
+  ];
+  const cases = inputs.flatMap((input, cohort) =>
+    Array.from({ length: input.count }, (_, index) => ({
+      stack: `java.lang.AssertionError: profile publication failed after validating business data and waiting for a result; name=${input.name}, date=${input.date}`,
+      cause: input.cause,
+      classPath: `example.ProfilePublication${cohort}Test`,
+      inputs: { name: input.name, date: input.date },
+      ...(cohort === 0 ? {} : { caseId: `资料-${cohort}-${index}` }),
+    })),
+  );
+  const classifications: Array<{
+    current: {
+      count: number;
+      samples: Array<{ stack: string; classPath?: string; caseId?: string; evidenceId: string }>;
+    };
+    candidates: Array<{
+      count: number;
+      candidateId: string;
+      samples: Array<{ stack: string; classPath?: string; caseId?: string; evidenceId: string }>;
+    }>;
+  }> = [];
+  const refined = new Set<string>();
+  const independent = new Set<string>();
+  let rateLimit = true;
+  const fixtureErrors: unknown[] = [];
+  const model = createServer(async (request, response) => {
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const { messages, tools } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const tool = tools[0].function.name;
+      const context = JSON.parse(
+        messages.find(({ role }: { role: string }) => role === "user").content,
+      );
+      const evidence = JSON.parse(
+        messages.findLast(({ role }: { role: string }) => role === "tool").content,
+      );
+      let verdict: unknown;
+      if (tool === "classify_ai_stack_context") {
+        if (rateLimit) {
+          rateLimit = false;
+          response.writeHead(429, { "retry-after": "1", "content-type": "application/json" });
+          response.end('{"error":{"code":"rate_limit_exceeded"}}');
+          return;
+        }
+        classifications.push(evidence);
+        const candidate = evidence.candidates[0];
+        verdict = {
+          decision: "same",
+          candidateId: candidate.candidateId,
+          summary: "资料发布结果未返回",
+          evidenceReferences: [
+            evidence.current.samples[0].evidenceId,
+            candidate.samples[0].evidenceId,
+          ],
+        };
+      } else {
+        const text: string = evidence.text ?? "";
+        const cause = /实际原因=(.+)/u.exec(text)?.[1];
+        const summary = cause ?? evidence.categoryLabel ?? "待确认发布阶段";
+        const conclusion = {
+          recommendation: "business_issue_likely",
+          reason: summary,
+          evidence: cause ? `日志记录${cause}。` : "日志包含本次执行的业务输入。",
+          evidenceReferences: [evidence.evidenceId],
+        };
+        if (tool === "submit_ai_issue") {
+          expect(text).not.toContain("排除流哨兵");
+          expect(text).not.toContain("TestNG exit code:1");
+          expect(text).not.toContain("\u001b");
+          refined.add(context.member);
+          const match = context.existingCategories.find(
+            (entry: { summary: string }) => entry.summary === cause,
+          );
+          verdict = {
+            categoryId: match?.categoryId ?? null,
+            useExistingConclusion: Boolean(match),
+            summary,
+            conclusion,
+            affectedSubjects: [],
+          };
+        } else if (context.stage === "read_issue_member") {
+          verdict = { conclusion, affectedSubjects: [] };
+        } else if (tool === "summarize_ai_issue") {
+          verdict = {
+            summary,
+            conclusion: { ...conclusion, evidence: "同组多个用例在同一阶段等待响应超时。" },
+          };
+        } else {
+          if (cause && context.stage === "independent_issue_member")
+            independent.add(context.member);
+          verdict = conclusion;
+        }
+      }
+      response.setHeader("content-type", "application/json");
+      response.end(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "verdict",
+                    type: "function",
+                    function: { name: tool, arguments: JSON.stringify(verdict) },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      );
+    } catch (error) {
+      fixtureErrors.push(error);
+      response.writeHead(500).end();
+    }
+  });
+  await new Promise<void>((listen) => model.listen(0, "127.0.0.1", listen));
+  try {
+    const address = model.address();
+    if (!address || typeof address === "string") throw new Error("Model fixture did not listen.");
+    await ensureAdministrator(page);
+    const { body: version } = await browserJson<{ id: string }>(
+      page,
+      `/api/v1/projects/${DEFAULT_PROJECT_ID}/versions`,
+      { method: "POST", body: { name: uniqueName("跨堆栈分类") } },
+    );
+    await selectProjectContext(page, DEFAULT_PROJECT_ID, version.id);
+    const configuration = await browserJson<{ revision: number }>(
+      page,
+      "/api/v1/ai-analysis/configuration",
+    );
+    const changed = await browserJson(page, "/api/v1/ai-analysis/configuration", {
+      method: "PUT",
+      body: {
+        revision: configuration.body.revision,
+        configuration: {
+          enabled: true,
+          baseUrl: `http://127.0.0.1:${address.port}/v1`,
+          modelId: "stack-context-fixture",
+          contextTokens: 32768,
+          requestsPerMinute: 600,
+          tokensPerMinute: 2_000_000,
+        },
+      },
+    });
+    expect(changed.status).toBe(200);
+    const batchId = await insertStackContextFixture(version.id, cases);
+    await page.goto(`/run-batches/${batchId}`);
+    await page.getByRole("button", { name: "AI 初步分析", exact: true }).first().click();
+    const dialog = page.getByRole("dialog", { name: "批次 AI 初步分析", exact: true });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("根据故障机制归并不同堆栈");
+    await expect
+      .poll(
+        async () => {
+          expect(fixtureErrors).toEqual([]);
+          const result = await browserJson<{
+            job: { status: string; completed: number; classificationReviewed: number };
+          } | null>(page, `/api/v1/ai-analysis?batchId=${batchId}`);
+          return result.body?.job;
+        },
+        { timeout: 100_000 },
+      )
+      .toMatchObject({ status: "completed", completed: 7, classificationReviewed: 7 });
+    expect(rateLimit).toBe(false);
+    expect(classifications).toHaveLength(2);
+    const samples = classifications.flatMap(({ current, candidates }) => [
+      ...current.samples,
+      ...candidates.flatMap((entry) => entry.samples),
+    ]);
+    expect(new Set(samples.map(({ stack }) => stack)).size).toBe(3);
+    expect(samples).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ classPath: "example.ProfilePublication0Test" }),
+        expect.objectContaining({
+          classPath: "example.ProfilePublication1Test",
+          caseId: expect.stringMatching(/^资料-1-/u),
+        }),
+      ]),
+    );
+    expect(classifications[1]!.candidates[0]!.count + classifications[1]!.current.count).toBe(7);
+    expect(refined.size).toBe(7);
+    expect(independent.size).toBe(2);
+    const download = await page.request.get(
+      `/api/v1/run-batches/${batchId}/export?template=failure-analysis&scope=final`,
+    );
+    expect(download.status()).toBe(200);
+    const sheet = (await readExportedWorkbook(await download.body())).worksheets[0]!;
+    const labels = sheet.getRow(1).values as string[];
+    const rank = labels.indexOf("AI分析问题类别");
+    const summary = labels.indexOf("问题类别简述");
+    expect(rank).toBeGreaterThan(0);
+    expect(sheet.rowCount).toBe(8);
+    const rows = Array.from({ length: 7 }, (_, index) => sheet.getRow(index + 2));
+    expect(rows.filter((row) => row.getCell(rank).text === "第一类问题")).toHaveLength(5);
+    expect(rows.filter((row) => row.getCell(rank).text === "非大批量问题")).toHaveLength(2);
+    expect(rows.filter((row) => row.getCell(summary).text === timeout)).toHaveLength(5);
+    await expect(dialog.getByRole("button", { name: "重新分析", exact: true })).toBeVisible();
+    for (const viewport of [
+      { width: 1024, height: 768 },
+      { width: 1536, height: 960 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await expectUiIntegrity(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`ai-stack-context-${viewport.width}.png`),
+        animations: "disabled",
+      });
+    }
+  } finally {
+    await new Promise<void>((close) => model.close(() => close()));
+  }
+});
 
 test("AI batch classification shares refined conclusions and exports ranked issues", async ({
   page,
@@ -42,12 +270,10 @@ test("AI batch classification shares refined conclusions and exports ranked issu
   const cases = cohorts.flatMap((cohort) => Array.from({ length: cohort.count }, () => cohort));
   const walletSubjects = ["POST /wallet/detail", "POST /wallet/balance", "WalletSettlementJob"];
   const affectedSubject = (index: number) => walletSubjects[index % walletSubjects.length]!;
-  const firstPass: Array<{ stackId: string; stack: string; count: number }> = [];
   const comparisons = new Map<number, Array<{ summary: string; reason: string }>>();
   const logFragments = new Map<number, string[]>();
   const independent = new Set<number>();
   const single = new Set<number>();
-  let initialRequests = 0;
   let rejectedFinals = 0;
   let rejectedNarrowScope = 0;
   const synthesizedMembers = new Map<string, number>();
@@ -71,18 +297,12 @@ test("AI batch classification shares refined conclusions and exports ranked issu
       messages.findLast((message: { role: string }) => message.role === "tool").content,
     );
     let verdict: unknown;
-    if (tool === "classify_ai_stacks") {
-      if (++initialRequests === 1) {
-        response.writeHead(429, { "retry-after": "1", "content-type": "application/json" });
-        response.end('{"error":{"code":"rate_limit_exceeded"}}');
-        return;
-      }
-      firstPass.push(...evidence.stacks);
+    if (tool === "classify_ai_stack_context") {
       verdict = {
-        categories: firstPass.slice(-evidence.stacks.length).map(({ stackId, stack }) => ({
-          stackId,
-          summary: `暂定 ${stack.split(": ")[1]}`,
-        })),
+        decision: "different",
+        candidateId: null,
+        summary: "独立候选问题",
+        evidenceReferences: [],
       };
     } else if (tool === "summarize_ai_issue") {
       const label: string = evidence.categoryLabel;
@@ -445,7 +665,6 @@ test("AI batch classification shares refined conclusions and exports ranked issu
     await expect(analysisDetails.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "0");
     await expect(analysisDetails.getByText("暂无可见的分析任务", { exact: true })).toBeVisible();
     await diagnostics.close();
-    expect(initialRequests).toBe(2);
     expect(rejectedFinals).toBe(1);
     expect(rejectedNarrowScope).toBe(2);
     expect([...synthesizedMembers]).toEqual(
@@ -456,14 +675,6 @@ test("AI batch classification shares refined conclusions and exports ranked issu
       ]),
     );
     expect(synthesizedMembers.size).toBe(3);
-    expect(firstPass.map(({ stack, count }) => [stack, count])).toEqual(
-      expect.arrayContaining([
-        [stack.wallet, 12],
-        [stack.gateway, 7],
-        [stack.fallback, 5],
-      ]),
-    );
-    expect(firstPass).toHaveLength(3);
     expect(comparisons.get(0)).toEqual([]);
     expect(comparisons.get(1)).toEqual([expect.objectContaining({ summary: "钱包数据库连接池" })]);
     expect(comparisons.get(2)).toEqual(

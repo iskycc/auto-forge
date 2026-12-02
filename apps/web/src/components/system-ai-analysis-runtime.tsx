@@ -29,6 +29,7 @@ type RuntimeJob = AiAnalysisRuntime["jobs"][number];
 const PHASES = {
   plan: "划分候选组",
   classify: "堆栈初分",
+  seal: "准备日志复核",
   refine: "组内复核",
   rank: "汇总类别",
   publish: "发布组结论",

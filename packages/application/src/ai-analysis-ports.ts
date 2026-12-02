@@ -23,6 +23,7 @@ export type AiPlanningJob = AiAnalysisJob & {
 };
 export type AiEvidencePart = { id: string; objectKey: string; sizeBytes: number };
 export const AI_EVIDENCE_INPUT_POLICY = "stdout_business_tail_v3";
+export const AI_STACK_LINE_SIGNATURE_PREFIX = "stack-line-v3:";
 export type AiEvidence = {
   version: 1;
   inputPolicy?: "stdout_business_v1" | "stdout_business_tail_v2" | typeof AI_EVIDENCE_INPUT_POLICY;
@@ -36,6 +37,13 @@ export type AiEvidence = {
   stackParts?: AiEvidencePart[];
   stackLine?: string;
   stackLineShortened?: boolean;
+  stackRecallText?: string;
+  stackContext?: {
+    classPath?: string;
+    caseId?: string;
+    excerpt?: string;
+    frames: string[];
+  };
 };
 export type AiWork = AiAnalysisItem & {
   strategy?: AiAnalysisStrategy;
@@ -84,12 +92,31 @@ export type AiIssueBatchWork = Pick<
   AiGroupWork,
   "jobId" | "batchId" | "projectId" | "requestedBy" | "leaseToken" | "attempts"
 > & {
-  phase: "plan" | "classify" | "refine" | "rank" | "publish";
+  phase: "plan" | "classify" | "seal" | "refine" | "rank" | "publish";
+  strategy?: AiAnalysisStrategy;
   cursor: string;
 };
 export type AiIssueStack = { id: string; memberCount: number; evidenceKey: string };
+export type AiStackCandidate = {
+  signature: string;
+  memberCount: number;
+  evidenceKeys: string[];
+  summary?: string;
+};
+export type AiStackDecision = {
+  signature: string;
+  groupSignature: string;
+  summary: string;
+  features: readonly string[];
+};
 export type AiIssueSynthesis = AiIssueCandidate & { memberCount: number; memberCursor: string };
 export interface AiIssueClassificationRepository {
+  semantic: {
+    next(work: AiIssueBatchWork): Promise<AiStackCandidate | null>;
+    matches(work: AiIssueBatchWork, features: readonly string[]): Promise<AiStackCandidate[]>;
+    save(work: AiIssueBatchWork, decision: AiStackDecision, now: string): Promise<void>;
+    fallback(work: AiIssueBatchWork, reason: string, now: string): Promise<void>;
+  };
   claimBatch(token: string, now: string, expiresAt: string): Promise<AiIssueBatchWork | null>;
   advanceBatch(work: AiIssueBatchWork, now: string): Promise<void>;
   stacks(work: AiIssueBatchWork, limit: number): Promise<AiIssueStack[]>;

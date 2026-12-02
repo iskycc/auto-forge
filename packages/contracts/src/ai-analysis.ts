@@ -144,8 +144,28 @@ export type AiPreliminaryConclusion = z.infer<typeof aiPreliminaryConclusionSche
 export type AiConclusionDraft = AiConclusion | AiPreliminaryConclusion;
 export const AI_BULK_ISSUE_MINIMUM = 5;
 export const AI_BATCH_CLASSIFICATION_STRATEGY = "stack_refinement_v3";
+export const AI_SEMANTIC_CLASSIFICATION_STRATEGY = "stack_context_v4";
+export const AI_ISSUE_CLASSIFICATION_PHASES = [
+  "plan",
+  "classify",
+  "seal",
+  "refine",
+  "rank",
+  "publish",
+  "individual",
+] as const;
 export type AiAnalysisStrategy =
-  "legacy" | "stack_groups_v2" | "single_full_v2" | typeof AI_BATCH_CLASSIFICATION_STRATEGY;
+  | "legacy"
+  | "stack_groups_v2"
+  | "single_full_v2"
+  | typeof AI_BATCH_CLASSIFICATION_STRATEGY
+  | typeof AI_SEMANTIC_CLASSIFICATION_STRATEGY;
+export function isAiIssueClassification(strategy: unknown): boolean {
+  return (
+    strategy === AI_BATCH_CLASSIFICATION_STRATEGY ||
+    strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY
+  );
+}
 export type AiIssueCategory = { rank: number; summary: string };
 export const AI_ISSUE_SUBJECT_LIMIT = 8;
 export const AI_ISSUE_SUBJECT_LENGTH = 80;
@@ -173,6 +193,14 @@ export const aiIssueSynthesisVerdictSchema = z
 export const aiInitialStackVerdictSchema = z
   .object({
     categories: z.array(z.object({ stackId: z.string(), summary: z.string() }).strict()).max(50),
+  })
+  .strict();
+export const aiStackContextVerdictSchema = z
+  .object({
+    decision: z.enum(["same", "different", "insufficient"]),
+    candidateId: z.string().max(16).nullable(),
+    summary: z.string().trim().min(1).max(120),
+    evidenceReferences: z.array(z.string().max(32)).max(12),
   })
   .strict();
 export const aiIssueVerdictSchema = z
@@ -205,7 +233,7 @@ const aiRuntimeJobSchema = z.object({
   sequenceNumber: aiRuntimeCount.nullable(),
   single: z.boolean(),
   status: z.enum(["queued", "preparing", "analyzing", "summarizing"]),
-  phase: z.enum(["plan", "classify", "refine", "rank", "publish", "individual"]).nullable(),
+  phase: z.enum(AI_ISSUE_CLASSIFICATION_PHASES).nullable(),
   acceptingFinalResults: z.boolean(),
   total: aiRuntimeCount,
   prepared: aiRuntimeCount,

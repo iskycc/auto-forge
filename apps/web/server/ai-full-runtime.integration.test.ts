@@ -22,7 +22,10 @@ import { JetStreamJobQueue } from "@autoforge/queue/jetstream";
 import { PostgresOutboxRelay } from "@autoforge/queue/outbox";
 import { namespacedKey } from "@autoforge/cache/memory";
 import { builtInRoleDefinitions, DEFAULT_PROJECT_ID } from "@autoforge/domain";
-import { aiModelConfigurationSchema } from "@autoforge/contracts";
+import {
+  AI_SEMANTIC_CLASSIFICATION_STRATEGY,
+  aiModelConfigurationSchema,
+} from "@autoforge/contracts";
 import { AiAnalysisWorkerHost } from "./ai-analysis-worker-host";
 import {
   AiAnalysisService,
@@ -71,7 +74,7 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
       progressive: false,
     },
     {
-      strategy: "stack_refinement_v3",
+      strategy: AI_SEMANTIC_CLASSIFICATION_STRATEGY,
       databaseLogs: true,
       caseCount: 30,
       stackSize: 6,
@@ -80,7 +83,14 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
   ] as const)(
     "uses outbox/NATS and two workers ($strategy, daily logs=$databaseLogs, cases=$caseCount, stack size=$stackSize, progressive=$progressive)",
     async ({ strategy, databaseLogs, caseCount, stackSize, progressive }) => {
-      const modelConcurrency = strategy === "stack_refinement_v3" ? 4 : 2;
+      const comparesStackContext = strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY;
+      const modelConcurrency = comparesStackContext ? 4 : 2;
+      const failureStack = (index: number) => {
+        const group = Math.floor(index / stackSize);
+        return comparesStackContext
+          ? `java.lang.AssertionError: expected ${group} after waiting for dependency response; variant=${index % stackSize < 3 ? "alpha" : "beta"}`
+          : `java.lang.AssertionError: expected ${group}`;
+      };
       const suffix = randomUUID().replaceAll("-", "");
       const now = new Date().toISOString();
       const databaseName = `ai_runtime_${suffix}`;
@@ -134,6 +144,9 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
       let active = 0;
       let peak = 0;
       let modelCalls = 0;
+      let stackRequests = 0;
+      let rejectedStackReferences = 0;
+      const acceptedStackCounts: number[] = [];
       let concurrentCalls = 0;
       let pauseFirstWorker = false;
       let firstWorkerPaused = false;
@@ -160,7 +173,8 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
         active++;
         peak = Math.max(peak, active);
         modelCalls++;
-        const callNumber = tool === "classify_ai_stacks" ? undefined : ++concurrentCalls;
+        const comparesStacks = tool === "classify_ai_stack_context";
+        const callNumber = comparesStacks ? undefined : ++concurrentCalls;
         if (active === modelConcurrency) releaseInitialRequests();
         // Require overlapping requests even if the model can return immediately.
         if (callNumber !== undefined && callNumber <= modelConcurrency) await initialOverlap;
@@ -183,35 +197,51 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
                 (candidate: { summary: string }) => candidate.summary === issueSummary,
               )
             : undefined;
-        const verdict =
-          tool === "classify_ai_stacks"
+        let stackVerdict;
+        if (comparesStacks) {
+          stackRequests++;
+          const sample = evidence.current.samples[0];
+          const group = /expected (\d+)/u.exec(sample.stack)?.[1];
+          const match = evidence.candidates.find(
+            (candidate: { samples: Array<{ stack: string }> }) =>
+              /expected (\d+)/u.exec(candidate.samples[0]!.stack)?.[1] === group,
+          );
+          const badReference = Boolean(match) && rejectedStackReferences === 0;
+          if (badReference) rejectedStackReferences++;
+          if (match && !badReference)
+            acceptedStackCounts.push(evidence.current.count + match.count);
+          stackVerdict = {
+            decision: match ? "same" : "different",
+            candidateId: match?.candidateId ?? null,
+            summary: match ? "依赖响应未按期返回" : "独立候选问题",
+            evidenceReferences: match
+              ? [sample.evidenceId, badReference ? "unknown" : match.samples[0].evidenceId]
+              : [],
+          };
+        }
+        const verdict = stackVerdict
+          ? stackVerdict
+          : tool === "submit_ai_issue"
             ? {
-                categories: evidence.stacks.map((item: { stackId: string; stack: string }) => ({
-                  stackId: item.stackId,
-                  summary: item.stack,
-                })),
+                categoryId: matchingIssue?.categoryId ?? null,
+                useExistingConclusion: !!matchingIssue,
+                summary: issueSummary,
+                conclusion: compact,
               }
-            : tool === "submit_ai_issue"
-              ? {
-                  categoryId: matchingIssue?.categoryId ?? null,
-                  useExistingConclusion: !!matchingIssue,
-                  summary: issueSummary,
-                  conclusion: compact,
-                }
-              : tool === "summarize_ai_issue"
-                ? { summary: evidence.categoryLabel, conclusion: compact }
-                : context.stage === "read_issue_member"
-                  ? { conclusion: compact, affectedSubjects: [] }
-                  : strategy === "legacy"
-                    ? {
-                        summary: "Full 合成初析，待验证。",
-                        possibleCauses: ["相同堆栈不代表根因已确认。"],
-                        checks: ["核对每个成员的环境和输入差异。"],
-                        evidenceReferences: [ref],
-                        limitations: [],
-                        confidence: "low",
-                      }
-                    : compact;
+            : tool === "summarize_ai_issue"
+              ? { summary: evidence.categoryLabel, conclusion: compact }
+              : context.stage === "read_issue_member"
+                ? { conclusion: compact, affectedSubjects: [] }
+                : strategy === "legacy"
+                  ? {
+                      summary: "Full 合成初析，待验证。",
+                      possibleCauses: ["相同堆栈不代表根因已确认。"],
+                      checks: ["核对每个成员的环境和输入差异。"],
+                      evidenceReferences: [ref],
+                      limitations: [],
+                      confidence: "low",
+                    }
+                  : compact;
         response.setHeader("content-type", "application/json");
         response.end(
           JSON.stringify({
@@ -292,9 +322,7 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
               runId,
               runnerId,
               now,
-              strategy === "stack_refinement_v3"
-                ? `java.lang.AssertionError: expected ${Math.floor(index / stackSize)}`
-                : "failure",
+              comparesStackContext ? failureStack(index) : "failure",
             ],
           );
         }
@@ -351,6 +379,7 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
           );
           job = await service.createAutomatic(authority.actor!, batchId);
           expect(job.requestedBy).toBe(actorId);
+          expect(job.strategy).toBe(strategy);
           expect((await batches.getMetadata(batchId))?.requestedBy?.username).toBe(
             initiatorUsername,
           );
@@ -435,9 +464,9 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
                         "普通业务日志\n".repeat(1000)
                       : "") +
                     (sequence === 24
-                      ? `java.lang.AssertionError: expected ${Math.floor(index / stackSize)}\n\tat example.Test.run(Test.java:20)\n\nTestNG exit code:1\n`
+                      ? `${failureStack(index)}\n\tat example.Test.run(Test.java:20)\n\nTestNG exit code:1\n`
                       : "业务正文\n") +
-                    (strategy === "stack_refinement_v3" && index === 5 && sequence === 24
+                    (comparesStackContext && index === 5 && sequence === 24
                       ? "FULL_CASE_DATA_ROOT_CAUSE\n"
                       : "") +
                     (sequence === 15 ? "\u001b[3" : sequence === 16 ? "\u001b[0m" : ""),
@@ -617,15 +646,20 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
           })),
         );
         // A small member contributes one input part and its cleaned, combined stdout.
-        const expectedCalls =
-          strategy === "stack_refinement_v3"
-            ? caseCount * 2 + 1 + 2 + groupSizes.length
-            : databaseLogs
-              ? groupSizes.reduce((sum, size) => sum + (size < 10 ? size * 2 : 1), 0)
-              : strategy === "legacy"
-                ? caseCount * 2
-                : caseCount;
+        const expectedCalls = comparesStackContext
+          ? caseCount * 2 + stackRequests + 2 + groupSizes.length
+          : databaseLogs
+            ? groupSizes.reduce((sum, size) => sum + (size < 10 ? size * 2 : 1), 0)
+            : strategy === "legacy"
+              ? caseCount * 2
+              : caseCount;
         expect(modelCalls).toBe(expectedCalls);
+        if (comparesStackContext) {
+          expect(stackRequests).toBe(10);
+          expect(rejectedStackReferences).toBe(1);
+          expect(acceptedStackCounts).toEqual([6, 6, 6, 6, 6]);
+          expect(new Set(view.items.map(({ signature }) => signature)).size).toBe(10);
+        }
         expect(new Set(reasoningEfforts)).toEqual(
           new Set([strategy === "legacy" ? undefined : "high"]),
         );
@@ -634,7 +668,7 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
           for (let member = 0; member < caseCount; member++) {
             const groupSize = groupSizes[Math.floor(member / stackSize)]!;
             for (let sequence = 0; sequence < 25; sequence++)
-              if (strategy === "stack_refinement_v3" || groupSize < 10)
+              if (comparesStackContext || groupSize < 10)
                 expect(delivered).toContain(`实际日志 member=${member} page=${sequence}\\n`);
               else expect(delivered).not.toContain(`实际日志 member=${member} page=${sequence}\\n`);
           }
@@ -657,7 +691,7 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
           expect(
             view.items.every((item) =>
               item.signature?.startsWith(
-                strategy === "stack_refinement_v3" ? "stack-line-v3:" : "exact-stack-bundle-v2:",
+                comparesStackContext ? "stack-line-v3:" : "exact-stack-bundle-v2:",
               ),
             ),
           ).toBe(true);
@@ -674,10 +708,10 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
             batchId,
             view.items.map((item) => item.attemptId),
             new Date().toISOString(),
-            strategy === "stack_refinement_v3" ? job.id : undefined,
+            comparesStackContext ? job.id : undefined,
           );
           expect(exported).toHaveLength(caseCount);
-          if (strategy === "stack_refinement_v3") {
+          if (comparesStackContext) {
             for (const rank of [1, 2, 3, 4])
               expect(exported.filter(({ category }) => category?.rank === rank)).toHaveLength(6);
             expect(exported.filter(({ category }) => category?.rank === 5)).toHaveLength(5);

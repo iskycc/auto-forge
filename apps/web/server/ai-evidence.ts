@@ -3,6 +3,8 @@ import {
   AiResourceDeferral,
   AiModelRequestError,
   AI_EVIDENCE_INPUT_POLICY,
+  AI_STACK_LINE_SIGNATURE_PREFIX,
+  stackRecallText,
   type AiAnalysisRepository,
   type AiEvidence,
   type AiWork,
@@ -10,8 +12,9 @@ import {
   type JarObjectStorePort,
 } from "@autoforge/application";
 import {
-  AI_BATCH_CLASSIFICATION_STRATEGY,
+  AI_SEMANTIC_CLASSIFICATION_STRATEGY,
   EXECUTION_RESULT_SUMMARY_MAX_LENGTH,
+  isAiIssueClassification,
   type AiModelConfiguration,
 } from "@autoforge/contracts";
 import { isDomainError } from "@autoforge/domain";
@@ -94,6 +97,7 @@ export class AiEvidenceStore {
         evidence.parts.push({ id, objectKey, sizeBytes: content.length });
       }
     };
+    const structuredInputs: unknown[] = [];
     if (source) {
       const executionInput = Object.fromEntries(
         ["class_name", "display_name", "case_type", "class_data_json", "parameters_json"]
@@ -108,6 +112,7 @@ export class AiEvidenceStore {
             evidence.limitations.push(`${key} 不是可解析的 JSON，按文本处理。`);
           }
         }
+        structuredInputs.push(executionInput[key]);
       }
       let shortenedInput = false;
       await append(
@@ -173,16 +178,35 @@ export class AiEvidenceStore {
     await append(preparedStdout.text, "stdout");
     if (remaining === 0) evidence.stdoutComplete = false;
     const stacks = [...new Set(extractCompleteStacks(stdout, evidence.stdoutComplete))];
-    if (work.strategy === AI_BATCH_CLASSIFICATION_STRATEGY) {
+    if (isAiIssueClassification(work.strategy)) {
       const stackLine = caseStackLine(source?.result_summary, stacks, evidence.stdoutComplete);
       if (stackLine) {
-        evidence.signature = `stack-line-v3:${createHmac("sha256", this.signatureKey).update(stackLine).digest("hex")}`;
+        evidence.signature = `${AI_STACK_LINE_SIGNATURE_PREFIX}${createHmac("sha256", this.signatureKey).update(stackLine).digest("hex")}`;
         // Preserve the entire protocol-sized summary. A header recovered from stdout can be larger.
         evidence.stackLine = evidenceTextParts(
           stackLine,
           EXECUTION_RESULT_SUMMARY_MAX_LENGTH,
         ).next().value;
         if (evidence.stackLine?.length !== stackLine.length) evidence.stackLineShortened = true;
+        if (work.strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY) {
+          evidence.stackRecallText = stackRecallText(stackLine, structuredInputs);
+          const block = stacks.findLast((stack) => stack.startsWith(stackLine)) ?? stacks.at(-1);
+          const frames = [...(block?.matchAll(/^\s+at\s+([\w.$/<>]+)\(/gmu) ?? [])]
+            .map((frame) => frame[1]!)
+            .filter((frame) => !/^(?:java\.|jdk\.|sun\.|org\.testng\.)/u.test(frame))
+            .slice(0, 4);
+          const excerpt = (block ?? preparedStdout.text.trimEnd().slice(-600)).slice(0, 600);
+          evidence.stackContext = {
+            ...(typeof source?.class_name === "string"
+              ? { classPath: source.class_name.slice(0, 320) }
+              : {}),
+            ...(source?.case_type === "ddt" && typeof source.display_name === "string"
+              ? { caseId: source.display_name.slice(0, 240) }
+              : {}),
+            ...(excerpt ? { excerpt } : {}),
+            frames,
+          };
+        }
       }
     } else if (stacks.length && evidence.stdoutComplete)
       evidence.signature = `exact-stack-bundle-v2:${createHmac("sha256", this.signatureKey).update(JSON.stringify(stacks.sort())).digest("hex")}`;

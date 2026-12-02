@@ -3,16 +3,36 @@ import { expect, it, vi } from "vitest";
 import type {
   AiEvidencePort,
   AiGroupWork,
+  AiIssueBatchWork,
   AiIssueCandidate,
   AiIssueClassificationRepository,
   AiIssueSynthesis,
 } from "../src";
 import { AiIssueClassifier, estimateAiIssueTokens } from "../src/ai-issue-classifier";
+import { stackRecallFeatures, stackRecallText } from "../src/ai-stack-recall";
+
+it("recalls failures with different inputs while keeping outcome evidence available", () => {
+  const stack = (name: string, day: string) =>
+    `java.lang.AssertionError: profile publication did not finish; subject="${name}", inputDay="${day}", status=504`;
+  const [first, second] = [stack("许星", "2026-12-01"), stack("杜月", "2026-12-02")];
+  const features = stackRecallFeatures(first!, []);
+  expect(
+    features.filter((feature) => stackRecallFeatures(second!, []).includes(feature)).length,
+  ).toBeGreaterThanOrEqual(2);
+  expect(first).toContain("status=504");
+  const normalized = stackRecallText(first!, [
+    { subject: "许星", inputDay: "2026-12-01", status: 504 },
+  ]);
+  expect(normalized).toContain("subject=<input>, inputDay=<input>, status=504");
+  expect(stackRecallText(first!, [{ subject: "other" }])).toBe(first);
+  expect(stackRecallFeatures("TestNG exit code:1", [])).toEqual([]);
+});
 
 function issueRepository(
   overrides: Partial<AiIssueClassificationRepository>,
 ): AiIssueClassificationRepository {
   return {
+    semantic: { next: vi.fn(), matches: vi.fn(), save: vi.fn(), fallback: vi.fn() },
     claimBatch: vi.fn(),
     advanceBatch: vi.fn(),
     stacks: vi.fn(),
@@ -46,6 +66,70 @@ function evidenceRepository(stackLine?: string): AiEvidencePort {
     part: async () => "待复核的业务日志",
   };
 }
+
+it("requires evidence from both sides before merging one signature into another", async () => {
+  const work: AiIssueBatchWork = {
+    jobId: "job",
+    batchId: "batch",
+    projectId: "project",
+    requestedBy: "actor",
+    leaseToken: "worker",
+    phase: "classify",
+    strategy: "stack_context_v4",
+    cursor: "",
+    attempts: 0,
+  };
+  const save = vi.fn();
+  const issues = issueRepository({
+    semantic: {
+      next: async () => ({ signature: "current", memberCount: 2, evidenceKeys: ["current"] }),
+      matches: async () => [{ signature: "earlier", memberCount: 3, evidenceKeys: ["earlier"] }],
+      save,
+      fallback: vi.fn(),
+    },
+  });
+  let evidenceReferences = ["current-1", "candidate-2-1"];
+  const classifier = new AiIssueClassifier(
+    { issues, groupMembers: vi.fn() },
+    evidenceRepository("发布对象等待依赖响应超时"),
+    aiModelConfigurationSchema.parse({ baseUrl: "http://model/v1", modelId: "test" }),
+    async (_messages, tool) => ({
+      role: "assistant",
+      content: null,
+      tool_calls: [
+        {
+          id: "verdict",
+          type: "function",
+          function: {
+            name: tool.function.name,
+            arguments: JSON.stringify({
+              decision: "same",
+              candidateId: "1",
+              summary: "依赖等待超时",
+              evidenceReferences,
+            }),
+          },
+        },
+      ],
+    }),
+    () => "2026-12-02T00:00:00Z",
+  );
+  const signal = new AbortController().signal;
+  await expect(classifier.classifySemanticStack(work, signal)).rejects.toThrow("两侧证据");
+  expect(save).not.toHaveBeenCalled();
+  evidenceReferences = ["current-1", "candidate-1-1"];
+  await classifier.classifySemanticStack(work, signal);
+  expect(save).toHaveBeenCalledOnce();
+  expect(save).toHaveBeenCalledWith(
+    work,
+    expect.objectContaining({
+      signature: "current",
+      groupSignature: "earlier",
+      summary: "依赖等待超时",
+    }),
+    expect.any(String),
+  );
+});
 
 it("carries an existing match across candidate pages and preserves its conclusion", async () => {
   const conclusion = {

@@ -9,6 +9,8 @@ import type {
 } from "@autoforge/application";
 import {
   AI_BATCH_CLASSIFICATION_STRATEGY,
+  AI_SEMANTIC_CLASSIFICATION_STRATEGY,
+  isAiIssueClassification,
   AI_INTERMEDIATE_CONCLUSION_SUFFIX,
   aiAnalysisRuntimeSnapshotSchema,
   aiModelRequestStageSchema,
@@ -18,6 +20,7 @@ import {
   type AiConclusionDraft,
 } from "@autoforge/contracts";
 import { SqlAiIssueClassification } from "./ai-issue-classification";
+import { issueMemberKey } from "./ai-issue-batch-write";
 
 export type AiSqlStatement = { text: string; values: Array<string | number | null> };
 export type AiSql = (statement: AiSqlStatement) => Promise<Record<string, unknown>[]>;
@@ -30,10 +33,11 @@ const ACTIVE_JOB = "status IN ('queued','preparing','analyzing','summarizing')";
 const RUNTIME_JOB_LIMIT = 20;
 const REUSABLE_STACK_GROUP =
   "member_count>=10 AND signature LIKE 'exact-stack-bundle-%' AND conclusion IS NOT NULL AND status='completed'";
+const ISSUE_STRATEGIES_SQL = `'${AI_BATCH_CLASSIFICATION_STRATEGY}','${AI_SEMANTIC_CLASSIFICATION_STRATEGY}'`;
 const CLAIMABLE_ITEM = `j.status='analyzing' AND i.status IN ('queued','ready','retry_wait','collecting','analyzing')
-  AND (i.evidence_key IS NULL OR j.strategy NOT IN ('stack_groups_v2','${AI_BATCH_CLASSIFICATION_STRATEGY}')
-       OR (j.strategy='${AI_BATCH_CLASSIFICATION_STRATEGY}' AND j.issue_phase='individual'))`;
-const OPEN_INDEPENDENT_ANALYSIS = `j.status='summarizing' AND j.strategy='${AI_BATCH_CLASSIFICATION_STRATEGY}'`;
+  AND (i.evidence_key IS NULL OR j.strategy NOT IN ('stack_groups_v2',${ISSUE_STRATEGIES_SQL})
+       OR (j.strategy IN (${ISSUE_STRATEGIES_SQL}) AND j.issue_phase='individual'))`;
+const OPEN_INDEPENDENT_ANALYSIS = `j.status='summarizing' AND j.strategy IN (${ISSUE_STRATEGIES_SQL})`;
 const OWNED_ITEM_JOB = `EXISTS(SELECT 1 FROM ai_analysis_jobs j
   WHERE j.id=job_id AND (j.status='analyzing' OR (${OPEN_INDEPENDENT_ANALYSIS} AND evidence_key IS NOT NULL)))`;
 
@@ -117,7 +121,7 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
         sequenceNumber: row.sequence_number == null ? null : Number(row.sequence_number),
         single: row.attempt_id !== null,
         status: row.status,
-        phase: row.strategy === AI_BATCH_CLASSIFICATION_STRATEGY ? row.issue_phase : null,
+        phase: isAiIssueClassification(row.strategy) ? row.issue_phase : null,
         acceptingFinalResults: Number(row.intake_open) === 1,
         total: Number(row.total),
         prepared: Number(row.prepared),
@@ -423,7 +427,7 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
         `UPDATE ai_analysis_items SET evidence_key=?,signature=?,status=?,lease_token=NULL,lease_expires_at=NULL,updated_at=? WHERE id IN (${owned.text}) RETURNING id`,
         evidenceKey,
         signature,
-        work.strategy === "stack_groups_v2" || work.strategy === AI_BATCH_CLASSIFICATION_STRATEGY
+        work.strategy === "stack_groups_v2" || isAiIssueClassification(work.strategy)
           ? "group_ready"
           : "ready",
         now,
@@ -454,7 +458,7 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
           work.attemptId,
           conclusion,
           now,
-          work.strategy === AI_BATCH_CLASSIFICATION_STRATEGY ? 0 : null,
+          isAiIssueClassification(work.strategy) ? 0 : null,
           ...owned.values,
         ),
       );
@@ -494,12 +498,12 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
   private finishJob(jobId: string, now: string, expectedRevision?: number) {
     return statement(
       `UPDATE ai_analysis_jobs SET status=CASE
-        WHEN strategy='${AI_BATCH_CLASSIFICATION_STRATEGY}' AND issue_phase='individual' THEN CASE WHEN failed>0 THEN 'partial' ELSE 'completed' END
-        WHEN strategy='${AI_BATCH_CLASSIFICATION_STRATEGY}' AND intake_open=1 THEN 'queued'
+        WHEN strategy IN (${ISSUE_STRATEGIES_SQL}) AND issue_phase='individual' THEN CASE WHEN failed>0 THEN 'partial' ELSE 'completed' END
+        WHEN strategy IN (${ISSUE_STRATEGIES_SQL}) AND intake_open=1 THEN 'queued'
         ELSE 'summarizing' END,
-        next_intake_at=CASE WHEN strategy='${AI_BATCH_CLASSIFICATION_STRATEGY}' THEN CASE WHEN intake_open=1 THEN ? ELSE '' END ELSE next_intake_at END,
+        next_intake_at=CASE WHEN strategy IN (${ISSUE_STRATEGIES_SQL}) THEN CASE WHEN intake_open=1 THEN ? ELSE '' END ELSE next_intake_at END,
         revision=revision+1,updated_at=? WHERE id=? AND status='analyzing' ${expectedRevision === undefined ? "" : "AND revision=?"}
-        AND CASE WHEN strategy='stack_groups_v2' OR (strategy='${AI_BATCH_CLASSIFICATION_STRATEGY}' AND issue_phase<>'individual')
+        AND CASE WHEN strategy='stack_groups_v2' OR (strategy IN (${ISSUE_STRATEGIES_SQL}) AND issue_phase<>'individual')
           THEN NOT EXISTS(SELECT 1 FROM ai_analysis_items i WHERE i.job_id=ai_analysis_jobs.id AND i.status IN ('queued','collecting','ready','retry_wait','analyzing'))
           ELSE completed>=total END RETURNING id`,
       new Date(Date.parse(now) + 15000).toISOString(),
@@ -560,7 +564,7 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
       !(
         await this.query(
           statement(
-            `SELECT id FROM ai_analysis_jobs WHERE status='summarizing' AND strategy<>'${AI_BATCH_CLASSIFICATION_STRATEGY}' LIMIT 1`,
+            `SELECT id FROM ai_analysis_jobs WHERE status='summarizing' AND strategy NOT IN (${ISSUE_STRATEGIES_SQL}) LIMIT 1`,
           ),
         )
       ).length
@@ -574,7 +578,7 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
         status=CASE WHEN ${REUSABLE_STACK_GROUP} THEN 'publishing' ELSE 'queued' END,
         processed=CASE WHEN ${REUSABLE_STACK_GROUP} THEN (SELECT COUNT(*) FROM ai_analysis_items i WHERE i.job_id=ai_analysis_groups.job_id AND i.signature=ai_analysis_groups.signature) ELSE 0 END,
         generation=generation+1,cursor='',part_cursor=0,publication_cursor='',attempts=0,reason=NULL,available_at=?,updated_at=?
-        WHERE job_id=(SELECT id FROM ai_analysis_jobs WHERE status='summarizing' AND strategy<>'${AI_BATCH_CLASSIFICATION_STRATEGY}' AND groups_planned=0 ORDER BY created_at,id LIMIT 1)
+        WHERE job_id=(SELECT id FROM ai_analysis_jobs WHERE status='summarizing' AND strategy NOT IN (${ISSUE_STRATEGIES_SQL}) AND groups_planned=0 ORDER BY created_at,id LIMIT 1)
         AND status IN ('completed','failed')
         AND member_count<(SELECT COUNT(*) FROM ai_analysis_items i WHERE i.job_id=ai_analysis_groups.job_id AND i.signature=ai_analysis_groups.signature) RETURNING id`,
         now,
@@ -583,13 +587,13 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
       statement(
         `INSERT INTO ai_analysis_groups(id,job_id,signature,member_count,available_at,updated_at)
         SELECT j.id||':'||i.signature,j.id,i.signature,COUNT(*),?,? FROM ai_analysis_items i JOIN ai_analysis_jobs j ON j.id=i.job_id
-        WHERE j.id=(SELECT id FROM ai_analysis_jobs WHERE status='summarizing' AND strategy<>'${AI_BATCH_CLASSIFICATION_STRATEGY}' AND groups_planned=0 ORDER BY created_at,id LIMIT 1)
+        WHERE j.id=(SELECT id FROM ai_analysis_jobs WHERE status='summarizing' AND strategy NOT IN (${ISSUE_STRATEGIES_SQL}) AND groups_planned=0 ORDER BY created_at,id LIMIT 1)
         AND i.signature IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ai_analysis_groups g WHERE g.job_id=j.id AND g.signature=i.signature)
         GROUP BY j.id,i.signature ORDER BY i.signature LIMIT 50 ON CONFLICT(job_id,signature) DO NOTHING RETURNING id`,
         now,
         now,
       ),
-      statement(`UPDATE ai_analysis_jobs SET groups_planned=1 WHERE id=(SELECT id FROM ai_analysis_jobs WHERE status='summarizing' AND strategy<>'${AI_BATCH_CLASSIFICATION_STRATEGY}' AND groups_planned=0 ORDER BY created_at,id LIMIT 1)
+      statement(`UPDATE ai_analysis_jobs SET groups_planned=1 WHERE id=(SELECT id FROM ai_analysis_jobs WHERE status='summarizing' AND strategy NOT IN (${ISSUE_STRATEGIES_SQL}) AND groups_planned=0 ORDER BY created_at,id LIMIT 1)
         AND NOT EXISTS(SELECT 1 FROM ai_analysis_items i WHERE i.job_id=ai_analysis_jobs.id AND i.signature IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ai_analysis_groups g WHERE g.job_id=i.job_id AND g.signature=i.signature)) RETURNING id`),
       this.finishGroups(now),
     ]);
@@ -598,7 +602,8 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
     const candidate = statement(
       `SELECT g.id FROM ai_analysis_groups g JOIN ai_analysis_jobs j ON j.id=g.job_id
        WHERE j.status='summarizing' AND g.status IN ('queued','running','releasing','synthesizing')
-       AND (j.strategy<>'${AI_BATCH_CLASSIFICATION_STRATEGY}' OR j.issue_phase IN ('classify','refine'))
+       AND (j.strategy NOT IN (${ISSUE_STRATEGIES_SQL}) OR j.issue_phase='refine'
+         OR (j.strategy='${AI_BATCH_CLASSIFICATION_STRATEGY}' AND j.issue_phase='classify'))
        AND g.available_at<=? AND (g.lease_expires_at IS NULL OR g.lease_expires_at<?)
        ORDER BY g.available_at,g.id LIMIT 1`,
       now,
@@ -645,12 +650,13 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
     };
   }
   async groupMembers(work: AiGroupWork, limit = 1) {
+    const memberKey = issueMemberKey(work);
     return (
       await this.query(
         statement(
-          "SELECT id,display_name,conclusion,reason,evidence_key FROM ai_analysis_items WHERE job_id=? AND signature=? AND id>? ORDER BY id LIMIT ?",
+          `SELECT id,display_name,conclusion,reason,evidence_key FROM ai_analysis_items WHERE job_id=? AND ${memberKey.column}=? AND id>? ORDER BY id LIMIT ?`,
           work.jobId,
-          work.signature,
+          memberKey.value,
           work.cursor,
           Math.min(50, Math.max(1, limit)),
         ),
@@ -838,7 +844,7 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
     return statement(
       `UPDATE ai_analysis_jobs SET status=CASE WHEN intake_open=1 THEN 'queued' WHEN failed>0 OR EXISTS(SELECT 1 FROM ai_analysis_groups g WHERE g.job_id=ai_analysis_jobs.id AND g.status='failed') THEN 'partial' ELSE 'completed' END,
         next_intake_at=CASE WHEN intake_open=1 THEN ? ELSE next_intake_at END,revision=revision+1,updated_at=?
-    WHERE status='summarizing' AND strategy<>'${AI_BATCH_CLASSIFICATION_STRATEGY}' AND groups_planned=1 AND NOT EXISTS(SELECT 1 FROM ai_analysis_groups g WHERE g.job_id=ai_analysis_jobs.id AND g.status NOT IN ('completed','failed'))
+    WHERE status='summarizing' AND strategy NOT IN (${ISSUE_STRATEGIES_SQL}) AND groups_planned=1 AND NOT EXISTS(SELECT 1 FROM ai_analysis_groups g WHERE g.job_id=ai_analysis_jobs.id AND g.status NOT IN ('completed','failed'))
       AND NOT EXISTS(SELECT 1 FROM ai_analysis_items i WHERE i.job_id=ai_analysis_jobs.id AND i.status NOT IN ('completed','partial','failed')) RETURNING id`,
       new Date(Date.parse(now) + 15000).toISOString(),
       now,
@@ -929,7 +935,7 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
     const row = (
       await this.query(
         statement(
-          `SELECT id FROM ai_analysis_jobs WHERE batch_id=? AND strategy='${AI_BATCH_CLASSIFICATION_STRATEGY}'
+          `SELECT id FROM ai_analysis_jobs WHERE batch_id=? AND strategy IN (${ISSUE_STRATEGIES_SQL})
        AND created_at<=? ORDER BY created_at DESC,id DESC LIMIT 1`,
           batchId,
           before,
@@ -1026,7 +1032,7 @@ function analysisCandidateQuery(job: AiPlanningJob, limit: number): AiSqlStateme
 function mapJob(row: Record<string, unknown>): AiAnalysisJob {
   return {
     ...(Number(row.intake_open) === 1 ? { acceptingFinalResults: true } : {}),
-    ...(row.strategy === AI_BATCH_CLASSIFICATION_STRATEGY
+    ...(isAiIssueClassification(row.strategy)
       ? { classificationReviewed: Number(row.issue_reviewed) }
       : {}),
     id: String(row.id),

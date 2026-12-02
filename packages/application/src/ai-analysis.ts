@@ -1,7 +1,7 @@
 import {
   updateAiModelConfigurationSchema,
   createAiAnalysisSchema,
-  AI_BATCH_CLASSIFICATION_STRATEGY,
+  AI_SEMANTIC_CLASSIFICATION_STRATEGY,
   aiAnalysisRuntimeSnapshotSchema,
   type AiAnalysisJob,
   type AiModelConfigurationView,
@@ -245,7 +245,7 @@ export class AiAnalysisService {
         batchId: batch.id,
         projectId: batch.projectId,
         attemptId: parsed.attemptId ?? null,
-        strategy: parsed.attemptId ? "single_full_v2" : AI_BATCH_CLASSIFICATION_STRATEGY,
+        strategy: parsed.attemptId ? "single_full_v2" : AI_SEMANTIC_CLASSIFICATION_STRATEGY,
         requestedBy: identity.user.id,
         status: "queued",
         createdAt: now,

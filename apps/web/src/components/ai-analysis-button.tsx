@@ -266,7 +266,9 @@ export function AiAnalysisButton({
               ? "单例分析清理颜色后的 stdout 全文；超过 50,000 字符时取末尾 25,000 字符，并补齐首行。按上下文分片累计分析，给出分类、原因与依据。"
               : job?.strategy === "stack_groups_v2"
                 ? "这份历史作业按原有堆栈组分析。重新分析可使用两阶段分类。"
-                : "相同堆栈达到 5 例时先初分，再逐例比对 stdout。确认同因且仍满 5 例的用例共享最终结论。"}
+                : job?.strategy === "stack_refinement_v3"
+                  ? "本作业按相同堆栈分组并逐例复核。重新分析可使用跨堆栈归并。"
+                  : "根据故障机制归并不同堆栈。累计满 5 例后逐例复核 stdout，确认同因且仍满 5 例的用例共享结论。"}
           </Typography.Text>
           {error ? <Alert type="error" title={error} showIcon /> : null}
           {job?.reason ? <Alert type="warning" title={job.reason} showIcon /> : null}
