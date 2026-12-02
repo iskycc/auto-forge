@@ -1508,6 +1508,8 @@ export type UpdateCaseSuiteRecord = {
 
 export type CopyCaseSuiteRecord = {
   id: string;
+  /** Copy current member markers from the same revision as the copied membership. */
+  markerSource?: { suiteId: string; revision: number };
   /** Recheck the terminal source and member availability in the copy transaction. */
   failureBatchId?: string;
   /** Allocate the default name again inside the copy transaction. */

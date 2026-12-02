@@ -443,16 +443,29 @@ describe("SQLite case suite lifecycle", () => {
         enabled: false,
       });
       expect(archived).toMatchObject({ status: "archived", enabled: false });
+      const markers = ["冒烟", "", "版本回归", "", "005"];
+      handle.client
+        .prepare("INSERT INTO case_suite_standard_markers(member_id, markers_json) VALUES (?, ?)")
+        .run("item-1", JSON.stringify(markers));
 
-      const copied = await suites.copySuite({
+      const copy = {
         id: "suite-copy",
         name: "Smoke 副本",
         description: "base",
         policy: { ...defaultCaseSuiteExecutionPolicy, runnerLabels: ["gpu"] },
+        markerSource: { suiteId: archived.id, revision: archived.revision },
         items: [{ id: "item-copy-1", caseDefinitionId: "case-1" }],
         versionId: "sv-copy-1",
         createdAt: "2026-08-09T00:03:00.000Z",
-      });
+      };
+      await expect(
+        suites.copySuite({
+          ...copy,
+          markerSource: { suiteId: archived.id, revision: archived.revision - 1 },
+        }),
+      ).rejects.toMatchObject({ code: "CASE_SUITE_REVISION_CONFLICT" });
+      expect(await suites.getSummary(copy.id)).toBeNull();
+      const copied = await suites.copySuite(copy);
       expect(copied).toMatchObject({
         id: "suite-copy",
         name: "Smoke 副本",
@@ -464,6 +477,11 @@ describe("SQLite case suite lifecycle", () => {
       });
       expect(copied.policy.runnerLabels).toEqual(["gpu"]);
       expect((await suites.get(copied.id))?.items[0]?.caseDefinition.id).toBe("case-1");
+      expect(
+        await suites.listMarkerMembers(copied.id, "standard", undefined, 20, ""),
+      ).toMatchObject({
+        items: [{ memberId: "item-copy-1", markers }],
+      });
       const snapshots = suiteVersionRows(handle, "suite-copy");
       expect(snapshots.map((row) => [row.version, row.change_reason])).toEqual([[1, "suite.copy"]]);
       const configurationCopy = await suites.copySuite({

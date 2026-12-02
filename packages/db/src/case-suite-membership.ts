@@ -13,14 +13,14 @@ const memberSources = {
   standard: {
     members: sql`case_suite_items`,
     catalog: sql`case_definitions`,
-    caseId: sql`m.case_definition_id`,
+    caseId: sql.identifier("case_definition_id"),
     label: sql`c.class_name`,
     markers: sql`case_suite_standard_markers`,
   },
   ddt: {
     members: sql`case_suite_ddt_items`,
     catalog: sql`ddt_cases`,
-    caseId: sql`m.ddt_case_id`,
+    caseId: sql.identifier("ddt_case_id"),
     label: sql`c.case_id`,
     markers: sql`case_suite_ddt_markers`,
   },
@@ -118,6 +118,21 @@ export function markerMember(row: StoredMarkerMember): CaseSuiteMarkerMember {
   };
 }
 
+// Copied members have new IDs but refer to the same cases as their source members.
+export function* copySuiteMemberMarkers(
+  sourceSuiteId: string,
+  targetSuiteId: string,
+): Generator<SQL> {
+  for (const { members, markers, caseId } of Object.values(memberSources)) {
+    yield sql`INSERT INTO ${markers}(member_id, markers_json)
+      SELECT target.id, marker.markers_json
+      FROM ${members} source
+      JOIN ${markers} marker ON marker.member_id=source.id
+      JOIN ${members} target ON target.suite_id=${targetSuiteId} AND target.${caseId}=source.${caseId}
+      WHERE source.suite_id=${sourceSuiteId}`;
+  }
+}
+
 export function suiteMarkerMembersQuery(
   suiteId: string,
   kind: CaseSuiteMemberKind,
@@ -129,7 +144,7 @@ export function suiteMarkerMembersQuery(
   const pattern = `%${search.toLowerCase().replace(/[!%_]/gu, (char) => `!${char}`)}%`;
   return sql`SELECT m.id AS "memberId",CAST(${kind} AS TEXT) AS kind,${source.label} AS "caseLabel",
       markers.markers_json AS "markersJson"
-    FROM ${source.members} m JOIN ${source.catalog} c ON c.id=${source.caseId}
+    FROM ${source.members} m JOIN ${source.catalog} c ON c.id=m.${source.caseId}
     LEFT JOIN ${source.markers} markers ON markers.member_id=m.id
     WHERE m.suite_id=${suiteId}
     ${cursor ? sql`AND m.id > ${cursor}` : sql``}
@@ -143,7 +158,7 @@ export function suiteMarkerTargetQuery(
   ids: readonly string[],
 ) {
   const source = memberSources[kind];
-  return sql`SELECT m.id AS "memberId",${source.caseId} AS "caseId",markers.markers_json AS "markersJson"
+  return sql`SELECT m.id AS "memberId",m.${source.caseId} AS "caseId",markers.markers_json AS "markersJson"
     FROM ${source.members} m LEFT JOIN ${source.markers} markers ON markers.member_id=m.id
     WHERE m.suite_id=${suiteId} AND m.id IN (${sql.join(
       ids.map((id) => sql`${id}`),

@@ -6,6 +6,7 @@ import type {
 import type { CaseSuiteMarkerWrite } from "@autoforge/application";
 import {
   changedSuiteMarkerTargets,
+  copySuiteMemberMarkers,
   markerMember,
   membershipPage,
   recordSuiteMemberChange,
@@ -61,6 +62,7 @@ import {
   assertCaseSuiteActive,
   assertCaseSuiteEditable,
   assertCaseSuiteLockOwner,
+  assertCaseSuiteRevision,
   assertCaseSuiteCanArchive,
   assertCaseSuiteUpdateAllowed,
   FailureCaseSuiteNameSequence,
@@ -1150,6 +1152,8 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
   }
 
   async copySuite(input: CopyCaseSuiteRecord): Promise<CaseSuite> {
+    const { markerSource } = input;
+    const projectId = input.projectId ?? DEFAULT_PROJECT_ID;
     await retrySqliteWriteTransaction(this.handle, () => {
       if (input.failureBatchId) {
         const validation = this.handle.db.get<FailureCopyValidation>(
@@ -1166,11 +1170,19 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
           .get()
       )
         return;
+      if (markerSource) {
+        const source = this.handle.db
+          .select({ revision: caseSuites.revision })
+          .from(caseSuites)
+          .where(and(eq(caseSuites.id, markerSource.suiteId), eq(caseSuites.projectId, projectId)))
+          .get();
+        assertCaseSuiteRevision(source?.revision, markerSource.revision);
+      }
       this.handle.db
         .insert(caseSuites)
         .values({
           id: input.id,
-          projectId: input.projectId ?? DEFAULT_PROJECT_ID,
+          projectId,
           name: input.failureCopyName
             ? this.availableFailureCopyName(input.failureCopyName)
             : input.name,
@@ -1215,6 +1227,11 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
           .insert(caseSuiteRoundRecoveryCredentials)
           .values({ suiteId: input.id, ruleId, apiKeyCiphertext, updatedAt: input.createdAt })
           .run();
+      }
+      if (markerSource) {
+        for (const statement of copySuiteMemberMarkers(markerSource.suiteId, input.id)) {
+          this.handle.db.run(statement);
+        }
       }
       this.insertVersionSnapshot(input.id, input.versionId, "suite.copy", {
         ...(input.actorId ? { actorId: input.actorId } : {}),

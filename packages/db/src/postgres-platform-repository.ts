@@ -6,6 +6,7 @@ import type {
 import type { CaseSuiteMarkerWrite } from "@autoforge/application";
 import {
   changedSuiteMarkerTargets,
+  copySuiteMemberMarkers,
   markerMember,
   membershipPage,
   recordSuiteMemberChange,
@@ -108,6 +109,7 @@ import {
   DomainError,
   assertCaseSuiteActive,
   assertCaseSuiteEditable,
+  assertCaseSuiteRevision,
   assertCaseSuiteLockOwner,
   assertCaseSuiteCanArchive,
   assertCaseSuiteUpdateAllowed,
@@ -3145,6 +3147,8 @@ export class PostgresCaseSuiteRepository implements CaseSuiteRepository {
   }
 
   async copySuite(input: CopyCaseSuiteRecord): Promise<CaseSuite> {
+    const { markerSource } = input;
+    const projectId = input.projectId ?? DEFAULT_PROJECT_ID;
     await this.ready();
     await runPostgresDrizzleTransaction(this.handle, async (transaction) => {
       let name = input.name;
@@ -3175,9 +3179,19 @@ export class PostgresCaseSuiteRepository implements CaseSuiteRepository {
           .limit(1);
         if (existing) return;
       }
+      if (markerSource) {
+        const [source] = await transaction
+          .select({ revision: pgCaseSuites.revision })
+          .from(pgCaseSuites)
+          .where(
+            and(eq(pgCaseSuites.id, markerSource.suiteId), eq(pgCaseSuites.projectId, projectId)),
+          )
+          .for("share");
+        assertCaseSuiteRevision(source?.revision, markerSource.revision);
+      }
       await transaction.insert(pgCaseSuites).values({
         id: input.id,
-        projectId: input.projectId ?? DEFAULT_PROJECT_ID,
+        projectId,
         name,
         isRerun: Boolean(input.failureBatchId),
         description: input.description ?? null,
@@ -3224,6 +3238,11 @@ export class PostgresCaseSuiteRepository implements CaseSuiteRepository {
             updatedAt: input.createdAt,
           })),
         );
+      }
+      if (markerSource) {
+        for (const statement of copySuiteMemberMarkers(markerSource.suiteId, input.id)) {
+          await transaction.execute(statement);
+        }
       }
       await this.insertVersionSnapshot(transaction, input.id, input.versionId, "suite.copy", {
         ...(input.actorId ? { actorId: input.actorId } : {}),

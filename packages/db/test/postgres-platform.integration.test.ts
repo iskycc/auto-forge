@@ -2037,15 +2037,28 @@ describe.skipIf(!connectionString)("PostgreSQL platform repositories", () => {
         }),
       ).rejects.toMatchObject({ code: "CASE_SUITE_REVISION_CONFLICT" });
 
+      const markers = ["集成", "", "", "", "0123"];
+      await handle.pool.query(
+        `INSERT INTO case_suite_standard_markers(member_id, markers_json)
+         SELECT id, $3 FROM case_suite_items WHERE suite_id = $1 AND case_definition_id = $2`,
+        [suiteId, caseDefinitionId, JSON.stringify(markers)],
+      );
+      const copiedMemberId = randomUUID();
       const copied = await suites.copySuite({
         id: copyId,
         name: "PG suite 副本",
         policy: updated.policy,
-        items: [{ id: randomUUID(), caseDefinitionId }],
+        markerSource: { suiteId: updated.id, revision: updated.revision },
+        items: [{ id: copiedMemberId, caseDefinitionId }],
         versionId: randomUUID(),
         createdAt: "2026-08-09T00:03:00.000Z",
       });
       expect(copied).toMatchObject({ version: 1, revision: 1, caseCount: 1, status: "active" });
+      expect(
+        await suites.listMarkerMembers(copied.id, "standard", undefined, 20, ""),
+      ).toMatchObject({
+        items: [{ memberId: copiedMemberId, markers }],
+      });
       const configurationCopy = await suites.copySuite({
         id: configurationCopyId,
         name: "Configuration only",

@@ -6,6 +6,23 @@ and known limitations.
 
 ## Unreleased
 
+## 1.23.20 - 2026-12-02
+
+### Fixed
+
+- 复制任务并包含用例时，同时复制普通用例与 DDT 用例的当前标识，副本可独立编辑。
+
+### Compatibility
+
+- Lite 与 Full 均生效，无需数据库迁移或配置改动。仅复制配置时，新任务的成员及标识为空。
+- 离线资产包含 amd64、arm64 后端镜像、部署包和发布元数据。每份后端镜像内置两种架构的 Runner Agent。
+
+### Verification
+
+- SQLite、PostgreSQL、应用和站内文档共 122 项定向测试通过。变更文件格式、ESLint、测试类型检查及 Web 和 Worker 生产构建通过。
+- Lite 与 Full 的 Playwright 验证覆盖混合任务标识复制、Excel 导出、副本独立编辑及仅复制配置。已检查 1024×768 与 1536×960 的弹窗和表格。
+- 本次采用快速发布路径，保留双架构构建、镜像启动、SBOM、签名及资产校验。未运行完整标准 CI、Release checks 和发布后验收。
+
 ## 1.23.19 - 2026-12-01
 
 ### Added

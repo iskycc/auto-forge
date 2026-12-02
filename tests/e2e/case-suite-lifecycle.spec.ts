@@ -2,7 +2,7 @@ import { fillEnvironmentAddressList } from "./support/environment-addresses";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { unzipSync, zipSync } from "fflate";
 import { COTEST_ADAPTER_CAPABILITY } from "@autoforge/domain";
-import type { ClaimAssignmentsResponse } from "@autoforge/contracts";
+import type { CaseSuiteMarkerMember, ClaimAssignmentsResponse } from "@autoforge/contracts";
 import { mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createServer } from "node:http";
@@ -236,10 +236,10 @@ test("task member changes preserve remarks and marker workbooks round-trip throu
     .toBe(false);
 
   const ddtCaseId = "钱包-支付-00008";
-  const db = await openHistoryFixtureConnection({
-    directory: process.env.AUTOFORGE_E2E_DATA_DIR,
-    postgresUrl: process.env.AUTOFORGE_E2E_POSTGRES_URL,
-  });
+  const postgresUrl = process.env.AUTOFORGE_E2E_POSTGRES_URL;
+  const db = await openHistoryFixtureConnection(
+    postgresUrl ? { postgresUrl } : { directory: process.env.AUTOFORGE_E2E_DATA_DIR },
+  );
   try {
     const now = new Date().toISOString();
     await db.execute(
@@ -314,6 +314,78 @@ test("task member changes preserve remarks and marker workbooks round-trip throu
       if (cell.text.startsWith("标识")) exportedMarkers[cell.text] = sheet.getCell(2, index).text;
     });
     expect(exportedMarkers).toEqual({ 标识1: "普通-回归", 标识5: "回归重点" });
+  }
+
+  const copyName = "钱包任务 · 成员标识副本";
+  await page.getByRole("button", { name: "复制任务", exact: true }).click();
+  const copyDialog = page.getByRole("dialog", { name: "复制用例任务", exact: true });
+  await copyDialog.getByLabel("复制为新任务").fill(copyName);
+  await expect(copyDialog.getByLabel("仅复制配置，不复制用例", { exact: true })).not.toBeChecked();
+  await copyDialog.getByRole("button", { name: "复制任务", exact: true }).click();
+  await expect(page.getByRole("heading", { name: copyName, exact: true })).toBeVisible();
+  const copiedSuiteId = new URL(page.url()).pathname.split("/").at(-1)!;
+  const copiedBase = `/api/v1/case-suites/${copiedSuiteId}`;
+  for (const kind of ["standard", "ddt"] as const) {
+    const original = await browserJson<{ items: CaseSuiteMarkerMember[] }>(
+      page,
+      `${base}/markers?kind=${kind}`,
+    );
+    const copied = await browserJson<{ items: CaseSuiteMarkerMember[] }>(
+      page,
+      `${copiedBase}/markers?kind=${kind}`,
+    );
+    expect(copied.status).toBe(200);
+    expect(copied.body.items).toHaveLength(1);
+    expect(copied.body.items[0]).toMatchObject({
+      caseLabel: original.body.items[0]!.caseLabel,
+      markers: original.body.items[0]!.markers,
+    });
+    expect(copied.body.items[0]!.memberId).not.toBe(original.body.items[0]!.memberId);
+  }
+  await expect(history).toContainText("暂无用例变更记录");
+  await opener.click();
+  await expect(markers).toContainText("普通-回归");
+  await expect(markers).toContainText("回归重点");
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await expectUiIntegrity(page);
+    await page.screenshot({
+      path: resolve(directory, `copied-task-markers-${width}.png`),
+      animations: "disabled",
+    });
+  }
+  const copiedDownload = page.waitForEvent("download");
+  await markers.getByRole("link", { name: "导出标识", exact: true }).click();
+  const copiedWorkbook = await readExportedWorkbook(
+    await readFile(await (await copiedDownload).path()),
+  );
+  const copiedSheet = copiedWorkbook.getWorksheet("任务用例标识")!;
+  expect(copiedSheet.getCell("B2").text).toBe("普通-回归");
+  expect(copiedSheet.getCell("F2").text).toBe("回归重点");
+  expect(copiedSheet.getCell("D3").text).toBe("DDT-支付");
+  await markers.getByRole("button", { name: "编辑标识", exact: true }).click();
+  await editor.getByLabel("标识1", { exact: true }).fill("副本独立标识");
+  await editor.getByLabel("标识变更原因", { exact: true }).fill("验证副本独立维护");
+  await editor.getByRole("button", { name: "保存标识", exact: true }).click();
+  await expect(markers).toContainText("副本独立标识");
+  expect((await browserJson(page, `${base}/markers?kind=standard`)).body).toMatchObject({
+    items: [{ markers: ["普通-回归", "", "", "", "回归重点"] }],
+  });
+
+  const configurationCopy = await browserJson<{ id: string; caseCount: number }>(
+    page,
+    `${base}/copy`,
+    { method: "POST", body: { name: "钱包任务 · 仅配置副本", includeCases: false } },
+  );
+  expect(configurationCopy.status).toBe(201);
+  expect(configurationCopy.body.caseCount).toBe(0);
+  for (const kind of ["standard", "ddt"]) {
+    const emptyMarkers = await browserJson<{ items: CaseSuiteMarkerMember[] }>(
+      page,
+      `/api/v1/case-suites/${configurationCopy.body.id}/markers?kind=${kind}`,
+    );
+    expect(emptyMarkers.status).toBe(200);
+    expect(emptyMarkers.body.items).toEqual([]);
   }
 
   await page.goto(`/cases?targetSuiteId=${suite.id}`);

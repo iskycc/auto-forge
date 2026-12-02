@@ -289,7 +289,7 @@ describe("case suite update and copy", () => {
     expect(suites.updateSuite).not.toHaveBeenCalled();
   });
 
-  it("copies the source suite with fresh ids and the inherited policy", async () => {
+  it("copies the source suite with fresh ids, inherited policy, and the source marker revision", async () => {
     const suites = suiteRepositoryFake();
     let generated = 0;
     const service = new CaseSuiteService(
@@ -307,6 +307,7 @@ describe("case suite update and copy", () => {
       projectId: "project-1",
       name: "Smoke 副本",
       description: "smoke suite",
+      markerSource: { suiteId: "suite-1", revision: 2 },
       policy: {
         ...defaultCaseSuiteExecutionPolicy,
         retryMode: "immediate",
@@ -350,6 +351,7 @@ describe("case suite update and copy", () => {
       }),
     );
     expect(suites.copySuite.mock.calls[0]![0].ddtItems ?? []).toEqual([]);
+    expect(suites.copySuite.mock.calls[0]![0]).not.toHaveProperty("markerSource");
   });
 
   it("removes a unique case selection in one repository operation", async () => {

@@ -280,7 +280,7 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
       caption: "任务保存未来执行的配置；每次执行留下独立记录，之后修改任务不会改写旧批次。",
       nodes: [
         { title: "创建任务", detail: "命名并选择范围" },
-        { title: "维护成员", detail: "填写原因 · 查看变更" },
+        { title: "维护成员", detail: "变更记录 · 复制标识" },
         { title: "保存策略", detail: "节点 · 并发 · 重跑" },
         { title: "创建执行", detail: "独立保留历史" },
       ],
@@ -324,6 +324,11 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
             title: "批量导入与导出",
             detail:
               "点击“导出标识”下载 XLSX，表格包含“用例”和“标识1”到“标识5”。保留工作表和这六列表头。普通用例填完整类路径，DDT 用例填 CaseID。选择修改后的表格，填写标识变更原因，再确认导入。空标识单元格会清空该位置，省略的用例保持原值。",
+          },
+          {
+            title: "复制任务与标识",
+            detail:
+              "点击“复制任务”，保留默认的复制范围，普通和 DDT 用例的当前标识会随用例复制。新任务的五个标识可独立编辑。勾选“仅复制配置，不复制用例”时，新任务的用例和标识为空。",
           },
         ],
         paragraphs: [

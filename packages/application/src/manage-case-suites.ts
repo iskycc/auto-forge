@@ -335,6 +335,7 @@ export class CaseSuiteService {
       policy: mergeCaseSuiteExecutionPolicy(source.policy, {
         roundRecoveryRules: copiedRecovery.rules,
       }),
+      ...(members ? { markerSource: { suiteId: members.id, revision: members.revision } } : {}),
       items: (members?.items ?? []).map((item) => ({
         id: this.ids.next(),
         caseDefinitionId: item.caseDefinition.id,
