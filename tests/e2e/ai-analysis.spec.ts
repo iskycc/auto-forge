@@ -39,15 +39,12 @@ test("AI merges different input values across stack signatures and refines the f
     })),
   );
   const classifications: Array<{
-    current: {
+    stacks: Array<{
       count: number;
-      samples: Array<{ stack: string; classPath?: string; caseId?: string; evidenceId: string }>;
-    };
-    candidates: Array<{
-      count: number;
-      candidateId: string;
+      stackId: string;
       samples: Array<{ stack: string; classPath?: string; caseId?: string; evidenceId: string }>;
     }>;
+    comparisons: Array<{ stackId: string; candidateIds: string[] }>;
   }> = [];
   const refined = new Set<string>();
   const independent = new Set<string>();
@@ -74,15 +71,19 @@ test("AI merges different input values across stack signatures and refines the f
           return;
         }
         classifications.push(evidence);
-        const candidate = evidence.candidates[0];
+        const page = classifications.at(-1)!;
+        const stacks = new Map(page.stacks.map((row) => [row.stackId, row]));
         verdict = {
-          decision: "same",
-          candidateId: candidate.candidateId,
-          summary: "资料发布结果未返回",
-          evidenceReferences: [
-            evidence.current.samples[0].evidenceId,
-            candidate.samples[0].evidenceId,
-          ],
+          decisions: page.comparisons.map(({ stackId, candidateIds }) => ({
+            stackId,
+            decision: "same",
+            candidateId: candidateIds[0],
+            summary: "资料发布结果未返回",
+            evidenceReferences: [
+              stacks.get(stackId)!.samples[0]!.evidenceId,
+              stacks.get(candidateIds[0]!)!.samples[0]!.evidenceId,
+            ],
+          })),
         };
       } else {
         const text: string = evidence.text ?? "";
@@ -197,11 +198,10 @@ test("AI merges different input values across stack signatures and refines the f
       )
       .toMatchObject({ status: "completed", completed: 7, classificationReviewed: 7 });
     expect(rateLimit).toBe(false);
-    expect(classifications).toHaveLength(2);
-    const samples = classifications.flatMap(({ current, candidates }) => [
-      ...current.samples,
-      ...candidates.flatMap((entry) => entry.samples),
-    ]);
+    expect(classifications).toHaveLength(1);
+    const [classified] = classifications;
+    expect(classified!.comparisons).toHaveLength(2);
+    const samples = classified!.stacks.flatMap(({ samples }) => samples);
     expect(new Set(samples.map(({ stack }) => stack)).size).toBe(3);
     expect(samples).toEqual(
       expect.arrayContaining([
@@ -212,7 +212,7 @@ test("AI merges different input values across stack signatures and refines the f
         }),
       ]),
     );
-    expect(classifications[1]!.candidates[0]!.count + classifications[1]!.current.count).toBe(7);
+    expect(classified!.stacks.reduce((sum, { count }) => sum + count, 0)).toBe(7);
     expect(refined.size).toBe(7);
     expect(independent.size).toBe(2);
     const download = await page.request.get(
@@ -299,10 +299,13 @@ test("AI batch classification shares refined conclusions and exports ranked issu
     let verdict: unknown;
     if (tool === "classify_ai_stack_context") {
       verdict = {
-        decision: "different",
-        candidateId: null,
-        summary: "独立候选问题",
-        evidenceReferences: [],
+        decisions: evidence.comparisons.map(({ stackId }: { stackId: string }) => ({
+          stackId,
+          decision: "different",
+          candidateId: null,
+          summary: "独立候选问题",
+          evidenceReferences: [],
+        })),
       };
     } else if (tool === "summarize_ai_issue") {
       const label: string = evidence.categoryLabel;

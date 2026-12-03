@@ -100,24 +100,26 @@ for (const mode of ["sqlite", "postgres"] as const) {
         const initial = signatures[0]!;
         for (let index = 0; index <= unrelatedCount; index++) {
           const current = (await claim())!;
-          const stack = (await issues.semantic.next(current))!;
+          const stack = (await issues.semantic.pending(current, 1))[0]!;
           if (index === 1) {
             await issues.semantic.fallback(current, "fixture unavailable", now);
           } else {
-            await issues.semantic.save(
+            await issues.semantic.savePage(
               current,
-              {
-                signature: stack.signature,
-                groupSignature: stack.signature,
-                summary: "候选问题",
-                features: index === 0 ? features : [],
-              },
+              [
+                {
+                  signature: stack.signature,
+                  groupSignature: stack.signature,
+                  summary: "候选问题",
+                  features: index === 0 ? features : [],
+                },
+              ],
               now,
             );
           }
         }
         const expired = (await claim())!;
-        const finalStack = (await issues.semantic.next(expired))!;
+        const finalStack = (await issues.semantic.pending(expired, 1))[0]!;
         expect(finalStack).toMatchObject({ signature: signatures.at(-1), memberCount: 2 });
         expect(await issues.semantic.matches(expired, features)).toMatchObject([
           { signature: initial, memberCount: 3 },
@@ -129,15 +131,17 @@ for (const mode of ["sqlite", "postgres"] as const) {
           summary: "同类候选",
           features,
         };
-        await issues.semantic.save(expired, decision, resumedAt);
-        expect((await issues.semantic.next(resumed))?.signature).toBe(finalStack.signature);
-        await issues.semantic.save(resumed, decision, resumedAt);
-        await issues.semantic.save(resumed, decision, resumedAt);
+        await issues.semantic.savePage(expired, [decision], resumedAt);
+        expect((await issues.semantic.pending(resumed, 1))[0]?.signature).toBe(
+          finalStack.signature,
+        );
+        await issues.semantic.savePage(resumed, [decision], resumedAt);
+        await issues.semantic.savePage(resumed, [decision], resumedAt);
         expect(await issues.semantic.matches(resumed, features)).toMatchObject([
           { signature: initial, memberCount: 5, summary: "同类候选" },
         ]);
         const classify = (await claim(resumedAt))!;
-        expect(await issues.semantic.next(classify)).toBeNull();
+        expect(await issues.semantic.pending(classify, 1)).toEqual([]);
         await issues.advanceBatch(classify, resumedAt);
         const groupLeaseUntil = new Date(initialTime + 5000).toISOString();
         const firstSeal = (await claim(resumedAt))!;

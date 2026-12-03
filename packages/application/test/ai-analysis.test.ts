@@ -372,9 +372,9 @@ describe("cross-stack classification failure handling", () => {
     fixture.repository.issues.claimBatch = async () => work;
     fixture.repository.issues.deferBatch = deferBatch;
     fixture.repository.issues.semantic = {
-      next: async () => ({ signature: "current", memberCount: 2, evidenceKeys: ["current"] }),
+      pending: async () => [{ signature: "current", memberCount: 2, evidenceKeys: ["current"] }],
       matches: async () => [{ signature: "previous", memberCount: 3, evidenceKeys: ["previous"] }],
-      save,
+      savePage: save,
       fallback,
     };
     fixture.evidence.read = async (key) => ({

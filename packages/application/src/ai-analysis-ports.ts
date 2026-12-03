@@ -112,9 +112,13 @@ export type AiStackDecision = {
 export type AiIssueSynthesis = AiIssueCandidate & { memberCount: number; memberCursor: string };
 export interface AiIssueClassificationRepository {
   semantic: {
-    next(work: AiIssueBatchWork): Promise<AiStackCandidate | null>;
+    pending(work: AiIssueBatchWork, limit: number): Promise<AiStackCandidate[]>;
     matches(work: AiIssueBatchWork, features: readonly string[]): Promise<AiStackCandidate[]>;
-    save(work: AiIssueBatchWork, decision: AiStackDecision, now: string): Promise<void>;
+    savePage(
+      work: AiIssueBatchWork,
+      decisions: readonly AiStackDecision[],
+      now: string,
+    ): Promise<void>;
     fallback(work: AiIssueBatchWork, reason: string, now: string): Promise<void>;
   };
   claimBatch(token: string, now: string, expiresAt: string): Promise<AiIssueBatchWork | null>;

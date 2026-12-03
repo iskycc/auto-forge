@@ -1,5 +1,5 @@
 import type { AiIssueBatchWork, AiStackCandidate, AiStackDecision } from "@autoforge/application";
-import { AI_BULK_ISSUE_MINIMUM } from "@autoforge/contracts";
+import { AI_BULK_ISSUE_MINIMUM, AI_STACK_CONTEXT_PAGE_LIMIT } from "@autoforge/contracts";
 import type { AiSql, AiSqlBatch, AiSqlStatement } from "./ai-analysis-repository";
 import { issueStatement as sql, moveIssueBatch, ownedIssueBatch } from "./ai-issue-batch-write";
 
@@ -34,16 +34,17 @@ export class SqlAiStackCandidates {
     private readonly write: AiSqlBatch,
   ) {}
 
-  async next(work: AiIssueBatchWork): Promise<AiStackCandidate | null> {
-    const [row] = await this.query(
+  async pending(work: AiIssueBatchWork, limit: number): Promise<AiStackCandidate[]> {
+    const rows = await this.query(
       sql(
         `SELECT s.signature,s.member_count,${REPRESENTATIVES}
        FROM ai_analysis_stack_candidates s WHERE s.job_id=? AND s.group_signature IS NULL
-       ORDER BY s.signature LIMIT 1`,
+       ORDER BY s.signature LIMIT ?`,
         work.jobId,
+        Math.min(limit, AI_STACK_CONTEXT_PAGE_LIMIT),
       ),
     );
-    return row ? stackCandidate(row, row.member_count) : null;
+    return rows.map((row) => stackCandidate(row, row.member_count));
   }
 
   async matches(work: AiIssueBatchWork, features: readonly string[]): Promise<AiStackCandidate[]> {
@@ -76,7 +77,12 @@ export class SqlAiStackCandidates {
     return rows.map((row) => stackCandidate(row, row.group_member_count));
   }
 
-  async save(work: AiIssueBatchWork, decision: AiStackDecision, now: string, reason?: string) {
+  private saveDecision(
+    work: AiIssueBatchWork,
+    decision: AiStackDecision,
+    now: string,
+    reason?: string,
+  ) {
     const owned = ownedIssueBatch(work, now);
     const ownedJob = `EXISTS(SELECT 1 FROM ai_analysis_jobs WHERE ${owned.text})`;
     const pending = `SELECT member_count FROM ai_analysis_stack_candidates
@@ -135,22 +141,32 @@ export class SqlAiStackCandidates {
         work.jobId,
         group,
       ),
-      moveIssueBatch(work, "classify", "", now),
     );
-    await this.write(statements);
+    return statements;
+  }
+
+  async savePage(
+    work: AiIssueBatchWork,
+    decisions: readonly AiStackDecision[],
+    now: string,
+    reason?: string,
+  ) {
+    await this.write([
+      ...decisions.flatMap((decision) => this.saveDecision(work, decision, now, reason)),
+      moveIssueBatch(work, "classify", "", now),
+    ]);
   }
 
   async fallback(work: AiIssueBatchWork, reason: string, now: string) {
-    const stack = await this.next(work);
-    if (!stack) return;
-    await this.save(
+    const stacks = await this.pending(work, 1);
+    await this.savePage(
       work,
-      {
+      stacks.map((stack) => ({
         signature: stack.signature,
         groupSignature: stack.signature,
         summary: "待按原堆栈复核",
         features: [],
-      },
+      })),
       now,
       reason.slice(0, 500),
     );

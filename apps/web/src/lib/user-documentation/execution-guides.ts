@@ -521,6 +521,9 @@ export const executionGuides: readonly DocumentationArticle[] = [
             ],
           ],
         },
+        paragraphs: [
+          "堆栈初分阶段，同一批次按模型上下文预算将最多 12 种堆栈合为一次请求。“模型请求占用”统计实际请求，一条请求内可以比较多种堆栈。初分后，不同组和独立用例可并行分析。",
+        ],
       },
       {
         id: "results",

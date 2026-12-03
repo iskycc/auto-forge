@@ -32,7 +32,7 @@ function issueRepository(
   overrides: Partial<AiIssueClassificationRepository>,
 ): AiIssueClassificationRepository {
   return {
-    semantic: { next: vi.fn(), matches: vi.fn(), save: vi.fn(), fallback: vi.fn() },
+    semantic: { pending: vi.fn(), matches: vi.fn(), savePage: vi.fn(), fallback: vi.fn() },
     claimBatch: vi.fn(),
     advanceBatch: vi.fn(),
     stacks: vi.fn(),
@@ -82,13 +82,13 @@ it("requires evidence from both sides before merging one signature into another"
   const save = vi.fn();
   const issues = issueRepository({
     semantic: {
-      next: async () => ({ signature: "current", memberCount: 2, evidenceKeys: ["current"] }),
+      pending: async () => [{ signature: "current", memberCount: 2, evidenceKeys: ["current"] }],
       matches: async () => [{ signature: "earlier", memberCount: 3, evidenceKeys: ["earlier"] }],
-      save,
+      savePage: save,
       fallback: vi.fn(),
     },
   });
-  let evidenceReferences = ["current-1", "candidate-2-1"];
+  let evidenceReferences = ["s1-1", "g2-1"];
   const classifier = new AiIssueClassifier(
     { issues, groupMembers: vi.fn() },
     evidenceRepository("发布对象等待依赖响应超时"),
@@ -103,10 +103,15 @@ it("requires evidence from both sides before merging one signature into another"
           function: {
             name: tool.function.name,
             arguments: JSON.stringify({
-              decision: "same",
-              candidateId: "1",
-              summary: "依赖等待超时",
-              evidenceReferences,
+              decisions: [
+                {
+                  stackId: "s1",
+                  decision: "same",
+                  candidateId: "g1",
+                  summary: "依赖等待超时",
+                  evidenceReferences,
+                },
+              ],
             }),
           },
         },
@@ -117,16 +122,154 @@ it("requires evidence from both sides before merging one signature into another"
   const signal = new AbortController().signal;
   await expect(classifier.classifySemanticStack(work, signal)).rejects.toThrow("两侧证据");
   expect(save).not.toHaveBeenCalled();
-  evidenceReferences = ["current-1", "candidate-1-1"];
+  evidenceReferences = ["s1-1", "g1-1"];
   await classifier.classifySemanticStack(work, signal);
   expect(save).toHaveBeenCalledOnce();
   expect(save).toHaveBeenCalledWith(
     work,
-    expect.objectContaining({
-      signature: "current",
-      groupSignature: "earlier",
-      summary: "依赖等待超时",
+    [
+      expect.objectContaining({
+        signature: "current",
+        groupSignature: "earlier",
+        summary: "依赖等待超时",
+      }),
+    ],
+    expect.any(String),
+  );
+});
+
+it("classifies 200 distinct stacks in 17 model requests with the default token budget", async () => {
+  const work: AiIssueBatchWork = {
+    jobId: "job",
+    batchId: "batch",
+    projectId: "project",
+    requestedBy: "actor",
+    leaseToken: "lease",
+    phase: "classify",
+    strategy: "stack_context_v4",
+    cursor: "",
+    attempts: 0,
+  };
+  const remaining = Array.from({ length: 200 }, (_, index) => ({
+    signature: `stack-${index}`,
+    memberCount: 1,
+    evidenceKeys: [`case-${index}`],
+  }));
+  const matches = async () => [{ signature: "known", memberCount: 5, evidenceKeys: ["known"] }];
+  const issues = issueRepository({
+    semantic: {
+      pending: async (_work, limit) => remaining.slice(0, limit),
+      matches,
+      savePage: async (_work, decisions) => {
+        remaining.splice(0, decisions.length);
+      },
+      fallback: vi.fn(),
+    },
+  });
+  const complete = vi.fn(async (messages, tool) => {
+    const payload = JSON.parse(
+      messages.find((message: { role: string }) => message.role === "tool").content,
+    );
+    const known = payload.stacks.find((stack: { stackId: string }) => stack.stackId === "g1");
+    const verdict = {
+      decisions: payload.comparisons.map(({ stackId }: { stackId: string }) => ({
+        stackId,
+        decision: "same",
+        candidateId: "g1",
+        summary: "依赖配置失败",
+        evidenceReferences: [`${stackId}-1`, known.samples[0].evidenceId],
+      })),
+    };
+    return {
+      role: "assistant" as const,
+      content: null,
+      tool_calls: [
+        {
+          id: "reply",
+          type: "function" as const,
+          function: { name: tool.function.name, arguments: JSON.stringify(verdict) },
+        },
+      ],
+    };
+  });
+  const classifier = new AiIssueClassifier(
+    { issues, groupMembers: vi.fn() },
+    evidenceRepository("依赖配置检查失败，同一组件拒绝请求"),
+    aiModelConfigurationSchema.parse({ baseUrl: "http://model/v1", modelId: "test" }),
+    complete,
+    () => "2026-12-03T00:00:00Z",
+  );
+  const signal = new AbortController().signal;
+  for (let index = 0; remaining.length && index < 200; index++)
+    await classifier.classifySemanticStack(work, signal);
+  expect(remaining).toHaveLength(0);
+  expect(complete).toHaveBeenCalledTimes(17);
+});
+
+it("leaves a chained match pending so it is compared against the retained representative", async () => {
+  const work: AiIssueBatchWork = {
+    jobId: "job",
+    batchId: "batch",
+    projectId: "project",
+    requestedBy: "actor",
+    leaseToken: "lease",
+    phase: "classify",
+    strategy: "stack_context_v4",
+    cursor: "",
+    attempts: 0,
+  };
+  const save = vi.fn();
+  const issues = issueRepository({
+    semantic: {
+      pending: async () =>
+        ["first", "second", "third"].map((signature) => ({
+          signature,
+          memberCount: 1,
+          evidenceKeys: [signature],
+        })),
+      matches: async () => [],
+      savePage: save,
+      fallback: vi.fn(),
+    },
+  });
+  const classifier = new AiIssueClassifier(
+    { issues, groupMembers: vi.fn() },
+    evidenceRepository("依赖配置检查失败，同一组件拒绝请求"),
+    aiModelConfigurationSchema.parse({ baseUrl: "http://model/v1", modelId: "test" }),
+    async (_messages, tool) => ({
+      role: "assistant",
+      content: null,
+      tool_calls: [
+        {
+          id: "reply",
+          type: "function",
+          function: {
+            name: tool.function.name,
+            arguments: JSON.stringify({
+              decisions: [
+                ["s2", "s1"],
+                ["s3", "s2"],
+              ].map(([stackId, candidateId]) => ({
+                stackId,
+                candidateId,
+                decision: "same",
+                summary: "依赖配置失败",
+                evidenceReferences: [`${stackId}-1`, `${candidateId}-1`],
+              })),
+            }),
+          },
+        },
+      ],
     }),
+    () => "2026-12-03T00:00:00Z",
+  );
+  await classifier.classifySemanticStack(work, new AbortController().signal);
+  expect(save).toHaveBeenCalledWith(
+    work,
+    [
+      expect.objectContaining({ signature: "first", groupSignature: "first" }),
+      expect.objectContaining({ signature: "second", groupSignature: "first" }),
+    ],
     expect.any(String),
   );
 });

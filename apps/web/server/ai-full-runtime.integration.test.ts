@@ -200,24 +200,46 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
         let stackVerdict;
         if (comparesStacks) {
           stackRequests++;
-          const sample = evidence.current.samples[0];
-          const group = /expected (\d+)/u.exec(sample.stack)?.[1];
-          const match = evidence.candidates.find(
-            (candidate: { samples: Array<{ stack: string }> }) =>
-              /expected (\d+)/u.exec(candidate.samples[0]!.stack)?.[1] === group,
-          );
-          const badReference = Boolean(match) && rejectedStackReferences === 0;
-          if (badReference) rejectedStackReferences++;
-          if (match && !badReference)
-            acceptedStackCounts.push(evidence.current.count + match.count);
-          stackVerdict = {
-            decision: match ? "same" : "different",
-            candidateId: match?.candidateId ?? null,
-            summary: match ? "依赖响应未按期返回" : "独立候选问题",
-            evidenceReferences: match
-              ? [sample.evidenceId, badReference ? "unknown" : match.samples[0].evidenceId]
-              : [],
+          type SampledStack = {
+            stackId: string;
+            count: number;
+            samples: Array<{ stack: string; evidenceId: string }>;
           };
+          const stacks = new Map<string, SampledStack>(
+            (evidence.stacks as SampledStack[]).map((row) => [row.stackId, row]),
+          );
+          const matchCounts: number[] = [];
+          let rejectedPage = false;
+          stackVerdict = {
+            decisions: (
+              evidence.comparisons as Array<{ stackId: string; candidateIds: string[] }>
+            ).map(({ stackId, candidateIds }) => {
+              const current = stacks.get(stackId)!;
+              const sample = current.samples[0]!;
+              const group = /expected (\d+)/u.exec(sample.stack)?.[1];
+              const match = candidateIds
+                .map((id) => stacks.get(id)!)
+                .find(
+                  (candidate) => /expected (\d+)/u.exec(candidate.samples[0]!.stack)?.[1] === group,
+                );
+              const badReference = Boolean(match) && rejectedStackReferences === 0;
+              if (badReference) {
+                rejectedStackReferences++;
+                rejectedPage = true;
+              }
+              if (match) matchCounts.push(current.count + match.count);
+              return {
+                stackId,
+                decision: match ? "same" : "different",
+                candidateId: match?.stackId ?? null,
+                summary: match ? "依赖响应未按期返回" : "独立候选问题",
+                evidenceReferences: match
+                  ? [sample.evidenceId, badReference ? "unknown" : match.samples[0]!.evidenceId]
+                  : [],
+              };
+            }),
+          };
+          if (!rejectedPage) acceptedStackCounts.push(...matchCounts);
         }
         const verdict = stackVerdict
           ? stackVerdict
@@ -655,7 +677,8 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
               : caseCount;
         expect(modelCalls).toBe(expectedCalls);
         if (comparesStackContext) {
-          expect(stackRequests).toBe(10);
+          expect(stackRequests).toBeGreaterThanOrEqual(2);
+          expect(stackRequests).toBeLessThanOrEqual(4);
           expect(rejectedStackReferences).toBe(1);
           expect(acceptedStackCounts).toEqual([6, 6, 6, 6, 6]);
           expect(new Set(view.items.map(({ signature }) => signature)).size).toBe(10);
