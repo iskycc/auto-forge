@@ -3,8 +3,9 @@ import {
   AiResourceDeferral,
   AiModelRequestError,
   AI_EVIDENCE_INPUT_POLICY,
-  AI_STACK_LINE_SIGNATURE_PREFIX,
+  scopedStackSignature,
   stackRecallText,
+  caseStackScope,
   type AiAnalysisRepository,
   type AiEvidence,
   type AiWork,
@@ -42,7 +43,8 @@ export class AiEvidenceStore {
     configuration: AiModelConfiguration,
     signal: AbortSignal,
   ): Promise<{ key: string; evidence: AiEvidence }> {
-    const source = await this.repository.source(work.attemptId);
+    const semantic = work.strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY;
+    const source = await this.repository.source(work.attemptId, { includeDdtSrId: semantic });
     const inputTransformations: string[] = [];
     const evidence: AiEvidence = {
       version: 1,
@@ -181,22 +183,28 @@ export class AiEvidenceStore {
     if (isAiIssueClassification(work.strategy)) {
       const stackLine = caseStackLine(source?.result_summary, stacks, evidence.stdoutComplete);
       if (stackLine) {
-        evidence.signature = `${AI_STACK_LINE_SIGNATURE_PREFIX}${createHmac("sha256", this.signatureKey).update(stackLine).digest("hex")}`;
+        const scope =
+          semantic && source ? executionStackScope(source, structuredInputs[0]) : undefined;
+        evidence.signature = scopedStackSignature(
+          createHmac("sha256", this.signatureKey).update(stackLine).digest("hex"),
+          scope,
+        );
         // Preserve the entire protocol-sized summary. A header recovered from stdout can be larger.
         evidence.stackLine = evidenceTextParts(
           stackLine,
           EXECUTION_RESULT_SUMMARY_MAX_LENGTH,
         ).next().value;
         if (evidence.stackLine?.length !== stackLine.length) evidence.stackLineShortened = true;
-        if (work.strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY) {
+        if (semantic) {
           evidence.stackRecallText = stackRecallText(stackLine, structuredInputs);
           const block = stacks.findLast((stack) => stack.startsWith(stackLine)) ?? stacks.at(-1);
           const frames = [...(block?.matchAll(/^\s+at\s+([\w.$/<>]+)\(/gmu) ?? [])]
             .map((frame) => frame[1]!)
             .filter((frame) => !/^(?:java\.|jdk\.|sun\.|org\.testng\.)/u.test(frame))
             .slice(0, 4);
-          const excerpt = (block ?? preparedStdout.text.trimEnd().slice(-600)).slice(0, 600);
+          const excerpt = stackDiagnosticExcerpt(block, preparedStdout.text, stackLine);
           evidence.stackContext = {
+            ...(scope ? { scope } : {}),
             ...(typeof source?.class_name === "string"
               ? { classPath: source.class_name.slice(0, 320) }
               : {}),
@@ -275,6 +283,43 @@ export class AiEvidenceStore {
   async part(part: AiEvidence["parts"][number]) {
     return Buffer.from(await this.objects.read(part.objectKey)).toString("utf8");
   }
+}
+
+function executionStackScope(source: Record<string, unknown>, frozenCaseData: unknown) {
+  if (source.case_type !== "ddt")
+    return caseStackScope(source.case_type, source.class_name, undefined);
+  let srId: unknown;
+  if (frozenCaseData && typeof frozenCaseData === "object" && "SRID" in frozenCaseData) {
+    srId = frozenCaseData.SRID;
+  } else if (
+    typeof source.ddt_sr_id_json === "string" &&
+    Array.from(source.ddt_sr_id_json).length < 4096
+  ) {
+    // The repository bounds the serialized scalar. Never parse a clipped JSON string.
+    srId = JSON.parse(source.ddt_sr_id_json);
+  }
+  return caseStackScope("ddt", source.class_name, srId);
+}
+
+function stackDiagnosticExcerpt(block: string | undefined, stdout: string, stackLine: string) {
+  // Reserve the excerpt for diagnostics beyond the summary and frames sent separately.
+  const tail = stdout.trimEnd();
+  const lines = [
+    ...(block ?? "").slice(0, 2048).split("\n").slice(1),
+    ...tail
+      .slice(-600)
+      .split("\n")
+      .slice(tail.length > 600 ? 1 : 0),
+  ];
+  return [
+    ...new Set(
+      lines
+        .map((line) => line.trim())
+        .filter((line) => line && !stackLine.includes(line) && !/^at\s/u.test(line)),
+    ),
+  ]
+    .join("\n")
+    .slice(0, 600);
 }
 
 function caseStackLine(

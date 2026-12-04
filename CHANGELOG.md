@@ -6,6 +6,22 @@ and known limitations.
 
 ## Unreleased
 
+## 1.23.23 - 2026-12-04
+
+### Fixed
+
+- 批次 AI 初析按普通用例的完整 Java 包、DDT 用例执行时的 SRID 区分同一堆栈，并优先比较同范围候选。跨范围合并需要引用两侧日志中的诊断原文，平台核对引用后再逐例复核。
+
+### Compatibility
+
+- Lite 和 Full 均无需数据库迁移或模型配置变更。历史批次可点击“重新分析”应用本次规则。缺少 SRID 的 DDT 用例按未知范围处理。
+- 离线资产包括 amd64、arm64 后端镜像、部署包和发布元数据。每份后端镜像内置两种架构的 Runner Agent。
+
+### Verification
+
+- 102 项定向测试、1 项 Full 双 Worker 集成测试及 6 项 Lite／Full Playwright 场景通过。受控模型故意将候选全部判为同类，最终 Excel 将 9 例中的 5 个同因用例归为一类，其余 4 例独立处理。
+- Web 和 Worker 生产构建通过。采用快速发布路径，保留双架构构建、镜像启动、SBOM、签名和资产校验，跳过完整标准 CI、Release checks 和发布后验收。
+
 ## 1.23.22 - 2026-12-03
 
 ### Fixed

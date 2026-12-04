@@ -1,6 +1,7 @@
 import {
   AI_STACK_LINE_SIGNATURE_PREFIX,
   renderPreliminaryConclusion,
+  signatureScopeKey,
   type AiGroupWork,
   type AiIssueBatchWork,
   type AiIssueCandidate,
@@ -28,7 +29,9 @@ const PLAN_PAGE = 50;
 const PUBLICATION_PAGE = 100;
 
 function mapCategory(row: Record<string, unknown>): AiIssueCandidate {
+  const representativeScopeKey = signatureScopeKey(row.representative_signature);
   return {
+    ...(representativeScopeKey ? { representativeScopeKey } : {}),
     id: String(row.id),
     summary: String(row.summary),
     conclusion: aiPreliminaryConclusionSchema.parse(JSON.parse(String(row.conclusion_json))),
@@ -258,7 +261,10 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
     return (
       await this.query(
         sql(
-          "SELECT id,summary,conclusion_json,affected_subjects_json FROM ai_analysis_issue_categories WHERE group_id=? AND id>? ORDER BY id LIMIT ?",
+          `SELECT c.id,c.summary,c.conclusion_json,c.affected_subjects_json,
+           (SELECT i.signature FROM ai_analysis_items i WHERE i.issue_category_id=c.id
+            AND i.issue_finding_json IS NOT NULL ORDER BY i.id LIMIT 1) AS representative_signature
+           FROM ai_analysis_issue_categories c WHERE c.group_id=? AND c.id>? ORDER BY c.id LIMIT ?`,
           work.id,
           after,
           limit,

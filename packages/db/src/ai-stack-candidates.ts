@@ -1,4 +1,9 @@
-import type { AiIssueBatchWork, AiStackCandidate, AiStackDecision } from "@autoforge/application";
+import {
+  AI_SAME_SCOPE_RECALL_BONUS,
+  type AiIssueBatchWork,
+  type AiStackCandidate,
+  type AiStackDecision,
+} from "@autoforge/application";
 import { AI_BULK_ISSUE_MINIMUM, AI_STACK_CONTEXT_PAGE_LIMIT } from "@autoforge/contracts";
 import type { AiSql, AiSqlBatch, AiSqlStatement } from "./ai-analysis-repository";
 import { issueStatement as sql, moveIssueBatch, ownedIssueBatch } from "./ai-issue-batch-write";
@@ -13,6 +18,17 @@ const REPRESENTATIVES = `(SELECT i.evidence_key FROM ai_analysis_items i
   (SELECT i.evidence_key FROM ai_analysis_items i
   WHERE i.job_id=s.job_id AND i.signature=s.signature AND i.status='group_ready'
   ORDER BY i.id DESC LIMIT 1) AS last_key`;
+
+// Separate index windows keep a same-scope root discoverable even when common
+// framework features exhaust the global window. Both keys represent ONE symptom.
+function featureKeys(features: readonly string[], scopeKey?: string) {
+  return features.flatMap((feature, symptom) => [
+    { key: feature, symptom, bonus: 0 },
+    ...(scopeKey
+      ? [{ key: `${scopeKey}:${feature}`, symptom, bonus: AI_SAME_SCOPE_RECALL_BONUS }]
+      : []),
+  ]);
+}
 
 function stackCandidate(row: Record<string, unknown>, count: unknown): AiStackCandidate {
   return {
@@ -47,34 +63,45 @@ export class SqlAiStackCandidates {
     return rows.map((row) => stackCandidate(row, row.member_count));
   }
 
-  async matches(work: AiIssueBatchWork, features: readonly string[]): Promise<AiStackCandidate[]> {
+  async matches(
+    work: AiIssueBatchWork,
+    features: readonly string[],
+    scopeKey?: string,
+  ): Promise<AiStackCandidate[]> {
     if (!features.length) return [];
     // Bound every feature lookup separately so ubiquitous framework frames stay cheap.
-    const windows = features.map(
+    const keys = featureKeys(features, scopeKey);
+    const windows = keys.map(
       (_, index) => `feature_${index} AS (
         SELECT signature FROM ai_analysis_stack_features WHERE job_id=? AND feature=?
         ORDER BY signature LIMIT ?
       )`,
     );
-    const union = features
-      .map((_, index) => `SELECT signature FROM feature_${index}`)
+    const union = keys
+      .map(
+        ({ symptom, bonus }, index) =>
+          `SELECT signature,${symptom} AS symptom,${bonus} AS bonus FROM feature_${index}`,
+      )
       .join(" UNION ALL ");
     const rows = await this.query(
       sql(
         `WITH ${windows.join(",")}, recalled AS (${union}), candidates AS (
-         SELECT signature,COUNT(*) AS overlap FROM recalled GROUP BY signature
-         HAVING COUNT(*)>=2 ORDER BY overlap DESC,signature LIMIT ?
+         SELECT signature,COUNT(DISTINCT symptom)+MAX(bonus) AS score FROM recalled GROUP BY signature
+         HAVING COUNT(DISTINCT symptom)>=2 ORDER BY score DESC,signature LIMIT ?
        )
-       SELECT s.signature,s.group_member_count,s.summary,${REPRESENTATIVES}
+       SELECT s.signature,s.group_member_count,s.summary,c.score,${REPRESENTATIVES}
        FROM candidates c JOIN ai_analysis_stack_candidates s ON s.signature=c.signature
        WHERE s.job_id=? AND s.group_signature=s.signature
-       ORDER BY c.overlap DESC,c.signature`,
-        ...features.flatMap((feature) => [work.jobId, feature, FEATURE_MATCH_LIMIT]),
+       ORDER BY c.score DESC,c.signature`,
+        ...keys.flatMap(({ key }) => [work.jobId, key, FEATURE_MATCH_LIMIT]),
         CANDIDATE_LIMIT,
         work.jobId,
       ),
     );
-    return rows.map((row) => stackCandidate(row, row.group_member_count));
+    return rows.map((row) => ({
+      ...stackCandidate(row, row.group_member_count),
+      score: Number(row.score),
+    }));
   }
 
   private saveDecision(
@@ -92,14 +119,15 @@ export class SqlAiStackCandidates {
     const root = group === decision.signature;
     const statements: AiSqlStatement[] = [];
     if (root && decision.features.length) {
-      const features = decision.features.map(() => "(CAST(? AS TEXT))").join(",");
+      const keys = featureKeys(decision.features, decision.scopeKey);
+      const features = keys.map(() => "(CAST(? AS TEXT))").join(",");
       statements.push(
         sql(
           `WITH new_features(feature) AS (VALUES ${features})
          INSERT INTO ai_analysis_stack_features(job_id,feature,signature)
          SELECT ?,feature,? FROM new_features WHERE ${ownedJob} AND EXISTS(${pending})
          ON CONFLICT(job_id,feature,signature) DO NOTHING RETURNING signature`,
-          ...decision.features,
+          ...keys.map(({ key }) => key),
           work.jobId,
           group,
           ...owned.values,

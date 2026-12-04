@@ -97,6 +97,7 @@ for (const mode of ["sqlite", "postgres"] as const) {
           await issues.advanceBatch(work, now);
         }
         const features = ["shared-failure-phrase", "shared-business-frame"];
+        const common = ["ubiquitous-phrase", "ubiquitous-frame"];
         const initial = signatures[0]!;
         for (let index = 0; index <= unrelatedCount; index++) {
           const current = (await claim())!;
@@ -111,7 +112,11 @@ for (const mode of ["sqlite", "postgres"] as const) {
                   signature: stack.signature,
                   groupSignature: stack.signature,
                   summary: "候选问题",
-                  features: index === 0 ? features : [],
+                  features: [
+                    ...common,
+                    ...(index === 0 || index === unrelatedCount ? features : []),
+                  ],
+                  ...(index === unrelatedCount ? { scopeKey: "same-package" } : {}),
                 },
               ],
               now,
@@ -121,9 +126,22 @@ for (const mode of ["sqlite", "postgres"] as const) {
         const expired = (await claim())!;
         const finalStack = (await issues.semantic.pending(expired, 1))[0]!;
         expect(finalStack).toMatchObject({ signature: signatures.at(-1), memberCount: 2 });
-        expect(await issues.semantic.matches(expired, features)).toMatchObject([
-          { signature: initial, memberCount: 3 },
+        expect((await issues.semantic.matches(expired, features))[0]).toMatchObject({
+          signature: initial,
+          memberCount: 3,
+        });
+        expect(await issues.semantic.matches(expired, features, "same-package")).toMatchObject([
+          { signature: signatures.at(-3), score: 4 },
+          { signature: initial, score: 2 },
         ]);
+        expect(
+          await issues.semantic.matches(expired, features.slice(0, 1), "same-package"),
+        ).toEqual([]);
+        // The same-scope representative lies beyond both 48-row global feature windows.
+        expect((await issues.semantic.matches(expired, common, "same-package"))[0]).toMatchObject({
+          signature: signatures.at(-3),
+          score: 4,
+        });
         const resumed = (await claim(resumedAt))!;
         const decision = {
           signature: finalStack.signature,
@@ -137,9 +155,11 @@ for (const mode of ["sqlite", "postgres"] as const) {
         );
         await issues.semantic.savePage(resumed, [decision], resumedAt);
         await issues.semantic.savePage(resumed, [decision], resumedAt);
-        expect(await issues.semantic.matches(resumed, features)).toMatchObject([
-          { signature: initial, memberCount: 5, summary: "同类候选" },
-        ]);
+        expect((await issues.semantic.matches(resumed, features))[0]).toMatchObject({
+          signature: initial,
+          memberCount: 5,
+          summary: "同类候选",
+        });
         const classify = (await claim(resumedAt))!;
         expect(await issues.semantic.pending(classify, 1)).toEqual([]);
         await issues.advanceBatch(classify, resumedAt);

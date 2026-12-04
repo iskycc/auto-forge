@@ -28,7 +28,7 @@ export const AI_FINAL_CONCLUSION_PROMPT =
 
 export const AI_ISSUE_REFINEMENT_PROMPT =
   AI_FINAL_CONCLUSION_PROMPT +
-  "类别比较失败机制、触发条件和因果证据。相同错误表现不足以判同因。对象、操作或数据不同但机制相同的用例归在一起；差异改变失败机制时另建类别。summary 写可跨成员复用的问题机制。reason 与 evidence 写本例的因果判断和实际观察，保留支持或挑战已有类别判断的细节，勿把本例特有细节声称为整组事实。旧结论范围偏窄或 requiresUpdatedConclusion 为 true 时，仍可匹配同一类别，用更有区分度的证据更新候选结论并将 useExistingConclusion 设为 false。" +
+  "类别比较失败机制、触发条件和因果证据。相同错误表现不足以判同因。caseScope 表示本例范围，representativeScopeMatch 为 different 表示本例与类别代表跨 Java 包或跨 SRID；此时，逐项核对当前 stdout 中的具体因果证据与已有类别依据，证据不足时另建类别。对象、操作或数据不同但机制相同的用例归在一起；差异改变失败机制时另建类别。summary 写可跨成员复用的问题机制。reason 与 evidence 写本例的因果判断和实际观察，保留支持或挑战已有类别判断的细节，勿把本例特有细节声称为整组事实。旧结论范围偏窄或 requiresUpdatedConclusion 为 true 时，仍可匹配同一类别，用更有区分度的证据更新候选结论并将 useExistingConclusion 设为 false。" +
   "affectedSubjects 只列本例中实际发生该问题的对象或操作的可区分名称，原样引用当前证据或 subjectCandidates。没有证据时返回空数组。即使沿用结论也须提交本例证据及对象，少写参数、样例值或无关项。平台负责汇总。";
 
 export const AI_ISSUE_SYNTHESIS_PROMPT =

@@ -461,10 +461,11 @@ export const executionGuides: readonly DocumentationArticle[] = [
     ],
     diagram: {
       title: "AI 分类与人工确认",
-      caption: "堆栈去重后按故障机制归并候选。不同组可并行，同组依序复核。",
+      caption:
+        "普通用例先按 Java 包、DDT 先按 SRID 区分同一堆栈，再用日志核实跨范围的同类问题。不同组可并行，同组依序复核。",
       nodes: [
         { title: "选择失败", detail: "批次或单个用例" },
-        { title: "归并候选", detail: "跨堆栈累计至少 5 例" },
+        { title: "归并候选", detail: "跨范围核对两侧日志" },
         { title: "全文复核", detail: "同根因合并，汇总受影响对象" },
         { title: "人工确认", detail: "认领与正式结论" },
       ],
@@ -512,7 +513,7 @@ export const executionGuides: readonly DocumentationArticle[] = [
           rows: [
             [
               "批次一键分析",
-              "先按堆栈去重计数，再结合类路径、CaseID 和失败日志片段确认相似候选。候选组累计满 5 例进入逐例复核。",
+              "普通用例按类名前的完整包路径、DDT 按 SRID 分别统计同一堆栈。同包或同 SRID 的相似候选优先比较；跨范围归并需要在两侧日志中都找到支持同一故障机制的诊断原文。SRID 缺失时没有同范围加权。候选组累计满 5 例进入逐例复核。",
             ],
             ["单个失败用例的 AI 初析", "读取该次 stdout 业务日志，进行更细致判断"],
             [

@@ -2,6 +2,7 @@ import { AI_ISSUE_SUBJECT_LIMIT, aiModelConfigurationSchema } from "@autoforge/c
 import { expect, it, vi } from "vitest";
 import type {
   AiEvidencePort,
+  AiStackScope,
   AiGroupWork,
   AiIssueBatchWork,
   AiIssueCandidate,
@@ -9,7 +10,11 @@ import type {
   AiIssueSynthesis,
 } from "../src";
 import { AiIssueClassifier, estimateAiIssueTokens } from "../src/ai-issue-classifier";
-import { stackRecallFeatures, stackRecallText } from "../src/ai-stack-recall";
+import {
+  AI_SAME_SCOPE_RECALL_BONUS,
+  stackRecallFeatures,
+  stackRecallText,
+} from "../src/ai-stack-recall";
 
 it("recalls failures with different inputs while keeping outcome evidence available", () => {
   const stack = (name: string, day: string) =>
@@ -50,7 +55,7 @@ function issueRepository(
   };
 }
 
-function evidenceRepository(stackLine?: string): AiEvidencePort {
+function evidenceRepository(stackLine?: string, scope?: AiStackScope): AiEvidencePort {
   return {
     collect: vi.fn(),
     read: async () => ({
@@ -62,6 +67,7 @@ function evidenceRepository(stackLine?: string): AiEvidencePort {
       limitations: [],
       parts: [{ id: "stdout-1", objectKey: "stdout", sizeBytes: 32 }],
       ...(stackLine ? { stackLine } : {}),
+      ...(scope ? { stackContext: { scope, frames: [] } } : {}),
     }),
     part: async () => "待复核的业务日志",
   };
@@ -138,6 +144,104 @@ it("requires evidence from both sides before merging one signature into another"
   );
 });
 
+it.each(["package", "srId"] as const)(
+  "prioritizes the same %s on the page and checks the quoted cross-scope evidence",
+  async (kind) => {
+    const samples = evidenceRepository("业务提交未收到响应后发生等待超时");
+    const excerpt = "队列确认事件丢失，事务等待结束";
+    const read = samples.read.bind(samples);
+    const evidence = {
+      ...samples,
+      read: async (key: string) => ({
+        ...(await read(key)),
+        stackContext: {
+          frames: [],
+          excerpt,
+          scope: { kind, value: key === "other" ? "other" : "same" } satisfies AiStackScope,
+        },
+      }),
+    };
+    const save = vi.fn();
+    const issues = issueRepository({
+      semantic: {
+        pending: async () =>
+          ["other", "first", "next"].map((signature) => ({
+            signature,
+            memberCount: 1,
+            evidenceKeys: [signature],
+          })),
+        matches: async () => [],
+        savePage: save,
+        fallback: vi.fn(),
+      },
+    });
+    const classifier = new AiIssueClassifier(
+      { issues, groupMembers: vi.fn() },
+      evidence,
+      aiModelConfigurationSchema.parse({ baseUrl: "http://model/v1", modelId: "test" }),
+      async (messages, tool) => {
+        const payload = JSON.parse(messages.find(({ role }) => role === "tool")!.content!);
+        expect(payload.comparisons).toEqual([
+          { stackId: "s2", candidateIds: ["s1"] },
+          { stackId: "s3", candidateIds: ["s2", "s1"] },
+        ]);
+        return {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "verdict",
+              type: "function",
+              function: {
+                name: tool.function.name,
+                arguments: JSON.stringify({
+                  decisions: [
+                    {
+                      stackId: "s2",
+                      decision: "same",
+                      candidateId: "s1",
+                      summary: "不充分",
+                      evidenceReferences: ["s2-1", "s1-1"],
+                      crossScopeEvidence: { current: excerpt, candidate: "未经日志证明的猜测" },
+                    },
+                    {
+                      stackId: "s3",
+                      decision: "same",
+                      candidateId: "s1",
+                      summary: "共同事件缺失",
+                      evidenceReferences: ["s3-1", "s1-1"],
+                      crossScopeEvidence: { current: excerpt, candidate: excerpt },
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        };
+      },
+      () => "2026-12-04T00:00:00Z",
+    );
+    await classifier.classifySemanticStack(
+      {
+        jobId: "job",
+        batchId: "batch",
+        projectId: "project",
+        requestedBy: "actor",
+        leaseToken: "worker",
+        phase: "classify",
+        cursor: "",
+        attempts: 0,
+      },
+      new AbortController().signal,
+    );
+    expect(
+      save.mock.calls[0]![1].map(
+        ({ groupSignature }: { groupSignature: string }) => groupSignature,
+      ),
+    ).toEqual(["other", "first", "other"]);
+  },
+);
+
 it("classifies 200 distinct stacks in 17 model requests with the default token budget", async () => {
   const work: AiIssueBatchWork = {
     jobId: "job",
@@ -155,7 +259,17 @@ it("classifies 200 distinct stacks in 17 model requests with the default token b
     memberCount: 1,
     evidenceKeys: [`case-${index}`],
   }));
-  const matches = async () => [{ signature: "known", memberCount: 5, evidenceKeys: ["known"] }];
+  const matches: AiIssueClassificationRepository["semantic"]["matches"] = async (
+    _work,
+    features,
+  ) => [
+    {
+      signature: "known",
+      memberCount: 5,
+      evidenceKeys: ["known"],
+      score: features.length + AI_SAME_SCOPE_RECALL_BONUS,
+    },
+  ];
   const issues = issueRepository({
     semantic: {
       pending: async (_work, limit) => remaining.slice(0, limit),
@@ -194,7 +308,10 @@ it("classifies 200 distinct stacks in 17 model requests with the default token b
   });
   const classifier = new AiIssueClassifier(
     { issues, groupMembers: vi.fn() },
-    evidenceRepository("依赖配置检查失败，同一组件拒绝请求"),
+    evidenceRepository("依赖配置检查失败，同一组件拒绝请求", {
+      kind: "package",
+      value: "com.acme.payments",
+    }),
     aiModelConfigurationSchema.parse({ baseUrl: "http://model/v1", modelId: "test" }),
     complete,
     () => "2026-12-03T00:00:00Z",

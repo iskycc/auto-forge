@@ -97,6 +97,30 @@ describe("AI evidence text preparation", () => {
       "RequestTimeoutException",
     );
   });
+  it("separates identical summaries by exact TestNG package or DDT SRID before semantic review", async () => {
+    const stack = "java.lang.AssertionError: identical symptom";
+    const collect = async (classPath: string, srId?: string) =>
+      (
+        await evidenceFixture([stack], {
+          result_summary: stack,
+          class_name: classPath,
+          case_type: srId === undefined ? "testng" : "ddt",
+          display_name: "共享执行类",
+          class_data_json: JSON.stringify({ SRID: srId ?? "ignored" }),
+        }).collect("stack_context_v4")
+      ).evidence;
+    const normal = await collect("com.acme.projects.A$Nested");
+    expect(normal.stackContext).toMatchObject({
+      scope: { kind: "package", value: "com.acme.projects" },
+    });
+    expect((await collect("com.acme.projects.B")).signature).toBe(normal.signature);
+    expect((await collect("com.acme.projects.sub.A")).signature).not.toBe(normal.signature);
+    const ddt = await collect("com.acme.projects.A", "001");
+    expect(ddt.stackContext).toMatchObject({ scope: { kind: "srId", value: "001" } });
+    expect((await collect("different.adapter.Other", "001")).signature).toBe(ddt.signature);
+    expect((await collect("com.acme.projects.A", "1")).signature).not.toBe(ddt.signature);
+    expect((await collect("com.acme.projects.A", "")).stackContext).not.toHaveProperty("scope");
+  });
   it.each(["\n", "\r\n", "\r"])(
     "extends the tail back to the first line's start with %j line endings",
     (newline) => {

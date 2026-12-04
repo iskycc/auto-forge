@@ -1,5 +1,47 @@
 import { createHash } from "node:crypto";
 
+import { AI_STACK_LINE_SIGNATURE_PREFIX, type AiStackScope } from "./ai-analysis-ports";
+
+export const AI_SAME_SCOPE_RECALL_BONUS = 2;
+
+export function caseStackScope(
+  caseType: unknown,
+  classPath: unknown,
+  srId: unknown,
+): AiStackScope | undefined {
+  if (caseType === "ddt") {
+    const value = typeof srId === "string" || typeof srId === "number" ? String(srId).trim() : "";
+    if (value && value.length <= 512) return { kind: "srId", value };
+  }
+  if (caseType === "testng" && typeof classPath === "string" && classPath.trim()) {
+    const name = classPath.trim();
+    return { kind: "package", value: name.slice(0, Math.max(0, name.lastIndexOf("."))) };
+  }
+  return undefined;
+}
+
+export function stackScopeKey(scope: AiStackScope | undefined): string | undefined {
+  return (
+    scope &&
+    createHash("sha256")
+      .update(JSON.stringify([scope.kind, scope.value]))
+      .digest("hex")
+  );
+}
+
+// Unscoped manifests from earlier Workers only have a stack digest after the prefix.
+export function scopedStackSignature(digest: string, scope?: AiStackScope) {
+  const key = stackScopeKey(scope);
+  return AI_STACK_LINE_SIGNATURE_PREFIX + (key ? `${key}:${digest}` : digest);
+}
+
+export function signatureScopeKey(signature: unknown): string | undefined {
+  if (typeof signature !== "string" || !signature.startsWith(AI_STACK_LINE_SIGNATURE_PREFIX))
+    return undefined;
+  const [key, digest] = signature.slice(AI_STACK_LINE_SIGNATURE_PREFIX.length).split(":");
+  return digest ? key : undefined;
+}
+
 const MAX_FEATURES = 20;
 const MAX_TEXT_LENGTH = 2000;
 const INPUT_FIELD_LIMIT = 64;

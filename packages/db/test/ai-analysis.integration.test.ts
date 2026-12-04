@@ -130,6 +130,38 @@ for (const dialect of ["sqlite", "postgres"] as const) {
           }
           if (sqlite) runSqliteMigrations(sqlite.client, migrationFolder);
           else await runPostgresMigrations(postgres!.pool, migrationFolder);
+          // Live DDT cases resolve by reference. Ignore a later edit for an older attempt.
+          const historicalRun = suffix + "-failed";
+          const attempt = historicalRun + "-1";
+          const source = () => repository.source(attempt, { includeDdtSrId: true });
+          await execute("UPDATE execution_runs SET case_type='ddt' WHERE id=?", [historicalRun]);
+          expect((await source())?.ddt_sr_id_json).toBeNull();
+          await execute(
+            "INSERT INTO project_versions(id,project_id,name,normalized_name,created_at,updated_at) VALUES ('scope-version',?,'scope','scope',?,?)",
+            [projectId, now, now],
+          );
+          await execute(
+            "INSERT INTO test_stages(id,project_id,project_version_id,name,normalized_name,position,created_at,updated_at) VALUES ('scope-stage',?,'scope-version','scope','scope',0,?,?)",
+            [projectId, now, now],
+          );
+          await execute(
+            `INSERT INTO ddt_cases(id,project_id,project_version_id,test_stage_id,case_id,case_id_normalized,sr_num,sr_num_normalized,case_kind,data_json,created_at,updated_at)
+            VALUES (?,?,'scope-version','scope-stage','case','case','folder','folder','standard',?,?,?)`,
+            [historicalRun, projectId, '{"SRID":"001"}', now, now],
+          );
+          expect((await source())?.ddt_sr_id_json).toBe('"001"');
+          await execute("UPDATE ddt_cases SET data_json=?,updated_at=? WHERE id=?", [
+            '{"SRID":"002"}',
+            later,
+            historicalRun,
+          ]);
+          await execute(
+            `INSERT INTO ddt_case_history(id,ddt_case_id,case_id,change_type,before_json,after_json,changes_json,created_at)
+            VALUES ('change',?,'case','edit',?,?,'[]',?)`,
+            [historicalRun, '{"SRID":"001"}', '{"SRID":"002"}', later],
+          );
+          expect((await source())?.ddt_sr_id_json).toBe('"001"');
+          expect((await repository.source(attempt))?.ddt_sr_id_json).toBeNull();
           const main = await repository.create(job(`job-${suffix}`), "manual");
           expect((await repository.create(job(`duplicate-${suffix}`), "manual")).id).toBe(main.id);
           const planning = await repository.claimPlanning("planner", now, later);

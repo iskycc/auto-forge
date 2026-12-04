@@ -29,25 +29,44 @@ test("AI merges different input values across stack signatures and refines the f
     { name: "王晴", date: "2026-12-09", count: 2, cause: timeout },
     { name: "沈青云", date: "2027-01-02", count: 2, cause: rejected },
   ];
+  const sharedDiagnostic = "发布服务未写入确认事件";
   const cases = inputs.flatMap((input, cohort) =>
     Array.from({ length: input.count }, (_, index) => ({
       stack: `java.lang.AssertionError: profile publication failed after validating business data and waiting for a result; name=${input.name}, date=${input.date}`,
       cause: input.cause,
+      diagnostic: sharedDiagnostic,
       classPath: `example.ProfilePublication${cohort}Test`,
       inputs: { name: input.name, date: input.date },
-      ...(cohort === 0 ? {} : { caseId: `资料-${cohort}-${index}` }),
+      ...(cohort === 0 ? {} : { caseId: `资料-${cohort}-${index}`, srId: "001" }),
     })),
+  );
+  cases.push(
+    {
+      ...cases[0]!,
+      classPath: "example.audit.ProfilePublication0Test",
+      diagnostic: "业务校验拒绝写入",
+      cause: "校验拒绝",
+    },
+    { ...cases[3]!, caseId: "不同需求", srId: "002", diagnostic: "数据库回滚", cause: "事务回滚" },
   );
   const classifications: Array<{
     stacks: Array<{
       count: number;
       stackId: string;
-      samples: Array<{ stack: string; classPath?: string; caseId?: string; evidenceId: string }>;
+      samples: Array<{
+        stack: string;
+        excerpt?: string;
+        scope?: { kind: string; value: string };
+        classPath?: string;
+        caseId?: string;
+        evidenceId: string;
+      }>;
     }>;
     comparisons: Array<{ stackId: string; candidateIds: string[] }>;
   }> = [];
   const refined = new Set<string>();
   const independent = new Set<string>();
+  const comparedScopes = new Set<string>();
   let rateLimit = true;
   const fixtureErrors: unknown[] = [];
   const model = createServer(async (request, response) => {
@@ -74,16 +93,24 @@ test("AI merges different input values across stack signatures and refines the f
         const page = classifications.at(-1)!;
         const stacks = new Map(page.stacks.map((row) => [row.stackId, row]));
         verdict = {
-          decisions: page.comparisons.map(({ stackId, candidateIds }) => ({
-            stackId,
-            decision: "same",
-            candidateId: candidateIds[0],
-            summary: "资料发布结果未返回",
-            evidenceReferences: [
-              stacks.get(stackId)!.samples[0]!.evidenceId,
-              stacks.get(candidateIds[0]!)!.samples[0]!.evidenceId,
-            ],
-          })),
+          decisions: page.comparisons.map(({ stackId, candidateIds }) => {
+            const current = stacks.get(stackId)!.samples[0]!;
+            const target =
+              page.stacks.find(
+                (row) =>
+                  candidateIds.includes(row.stackId) &&
+                  row.samples[0]!.excerpt?.includes(sharedDiagnostic),
+              ) ?? stacks.get(candidateIds[0]!)!;
+            // Deliberately overmerge every candidate, even when one side lacks this evidence.
+            return {
+              stackId,
+              decision: "same",
+              candidateId: target.stackId,
+              summary: "资料发布结果未返回",
+              crossScopeEvidence: { current: sharedDiagnostic, candidate: sharedDiagnostic },
+              evidenceReferences: [current.evidenceId, target.samples[0]!.evidenceId],
+            };
+          }),
         };
       } else {
         const text: string = evidence.text ?? "";
@@ -100,6 +127,8 @@ test("AI merges different input values across stack signatures and refines the f
           expect(text).not.toContain("TestNG exit code:1");
           expect(text).not.toContain("\u001b");
           refined.add(context.member);
+          for (const entry of context.existingCategories)
+            comparedScopes.add(entry.representativeScopeMatch);
           const match = context.existingCategories.find(
             (entry: { summary: string }) => entry.summary === cause,
           );
@@ -196,25 +225,32 @@ test("AI merges different input values across stack signatures and refines the f
         },
         { timeout: 100_000 },
       )
-      .toMatchObject({ status: "completed", completed: 7, classificationReviewed: 7 });
+      .toMatchObject({ status: "completed", completed: 9, classificationReviewed: 7 });
     expect(rateLimit).toBe(false);
     expect(classifications).toHaveLength(1);
     const [classified] = classifications;
-    expect(classified!.comparisons).toHaveLength(2);
+    expect(classified!.comparisons).toHaveLength(4);
     const samples = classified!.stacks.flatMap(({ samples }) => samples);
     expect(new Set(samples.map(({ stack }) => stack)).size).toBe(3);
     expect(samples).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ classPath: "example.ProfilePublication0Test" }),
+        expect.objectContaining({
+          classPath: "example.ProfilePublication0Test",
+          scope: { kind: "package", value: "example" },
+        }),
+        expect.objectContaining({ scope: { kind: "package", value: "example.audit" } }),
+        expect.objectContaining({ scope: { kind: "srId", value: "002" } }),
         expect.objectContaining({
           classPath: "example.ProfilePublication1Test",
+          scope: { kind: "srId", value: "001" },
           caseId: expect.stringMatching(/^资料-1-/u),
         }),
       ]),
     );
-    expect(classified!.stacks.reduce((sum, { count }) => sum + count, 0)).toBe(7);
+    expect(classified!.stacks.reduce((sum, { count }) => sum + count, 0)).toBe(9);
+    expect(comparedScopes.has("different")).toBe(true);
     expect(refined.size).toBe(7);
-    expect(independent.size).toBe(2);
+    expect(independent.size).toBe(4);
     const download = await page.request.get(
       `/api/v1/run-batches/${batchId}/export?template=failure-analysis&scope=final`,
     );
@@ -224,10 +260,10 @@ test("AI merges different input values across stack signatures and refines the f
     const rank = labels.indexOf("AI分析问题类别");
     const summary = labels.indexOf("问题类别简述");
     expect(rank).toBeGreaterThan(0);
-    expect(sheet.rowCount).toBe(8);
-    const rows = Array.from({ length: 7 }, (_, index) => sheet.getRow(index + 2));
+    expect(sheet.rowCount).toBe(10);
+    const rows = Array.from({ length: 9 }, (_, index) => sheet.getRow(index + 2));
     expect(rows.filter((row) => row.getCell(rank).text === "第一类问题")).toHaveLength(5);
-    expect(rows.filter((row) => row.getCell(rank).text === "非大批量问题")).toHaveLength(2);
+    expect(rows.filter((row) => row.getCell(rank).text === "非大批量问题")).toHaveLength(4);
     expect(rows.filter((row) => row.getCell(summary).text === timeout)).toHaveLength(5);
     await expect(dialog.getByRole("button", { name: "重新分析", exact: true })).toBeVisible();
     for (const viewport of [
@@ -238,6 +274,21 @@ test("AI merges different input values across stack signatures and refines the f
       await expectUiIntegrity(page);
       await page.screenshot({
         path: testInfo.outputPath(`ai-stack-context-${viewport.width}.png`),
+        animations: "disabled",
+      });
+    }
+    await page.goto("/docs/ai-analysis#batch-single");
+    const rule = page.getByText("普通用例按类名前的完整包路径", { exact: false });
+    await expect(rule).toBeVisible();
+    for (const viewport of [
+      { width: 1024, height: 768 },
+      { width: 1536, height: 960 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await rule.scrollIntoViewIfNeeded();
+      await expectUiIntegrity(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`ai-scope-guide-${viewport.width}.png`),
         animations: "disabled",
       });
     }

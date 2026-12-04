@@ -10,6 +10,8 @@ export type StackContextCase = {
   cause: string;
   classPath: string;
   caseId?: string;
+  srId?: string;
+  diagnostic?: string;
   inputs: Record<string, string>;
 };
 
@@ -94,8 +96,8 @@ export async function insertStackContextFixture(
         const attemptId = `${id}-attempt`;
         await db.execute(
           `INSERT INTO execution_runs(id,batch_id,case_definition_id,case_version,display_name,class_name,
-             case_type,parameters_json,status,attempt_count,terminal_outcome,created_at,updated_at)
-           VALUES (?,?,?,1,?,?,?,?,'failed',1,'failed',?,?)`,
+             case_type,parameters_json,class_data_json,status,attempt_count,terminal_outcome,created_at,updated_at)
+           VALUES (?,?,?,1,?,?,?,?,?,'failed',1,'failed',?,?)`,
           [
             id,
             batchId,
@@ -104,6 +106,7 @@ export async function insertStackContextFixture(
             member.classPath,
             member.caseId ? "ddt" : "testng",
             JSON.stringify(member.inputs),
+            member.srId ? JSON.stringify({ SRID: member.srId }) : null,
             now,
             now,
           ],
@@ -123,7 +126,7 @@ export async function insertStackContextFixture(
               stream: "stdout",
               sequence: 0,
               recordedAt: now,
-              content: `\u001b[31m${member.stack}\u001b[0m\n\tat example.Profile.publish(Profile.java:29)\n\n实际原因=${member.cause}\nTestNG exit code:1\n`,
+              content: `\u001b[31m${member.stack}\u001b[0m\n\tat example.Profile.publish(Profile.java:29)\n\n${member.diagnostic ?? ""}\n实际原因=${member.cause}\nTestNG exit code:1\n`,
             },
             { stream: "stderr", sequence: 0, recordedAt: now, content: "排除流哨兵" },
           ],

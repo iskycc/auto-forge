@@ -47,6 +47,7 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
   constructor(
     private readonly query: AiSql,
     private readonly write: AiSqlBatch,
+    private readonly srIdJson: (document: string) => string,
     private readonly wakeup: (job: AiAnalysisJob) => AiSqlStatement,
   ) {
     this.issues = new SqlAiIssueClassification(query, write);
@@ -903,13 +904,23 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
       ),
     ]);
   }
-  async source(attemptId: string) {
+  async source(attemptId: string, options?: { includeDdtSrId: boolean }) {
+    // Current DDT runs reference a catalog row; older runs may contain their own input.
+    // For an edited case the first subsequent change holds the pre-edit document.
+    const at = "COALESCE(a.started_at,a.created_at)";
+    const document = `COALESCE(
+      (SELECT d.data_json FROM ddt_cases d WHERE d.id=r.case_definition_id AND d.updated_at<=${at}),
+      (SELECT h.before_json FROM ddt_case_history h WHERE h.ddt_case_id=r.case_definition_id
+       AND h.created_at>${at} ORDER BY h.created_at,h.id LIMIT 1))`;
+    const srId = options?.includeDdtSrId
+      ? `CASE WHEN r.case_type='ddt' AND r.class_data_json IS NULL THEN substr(${this.srIdJson(document)},1,4096) END`
+      : "NULL";
     return (
       (
         await this.query(
           statement(
             `SELECT a.id AS attempt_id,a.attempt_number,a.execution_round,a.result_code,a.result_summary,a.started_at,a.finished_at,a.runner_id,COALESCE(a.outcome,a.status) AS outcome,
-      r.id AS execution_run_id,r.case_definition_id,r.case_version,r.display_name,r.class_name,r.case_type,r.parameters_json,
+      r.id AS execution_run_id,r.case_definition_id,r.case_version,r.display_name,r.class_name,r.case_type,r.parameters_json,${srId} AS ddt_sr_id_json,
       CASE WHEN length(r.class_data_json)<=8388608 THEN r.class_data_json ELSE NULL END AS class_data_json,
       CASE WHEN length(r.class_data_json)>8388608 THEN 1 ELSE 0 END AS input_truncated,
       b.id AS batch_id,b.suite_name,b.project_id FROM run_attempts a JOIN execution_runs r ON r.id=a.execution_run_id JOIN run_batches b ON b.id=r.batch_id WHERE a.id=?`,

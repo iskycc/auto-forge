@@ -24,6 +24,7 @@ export type AiPlanningJob = AiAnalysisJob & {
 export type AiEvidencePart = { id: string; objectKey: string; sizeBytes: number };
 export const AI_EVIDENCE_INPUT_POLICY = "stdout_business_tail_v3";
 export const AI_STACK_LINE_SIGNATURE_PREFIX = "stack-line-v3:";
+export type AiStackScope = { kind: "package" | "srId"; value: string };
 export type AiEvidence = {
   version: 1;
   inputPolicy?: "stdout_business_v1" | "stdout_business_tail_v2" | typeof AI_EVIDENCE_INPUT_POLICY;
@@ -39,6 +40,7 @@ export type AiEvidence = {
   stackLineShortened?: boolean;
   stackRecallText?: string;
   stackContext?: {
+    scope?: AiStackScope;
     classPath?: string;
     caseId?: string;
     excerpt?: string;
@@ -77,6 +79,7 @@ export type AiGroupWork = {
   synthesisAfter?: string;
 };
 export type AiIssueCandidate = {
+  representativeScopeKey?: string;
   id: string;
   summary: string;
   conclusion: AiPreliminaryConclusion;
@@ -101,6 +104,7 @@ export type AiStackCandidate = {
   signature: string;
   memberCount: number;
   evidenceKeys: string[];
+  score?: number;
   summary?: string;
 };
 export type AiStackDecision = {
@@ -108,12 +112,17 @@ export type AiStackDecision = {
   groupSignature: string;
   summary: string;
   features: readonly string[];
+  scopeKey?: string;
 };
 export type AiIssueSynthesis = AiIssueCandidate & { memberCount: number; memberCursor: string };
 export interface AiIssueClassificationRepository {
   semantic: {
     pending(work: AiIssueBatchWork, limit: number): Promise<AiStackCandidate[]>;
-    matches(work: AiIssueBatchWork, features: readonly string[]): Promise<AiStackCandidate[]>;
+    matches(
+      work: AiIssueBatchWork,
+      features: readonly string[],
+      scopeKey?: string,
+    ): Promise<AiStackCandidate[]>;
     savePage(
       work: AiIssueBatchWork,
       decisions: readonly AiStackDecision[],
@@ -268,7 +277,10 @@ export interface AiAnalysisRepository {
   ): Promise<Array<{ attemptId: string; conclusion: string; category?: AiIssueCategory }>>;
   exportClassificationJob(batchId: string, before: string): Promise<string | null>;
   hasAnalysis(batchId: string, before: string): Promise<boolean>;
-  source(attemptId: string): Promise<Record<string, unknown> | null>;
+  source(
+    attemptId: string,
+    options?: { includeDdtSrId: boolean },
+  ): Promise<Record<string, unknown> | null>;
   evidenceReference(jobId: string, itemId: string): Promise<string | null>;
   automaticCandidates(
     after: string | null,

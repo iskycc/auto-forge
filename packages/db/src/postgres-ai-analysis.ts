@@ -27,6 +27,7 @@ export class PostgresAiAnalysisRepository extends SqlAiAnalysisRepository {
           return results;
         });
       },
+      (document) => `(CAST(${document} AS json) -> 'SRID')::text`,
       (job) => ({
         text: `INSERT INTO transactional_outbox(message_id,run_id,attempt,schema_version,subject,payload_json,deduplication_key,created_at,available_at)
         SELECT ?,?,1,1,'autoforge.jobs.v1.ready',CAST(? AS jsonb),?,?,? WHERE EXISTS(SELECT 1 FROM ai_analysis_jobs WHERE id=?) ON CONFLICT(deduplication_key) DO NOTHING RETURNING message_id`,

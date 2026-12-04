@@ -201,6 +201,10 @@ const aiStackContextVerdictSchema = z
     stackId: z.string().max(16),
     decision: z.enum(["same", "different", "insufficient"]),
     candidateId: z.string().max(16).nullable(),
+    crossScopeEvidence: z
+      .object({ current: z.string().max(160), candidate: z.string().max(160) })
+      .strict()
+      .nullish(),
     summary: z.string().trim().min(1).max(120),
     evidenceReferences: z.array(z.string().max(32)).max(12),
   })
