@@ -1321,7 +1321,10 @@ function schedulingRefillCases(createHarness: () => Promise<RefillHarness>): voi
       expect(details.attempts.find((attempt) => attempt.id === attempt1Id)?.executionRound).toBe(1);
       expect(await harness.batches.hasSchedulableRuns(batchId)).toBe(true);
       // Reserve and claim the retry through the actual scheduler, alongside the long first-round case.
-      await prepareRefillExecutions(harness, batchId, [retry.id], "testng", now);
+      const slowRunId = details.attempts.find(
+        (attempt) => attempt.id === attempt2Id,
+      )!.executionRunId;
+      await prepareRefillExecutions(harness, batchId, [retry.id, slowRunId], "testng", now);
       await harness.rawQuery(
         "UPDATE runners SET last_seen_at=?,metrics_observed_at=?,max_concurrency=4,cpu_utilization_percent=10,memory_utilization_percent=30,logical_cpu_count=4,load_average_1m=0 WHERE id=?",
         [now, now, harness.runnerId],
@@ -1360,10 +1363,33 @@ function schedulingRefillCases(createHarness: () => Promise<RefillHarness>): voi
       expect(await harness.batches.hasSchedulableRuns(batchId)).toBe(false);
       await harness.batches.prepareSchedulingRound(batchId, now);
       expect((await harness.batches.getMetadata(batchId))?.currentRound).toBe(2);
+      const readRounds = async () =>
+        (await harness.batches.getDetailOverview(batchId))!.roundSummaries;
+      expect((await readRounds()).slice(0, 2)).toMatchObject([
+        { round: 1, status: "running", totalRuns: 2 },
+        {
+          round: 2,
+          status: "running",
+          awaitingPreviousRound: true,
+          totalRuns: 1,
+          failed: 1,
+          durationMs: null,
+        },
+      ]);
       // The late failure must enter the open second round; it must never be skipped into round 3.
       await finish(attempt2Id, lease2TokenHash);
       details = (await harness.batches.get(batchId))!;
       expect(details.currentRound).toBe(2);
+      const [closedFirst, reopenedSecond] = await readRounds();
+      expect(closedFirst).toMatchObject({ round: 1, status: "completed" });
+      expect(reopenedSecond).toMatchObject({
+        round: 2,
+        status: "running",
+        totalRuns: 2,
+        executed: 1,
+        notExecuted: 1,
+      });
+      expect(reopenedSecond).not.toHaveProperty("awaitingPreviousRound");
       expect(details.runs.filter((run) => run.executionRound === 2)).toHaveLength(1);
       expect(details.attempts.find((attempt) => attempt.id === attempt2Id)?.executionRound).toBe(1);
       expect(
@@ -1373,7 +1399,12 @@ function schedulingRefillCases(createHarness: () => Promise<RefillHarness>): voi
         (await harness.batches.getSchedulingSnapshot(batchId, "2026-08-09"))?.queuedRuns.map(
           (run) => run.id,
         ),
-      ).toEqual([details.runs.find((run) => run.executionRound === 2)!.id]);
+      ).toEqual([slowRunId]);
+      await refillSchedulingService(harness, now).schedule(batchId);
+      const scheduledLateRetry = (await harness.batches.get(batchId))!.attempts.filter(
+        (attempt) => attempt.executionRunId === slowRunId && attempt.executionRound === 2,
+      );
+      expect(scheduledLateRetry).toEqual([expect.objectContaining({ status: "assigned" })]);
       await harness.executions.terminateBatch({
         batchId,
         actorId: "operator",

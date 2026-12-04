@@ -255,6 +255,7 @@ export type RunBatchRoundStatus = "running" | "completed" | "waiting";
 export type RunBatchRoundSummary = {
   round: number;
   status: RunBatchRoundStatus;
+  awaitingPreviousRound?: true | undefined;
   totalRuns: number;
   executed: number;
   passed: number;
@@ -289,42 +290,103 @@ export type RunBatchFinalSummary = RunBatchAllRoundsSummary;
 
 // 纯函数聚合：不读取系统时间，进行中的轮次 durationMs 为 null，由调用方决定如何倒计时。
 export function summarizeRunBatchRounds(
-  batch: Pick<RunBatch, "currentRound" | "retryMode" | "status" | "totalRuns">,
+  batch: RoundSummaryBatch,
   runs: readonly ExecutionRun[],
   attempts: readonly RunAttempt[],
 ): RunBatchRoundSummary[] {
-  const roundNumbers = runBatchRoundNumbers(batch, runs, attempts);
   const passedRunIds = new Set<string>();
-  return roundNumbers.map((round) => {
+  const firstPassByRound = new Map<number, number>();
+  const queuedRounds = new Set(
+    runs.filter((run) => run.status === "queued").map((run) => run.heldRound || run.executionRound),
+  );
+  const rows = runBatchRoundNumbers(batch, runs, attempts).map((round) => {
     const roundAttempts = runAttemptsForExecutionRound(attempts, round);
-    const eligibleRuns = executionRunsForRound(runs, attempts, round);
-    const attemptedRunIds = new Set(roundAttempts.map((attempt) => attempt.executionRunId));
+    const previouslyPassed = passedRunIds.size;
     for (const attempt of roundAttempts) {
       if (runAttemptOutcome(attempt) === "succeeded") passedRunIds.add(attempt.executionRunId);
     }
-    const executed = attemptedRunIds.size;
-    const status = roundStatus(batch, round, roundAttempts, eligibleRuns.length, executed);
-    const passed = countOutcome(roundAttempts, "succeeded");
-    const timedOut = countOutcome(roundAttempts, "timed_out");
-    const failed = countOutcome(roundAttempts, "failed");
-    const cancelled = countOutcome(roundAttempts, "cancelled");
-    const completed = passed + failed + timedOut + cancelled;
+    firstPassByRound.set(round, passedRunIds.size - previouslyPassed);
     return {
       round,
-      status,
-      totalRuns: eligibleRuns.length,
-      executed,
-      passed,
-      failed,
-      timedOut,
-      cancelled,
-      notExecuted: Math.max(0, eligibleRuns.length - executed),
-      roundPassRate: completed === 0 ? null : Math.round((passed / completed) * 100),
-      overallPassed: passedRunIds.size,
-      overallPassRate:
-        batch.totalRuns === 0 ? 0 : Math.round((passedRunIds.size / batch.totalRuns) * 100),
+      totalRuns: executionRunsForRound(runs, attempts, round).length,
+      executed: roundAttempts.length,
+      passed: countOutcome(roundAttempts, "succeeded"),
+      failed: countOutcome(roundAttempts, "failed"),
+      timedOut: countOutcome(roundAttempts, "timed_out"),
+      cancelled: countOutcome(roundAttempts, "cancelled"),
+      active: roundAttempts.filter(
+        (attempt) => attempt.status === "assigned" || attempt.status === "running",
+      ).length,
+      hasQueuedRuns: queuedRounds.has(round),
       startedAt: roundStartedAt(roundAttempts),
-      durationMs: status === "running" ? null : roundDurationMs(roundAttempts),
+      finishedAt: roundAttempts.reduce<string | null>(
+        (latest, attempt) =>
+          attempt.finishedAt && (!latest || Date.parse(attempt.finishedAt) > Date.parse(latest))
+            ? attempt.finishedAt
+            : latest,
+        null,
+      ),
+    };
+  });
+  return summarizeRunBatchRoundAggregates(batch, rows, firstPassByRound);
+}
+
+export type RunBatchRoundAggregate = Pick<
+  RunBatchRoundSummary,
+  "round" | "totalRuns" | "executed" | "passed" | "failed" | "timedOut" | "cancelled" | "startedAt"
+> & {
+  active: number;
+  hasQueuedRuns: boolean;
+  finishedAt: string | null;
+};
+
+type RoundSummaryBatch = Pick<
+  RunBatch,
+  "currentRound" | "retryMode" | "status" | "totalRuns" | "terminationRequestedAt"
+>;
+
+/** All producers supply one row per logical round, in ascending round order. */
+export function summarizeRunBatchRoundAggregates(
+  batch: RoundSummaryBatch,
+  rows: readonly RunBatchRoundAggregate[],
+  firstPassByRound: ReadonlyMap<number, number>,
+): RunBatchRoundSummary[] {
+  let overallPassed = 0;
+  return rows.map((row, index) => {
+    overallPassed += firstPassByRound.get(row.round) ?? 0;
+    const previous = rows[index - 1];
+    const ownStatus = roundStatus(batch, row);
+    // A drained retry window can still receive a late failure from its immediate predecessor.
+    const awaitingPreviousRound =
+      ownStatus === "completed" &&
+      batch.retryMode === "round" &&
+      row.round === batch.currentRound &&
+      !isTerminalRunBatchStatus(batch.status) &&
+      !batch.terminationRequestedAt &&
+      previous?.round === row.round - 1 &&
+      (previous.active > 0 || previous.hasQueuedRuns);
+    const status = awaitingPreviousRound ? "running" : ownStatus;
+    const completed = row.passed + row.failed + row.timedOut + row.cancelled;
+    return {
+      round: row.round,
+      status,
+      ...(awaitingPreviousRound ? { awaitingPreviousRound: true as const } : {}),
+      totalRuns: row.totalRuns,
+      executed: row.executed,
+      passed: row.passed,
+      failed: row.failed,
+      timedOut: row.timedOut,
+      cancelled: row.cancelled,
+      notExecuted: Math.max(0, row.totalRuns - row.executed),
+      roundPassRate: completed === 0 ? null : Math.round((row.passed / completed) * 100),
+      overallPassed,
+      overallPassRate:
+        batch.totalRuns === 0 ? 0 : Math.round((overallPassed / batch.totalRuns) * 100),
+      startedAt: row.startedAt,
+      durationMs:
+        status === "running" || !row.startedAt || !row.finishedAt
+          ? null
+          : Math.max(0, Date.parse(row.finishedAt) - Date.parse(row.startedAt)),
     };
   });
 }
@@ -502,22 +564,17 @@ export function runAttemptOutcome(
 
 function roundStatus(
   batch: Pick<RunBatch, "currentRound" | "retryMode" | "status">,
-  round: number,
-  roundAttempts: readonly RunAttempt[],
-  totalRuns: number,
-  executed: number,
+  row: RunBatchRoundAggregate,
 ): RunBatchRoundStatus {
-  const hasActive = roundAttempts.some(
-    (attempt) => attempt.status === "assigned" || attempt.status === "running",
-  );
-  if (hasActive) return "running";
-  if (isTerminalRunBatchStatus(batch.status) || round < batch.currentRound) return "completed";
-  if (batch.retryMode === "immediate") {
-    if (roundAttempts.length === 0) return "waiting";
-    return executed < totalRuns ? "running" : "completed";
+  if (row.active > 0) return "running";
+  if (isTerminalRunBatchStatus(batch.status)) return "completed";
+  if (batch.retryMode === "round") {
+    if (row.round > batch.currentRound) return "waiting";
+    if (row.hasQueuedRuns) return row.executed === 0 ? "waiting" : "running";
   }
-  if (round > batch.currentRound || roundAttempts.length === 0) return "waiting";
-  return executed < totalRuns ? "running" : "completed";
+  if (row.round < batch.currentRound) return "completed";
+  if (row.executed === 0) return "waiting";
+  return row.executed < row.totalRuns ? "running" : "completed";
 }
 
 export function isTerminalRunBatchStatus(status: RunBatchStatus): boolean {
@@ -538,19 +595,6 @@ function roundStartedAt(roundAttempts: readonly RunAttempt[]): string | null {
     if (earliest === null || Date.parse(candidate) < Date.parse(earliest)) earliest = candidate;
   }
   return earliest;
-}
-
-function roundDurationMs(roundAttempts: readonly RunAttempt[]): number | null {
-  const startedAt = roundStartedAt(roundAttempts);
-  if (startedAt === null) return null;
-  let latestFinish = Number.NaN;
-  for (const attempt of roundAttempts) {
-    if (!attempt.finishedAt) continue;
-    const finished = Date.parse(attempt.finishedAt);
-    if (Number.isNaN(latestFinish) || finished > latestFinish) latestFinish = finished;
-  }
-  if (Number.isNaN(latestFinish)) return null;
-  return Math.max(0, latestFinish - Date.parse(startedAt));
 }
 
 export function statusAfterFailedAttempt(

@@ -121,6 +121,92 @@ test("execution record and detail rates are floored in both viewers", async ({
   }
 });
 
+test("a drained retry round waits for the slow prior case in both live viewers", async ({
+  page,
+  browser,
+}, testInfo) => {
+  await ensureAdministrator(page);
+  const fixture = await database();
+  const anonymous = await browser.newContext();
+  const batchId = randomUUID();
+  const runnerId = randomUUID();
+  const recordedAt = new Date().toISOString();
+  const slow = `${batchId}-run-2`;
+  try {
+    await seedLargeExecutionOverview(fixture.execute, {
+      dialect: fixture.dialect,
+      batchId,
+      runnerId,
+      suiteId: randomUUID(),
+      projectId: DEFAULT_PROJECT_ID,
+      caseCount: 2,
+      roundCount: 2,
+      recordedAt,
+    });
+    await fixture.execute(`
+      UPDATE run_batches SET retry_mode='round',status='running' WHERE id='${batchId}';
+      DELETE FROM run_attempts WHERE id='${slow}-2';
+      UPDATE run_attempts SET status='running',outcome=NULL,finished_at=NULL WHERE id='${slow}-1';
+      UPDATE execution_runs SET status='running',terminal_outcome=NULL,execution_round=1,attempt_count=1 WHERE id='${slow}';
+    `);
+    const share = await browserJson<{ shareUrl: string }>(
+      page,
+      `/api/v1/run-batches/${batchId}/share`,
+      { method: "POST" },
+    );
+    expect(share.status).toBe(200);
+    const visitor = await anonymous.newPage();
+    const viewers = [
+      { target: page, url: `/run-batches/${batchId}`, width: 1024, height: 768, name: "console" },
+      { target: visitor, url: share.body.shareUrl, width: 1536, height: 960, name: "public" },
+    ];
+    const rounds = (target: typeof page) => target.getByRole("region", { name: "轮次列表" });
+    const retry = (target: typeof page) =>
+      rounds(target).getByRole("row", { name: /重跑第 1 轮/u });
+    for (const { target, url, width, height, name } of viewers) {
+      await target.setViewportSize({ width, height });
+      await target.goto(url);
+      await expect(retry(target).getByText("待上轮收尾")).toBeVisible({ timeout: 30_000 });
+      await expect(
+        rounds(target)
+          .getByRole("row", { name: /初始轮次/u })
+          .getByText("运行中", { exact: true }),
+      ).toBeVisible();
+      await expect(retry(target).locator("td").nth(3)).toHaveText("1");
+      await expect(retry(target).locator("td").nth(5)).toHaveText("100%");
+      await expectUiIntegrity(target);
+      await rounds(target).screenshot({
+        path: testInfo.outputPath(`retry-awaiting-prior-${name}-${width}.png`),
+      });
+    }
+    // The slow case passes in its original round. No additional retry is eligible.
+    await fixture.execute(`
+      UPDATE run_attempts SET status='succeeded',outcome='succeeded',finished_at='${recordedAt}' WHERE id='${slow}-1';
+      UPDATE execution_runs SET status='succeeded',terminal_outcome='succeeded' WHERE id='${slow}';
+      UPDATE run_batches SET status='succeeded',version=version+1 WHERE id='${batchId}';
+    `);
+    for (const { target } of viewers) {
+      await target.bringToFront();
+      await expect(retry(target).getByText("已完成", { exact: true })).toBeVisible({
+        timeout: 30_000,
+      });
+      await expect(retry(target).locator("td").nth(3)).toHaveText("1");
+      await expect(
+        rounds(target)
+          .getByRole("row", { name: /初始轮次/u })
+          .getByText("已完成", { exact: true }),
+      ).toBeVisible();
+    }
+  } finally {
+    await page.goto("about:blank");
+    await anonymous.close();
+    await fixture.execute(`DELETE FROM read_model_snapshots WHERE query_json LIKE '%${batchId}%';
+      DELETE FROM run_batches WHERE id='${batchId}';
+      DELETE FROM runners WHERE id='${runnerId}';`);
+    await fixture.close();
+  }
+});
+
 test("live summary and open case details follow a retry without reloading either viewer", async ({
   page,
   browser,

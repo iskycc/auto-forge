@@ -107,6 +107,8 @@ import {
   type RunBatchRoundRecovery,
   type RunBatchRoundConcurrency,
   type RunBatchRoundSummary,
+  type RunBatchRoundAggregate,
+  summarizeRunBatchRoundAggregates,
   type RetryConcurrencyState,
   type RunBatchStatusEvent,
   type RunBatchStatus,
@@ -208,6 +210,7 @@ type PostgresRoundAggregateRow = {
   timedOut: string;
   cancelled: string;
   active: string;
+  hasQueuedRuns: boolean;
   startedAt: DatabaseTimestamp | null;
   finishedAt: DatabaseTimestamp | null;
 };
@@ -1114,6 +1117,8 @@ export class PostgresRunBatchRepository
              FROM round_attempts GROUP BY execution_round
            )
            SELECT rounds.round,COALESCE(eligible.total,0) AS "totalRuns",
+             EXISTS (SELECT 1 FROM execution_runs run WHERE run.batch_id=$1
+               AND run.execution_round=rounds.round AND run.status='queued') AS "hasQueuedRuns",
              COALESCE(attempt.executed,0) AS executed,COALESCE(attempt.passed,0) AS passed,
              COALESCE(attempt.failed,0) AS failed,COALESCE(attempt.timed_out,0) AS "timedOut",
              COALESCE(attempt.cancelled,0) AS cancelled,COALESCE(attempt.active,0) AS active,
@@ -1214,13 +1219,10 @@ export class PostgresRunBatchRepository
       ),
     ]);
     const roundRows = roundResult.rows.map(normalizePostgresRoundRow);
-    const roundSummaries = mapPostgresRoundSummaries(
+    const roundSummaries = summarizeRunBatchRoundAggregates(
       batch,
       roundRows,
-      firstPassResult.rows.map((row) => ({
-        firstRound: Number(row.firstRound),
-        count: Number(row.count),
-      })),
+      new Map(firstPassResult.rows.map((row) => [Number(row.firstRound), Number(row.count)])),
     );
     const roundRecoveries = recoveryResult.rows.map(toRoundRecoveryDetail);
     return {
@@ -2371,28 +2373,7 @@ export class PostgresRunBatchRepository
   }
 }
 
-type NormalizedPostgresRoundRow = Omit<
-  SqliteCompatibleRoundAggregate,
-  "startedAt" | "finishedAt"
-> & {
-  startedAt: string | null;
-  finishedAt: string | null;
-};
-
-type SqliteCompatibleRoundAggregate = {
-  round: number;
-  totalRuns: number;
-  executed: number;
-  passed: number;
-  failed: number;
-  timedOut: number;
-  cancelled: number;
-  active: number;
-  startedAt: string | null;
-  finishedAt: string | null;
-};
-
-function normalizePostgresRoundRow(row: PostgresRoundAggregateRow): NormalizedPostgresRoundRow {
+function normalizePostgresRoundRow(row: PostgresRoundAggregateRow): RunBatchRoundAggregate {
   return {
     round: Number(row.round),
     totalRuns: Number(row.totalRuns),
@@ -2402,62 +2383,10 @@ function normalizePostgresRoundRow(row: PostgresRoundAggregateRow): NormalizedPo
     timedOut: Number(row.timedOut),
     cancelled: Number(row.cancelled),
     active: Number(row.active),
+    hasQueuedRuns: row.hasQueuedRuns,
     startedAt: row.startedAt ? isoTimestamp(row.startedAt) : null,
     finishedAt: row.finishedAt ? isoTimestamp(row.finishedAt) : null,
   };
-}
-
-function mapPostgresRoundSummaries(
-  batch: RunBatch,
-  rows: readonly NormalizedPostgresRoundRow[],
-  firstPassRows: readonly { firstRound: number; count: number }[],
-): RunBatchRoundSummary[] {
-  let overallPassed = 0;
-  const firstPassByRound = new Map(firstPassRows.map((row) => [row.firstRound, row.count]));
-  return rows.map((row) => {
-    overallPassed += firstPassByRound.get(row.round) ?? 0;
-    const completed = row.passed + row.failed + row.timedOut + row.cancelled;
-    const status = postgresRoundAggregateStatus(batch, row);
-    return {
-      round: row.round,
-      status,
-      totalRuns: row.totalRuns,
-      executed: row.executed,
-      passed: row.passed,
-      failed: row.failed,
-      timedOut: row.timedOut,
-      cancelled: row.cancelled,
-      notExecuted: Math.max(0, row.totalRuns - row.executed),
-      roundPassRate: completed === 0 ? null : Math.round((row.passed / completed) * 100),
-      overallPassed,
-      overallPassRate:
-        batch.totalRuns === 0 ? 0 : Math.round((overallPassed / batch.totalRuns) * 100),
-      startedAt: row.startedAt,
-      durationMs:
-        status === "running" || !row.startedAt || !row.finishedAt
-          ? null
-          : Math.max(0, Date.parse(row.finishedAt) - Date.parse(row.startedAt)),
-    };
-  });
-}
-
-function postgresRoundAggregateStatus(
-  batch: RunBatch,
-  row: NormalizedPostgresRoundRow,
-): RunBatchRoundSummary["status"] {
-  if (row.active > 0) return "running";
-  if (
-    ["succeeded", "failed", "cancelled"].includes(batch.status) ||
-    row.round < batch.currentRound
-  ) {
-    return "completed";
-  }
-  if (batch.retryMode === "immediate") {
-    if (row.executed === 0) return "waiting";
-    return row.executed < row.totalRuns ? "running" : "completed";
-  }
-  if (row.round > batch.currentRound || row.executed === 0) return "waiting";
-  return row.executed < row.totalRuns ? "running" : "completed";
 }
 
 function postgresAllRoundsSummary(summaries: readonly RunBatchRoundSummary[]) {
@@ -2480,7 +2409,7 @@ function postgresAllRoundsSummary(summaries: readonly RunBatchRoundSummary[]) {
 
 function latestPostgresBatchActivity(
   updatedAt: string,
-  rounds: readonly NormalizedPostgresRoundRow[],
+  rounds: readonly RunBatchRoundAggregate[],
   recoveries: readonly RoundRecoveryDetailRow[],
 ): string {
   let latest = updatedAt;

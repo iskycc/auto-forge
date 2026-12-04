@@ -39,6 +39,7 @@ export const executionOverviewSnapshotSchema = z.object({
     runBatchResultSummarySchema.omit({ passRate: true }).extend({
       round: count,
       status: z.enum(["running", "completed", "waiting"]),
+      awaitingPreviousRound: z.literal(true).optional(),
       executed: count,
       roundPassRate: z.number().nullable(),
       overallPassed: count,

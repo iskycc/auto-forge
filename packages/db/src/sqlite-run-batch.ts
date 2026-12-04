@@ -101,6 +101,8 @@ import {
   type RunBatchRoundRecovery,
   type RunBatchRoundConcurrency,
   type RunBatchRoundSummary,
+  type RunBatchRoundAggregate,
+  summarizeRunBatchRoundAggregates,
   type RetryConcurrencyState,
   type RunBatchStatusEvent,
   type RunBatchStatus,
@@ -197,17 +199,8 @@ type RoundRecoveryDetailRow = {
   updated_at: string;
 };
 
-type SqliteRoundAggregateRow = {
-  round: number;
-  totalRuns: number;
-  executed: number;
-  passed: number;
-  failed: number;
-  timedOut: number;
-  cancelled: number;
-  active: number;
-  startedAt: string | null;
-  finishedAt: string | null;
+type SqliteRoundAggregateRow = Omit<RunBatchRoundAggregate, "hasQueuedRuns"> & {
+  hasQueuedRuns: number;
 };
 
 type SqliteRunnerFaultRow = {
@@ -1113,6 +1106,8 @@ export class SqliteRunBatchRepository
       .prepare(
         `${SQLITE_BATCH_ROUND_CTES}
          SELECT rounds.round,
+                EXISTS (SELECT 1 FROM execution_runs run WHERE run.batch_id=?
+                  AND run.execution_round=rounds.round AND run.status='queued') AS hasQueuedRuns,
                 COUNT(eligible.execution_run_id) AS totalRuns,
                 COUNT(attempt.id) AS executed,
                 SUM(CASE WHEN COALESCE(attempt.outcome, attempt.status)='succeeded' THEN 1 ELSE 0 END) AS passed,
@@ -1129,7 +1124,7 @@ export class SqliteRunBatchRepository
           AND attempt.execution_round=rounds.round
          GROUP BY rounds.round ORDER BY rounds.round`,
       )
-      .all(batchId, batchId) as SqliteRoundAggregateRow[];
+      .all(batchId, batchId, batchId) as SqliteRoundAggregateRow[];
     const firstPassRows = this.handle.client
       .prepare(
         `SELECT MIN(attempt.execution_round) AS firstRound, COUNT(*) AS count
@@ -1143,7 +1138,11 @@ export class SqliteRunBatchRepository
          ) attempt GROUP BY attempt.execution_round ORDER BY attempt.execution_round`,
       )
       .all(batchId) as Array<{ firstRound: number; count: number }>;
-    const roundSummaries = mapRoundSummaries(batch, roundRows, firstPassRows);
+    const roundSummaries = summarizeRunBatchRoundAggregates(
+      batch,
+      roundRows.map((row) => ({ ...row, hasQueuedRuns: Boolean(row.hasQueuedRuns) })),
+      new Map(firstPassRows.map((row) => [row.firstRound, row.count])),
+    );
     const roundRecoveries = this.handle.client
       .prepare(
         `SELECT rule_id, after_round, next_round, jenkins_job_url, wait_minutes, status,
@@ -2146,59 +2145,6 @@ export class SqliteRunBatchRepository
     );
     return mapRunBatchCounts(rows);
   }
-}
-
-function mapRoundSummaries(
-  batch: RunBatch,
-  rows: readonly SqliteRoundAggregateRow[],
-  firstPassRows: readonly { firstRound: number; count: number }[],
-): RunBatchRoundSummary[] {
-  let overallPassed = 0;
-  const firstPassByRound = new Map(firstPassRows.map((row) => [row.firstRound, row.count]));
-  return rows.map((row) => {
-    overallPassed += firstPassByRound.get(row.round) ?? 0;
-    const completed = row.passed + row.failed + row.timedOut + row.cancelled;
-    const status = roundAggregateStatus(batch, row);
-    return {
-      round: row.round,
-      status,
-      totalRuns: row.totalRuns,
-      executed: row.executed,
-      passed: row.passed,
-      failed: row.failed,
-      timedOut: row.timedOut,
-      cancelled: row.cancelled,
-      notExecuted: Math.max(0, row.totalRuns - row.executed),
-      roundPassRate: completed === 0 ? null : Math.round((row.passed / completed) * 100),
-      overallPassed,
-      overallPassRate:
-        batch.totalRuns === 0 ? 0 : Math.round((overallPassed / batch.totalRuns) * 100),
-      startedAt: row.startedAt,
-      durationMs:
-        status === "running" || !row.startedAt || !row.finishedAt
-          ? null
-          : Math.max(0, Date.parse(row.finishedAt) - Date.parse(row.startedAt)),
-    };
-  });
-}
-
-function roundAggregateStatus(
-  batch: RunBatch,
-  row: SqliteRoundAggregateRow,
-): RunBatchRoundSummary["status"] {
-  if (row.active > 0) return "running";
-  if (
-    ["succeeded", "failed", "cancelled"].includes(batch.status) ||
-    row.round < batch.currentRound
-  ) {
-    return "completed";
-  }
-  if (batch.retryMode === "immediate") {
-    if (row.executed === 0) return "waiting";
-    return row.executed < row.totalRuns ? "running" : "completed";
-  }
-  if (row.round > batch.currentRound || row.executed === 0) return "waiting";
-  return row.executed < row.totalRuns ? "running" : "completed";
 }
 
 function allRoundsSummary(summaries: readonly RunBatchRoundSummary[]) {

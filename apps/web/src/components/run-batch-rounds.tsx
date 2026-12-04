@@ -136,6 +136,7 @@ function roundLabel(retryMode: ExecutionBatchView["retryMode"], round: number): 
 }
 
 function roundStatusLabel(summary: RunBatchRoundSummary, currentRound: number): string {
+  if (summary.awaitingPreviousRound) return "待上轮收尾";
   if (summary.status === "running") return "运行中";
   if (summary.status === "completed") return "已完成";
   return summary.round <= currentRound ? "等待调度" : "等待上一轮结束";
@@ -145,6 +146,31 @@ function roundStatusClass(summary: RunBatchRoundSummary): string {
   if (summary.status === "running") return "";
   if (summary.status === "completed") return "batch-status-succeeded";
   return "batch-status-neutral";
+}
+
+function RoundStatusBadge({
+  summary,
+  currentRound,
+}: {
+  summary: RunBatchRoundSummary;
+  currentRound: number;
+}) {
+  return (
+    <Badge
+      className={cn(
+        runBatchRoundsStyles["batch-status"],
+        "batch-status",
+        roundStatusClass(summary),
+      )}
+      title={
+        summary.awaitingPreviousRound
+          ? "本轮已分配的用例均已结束。上一轮仍有未完成的用例，符合重跑条件的将加入本轮。"
+          : undefined
+      }
+    >
+      {roundStatusLabel(summary, currentRound)}
+    </Badge>
+  );
 }
 
 function recoveryGroups(recoveries: readonly RunBatchRoundRecovery[]): RecoveryGroup[] {
@@ -567,14 +593,7 @@ export function RunBatchRounds({
                       </RoundSelectionButton>
                     </TableCell>
                     <TableCell>
-                      <Badge
-                        className={cn(
-                          runBatchRoundsStyles["batch-status"],
-                          `batch-status ${roundStatusClass(summary)}`,
-                        ).trim()}
-                      >
-                        {roundStatusLabel(summary, batch.currentRound)}
-                      </Badge>
+                      <RoundStatusBadge summary={summary} currentRound={batch.currentRound} />
                     </TableCell>
                     <TableCell>
                       {roundConcurrency ? (
@@ -610,7 +629,11 @@ export function RunBatchRounds({
                     </TableCell>
                     <TableCell>
                       {completed === 0 ? "—" : formatExecutionPercent(summary.passed, completed)}
-                      {completed > 0 && summary.status === "running" ? "（进行中）" : null}
+                      {completed > 0 &&
+                      summary.status === "running" &&
+                      !summary.awaitingPreviousRound
+                        ? "（进行中）"
+                        : null}
                     </TableCell>
                     <TableCell>{summary.passed}</TableCell>
                     <TableCell>{summary.failed + summary.timedOut}</TableCell>
@@ -1268,14 +1291,7 @@ function RoundDetailPanel({
       <div className={cn("round-detail-header", runBatchRoundsStyles["round-detail-header"])}>
         <div className={cn("round-detail-title", runBatchRoundsStyles["round-detail-title"])}>
           <h2>{label}</h2>
-          <Badge
-            className={cn(
-              runBatchRoundsStyles["batch-status"],
-              `batch-status ${roundStatusClass(summary)}`,
-            ).trim()}
-          >
-            {roundStatusLabel(summary, batch.currentRound)}
-          </Badge>
+          <RoundStatusBadge summary={summary} currentRound={batch.currentRound} />
           {summary.status === "running" && canReadLogs ? (
             <Badge className={cn("status-badge", runBatchRoundsStyles["status-badge"])}>
               实时更新

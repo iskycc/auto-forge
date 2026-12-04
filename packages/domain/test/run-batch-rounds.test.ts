@@ -129,6 +129,74 @@ describe("summarizeRunBatchRounds", () => {
     });
   });
 
+  it.each(["running", "queued"] as const)(
+    "keeps a drained retry round open while the prior case is %s",
+    (priorStatus) => {
+      const batch = makeBatch({ currentRound: 2, totalRuns: 2, retryLimit: 1 });
+      const runs = [
+        makeRun("fast", { executionRound: 2, status: "succeeded" }),
+        makeRun("slow", { executionRound: 1, status: priorStatus }),
+      ];
+      const attempts = [
+        makeAttempt("fast-1", "fast", 1, "failed"),
+        makeAttempt("fast-2", "fast", 2, "succeeded"),
+        makeAttempt("slow-1", "slow", 1, priorStatus === "queued" ? "failed" : undefined),
+      ];
+      const [first, second] = summarizeRunBatchRounds(batch, runs, attempts);
+      expect(first?.status).toBe("running");
+      expect(second).toMatchObject({
+        round: 2,
+        status: "running",
+        awaitingPreviousRound: true,
+        executed: 1,
+        totalRuns: 1,
+        passed: 1,
+        durationMs: null,
+      });
+
+      const latePass =
+        priorStatus === "running"
+          ? makeAttempt("slow-1", "slow", 1, "succeeded")
+          : makeAttempt("slow-retry", "slow", 2, "succeeded", { executionRound: 1 });
+      const finishedAttempts = attempts
+        .filter((attempt) => attempt.id !== latePass.id)
+        .concat(latePass);
+      const completedRuns = [runs[0]!, makeRun("slow", { executionRound: 1, status: "succeeded" })];
+      const finished = summarizeRunBatchRounds(batch, completedRuns, finishedAttempts);
+      expect(finished.map((row) => row.status)).toEqual(["completed", "completed"]);
+      expect(finished[1]).not.toHaveProperty("awaitingPreviousRound");
+      expect(finished[1]?.totalRuns).toBe(1);
+    },
+  );
+
+  it("only waits across open round retries that can still receive members", () => {
+    const batch = makeBatch({ currentRound: 2, totalRuns: 2, retryLimit: 1 });
+    const runs = [
+      makeRun("fast", { executionRound: 2, status: "succeeded" }),
+      makeRun("slow", { executionRound: 1, status: "running" }),
+    ];
+    const attempts = [
+      makeAttempt("slow-1", "slow", 1, undefined),
+      makeAttempt("fast-1", "fast", 1, "failed"),
+      makeAttempt("fast-2", "fast", 2, "succeeded"),
+    ];
+    for (const stopped of [
+      { ...batch, terminationRequestedAt: batch.updatedAt },
+      { ...batch, status: "cancelled" as const },
+      { ...batch, retryMode: "immediate" as const, currentRound: 1 },
+    ]) {
+      const retry = summarizeRunBatchRounds(stopped, runs, attempts)[1];
+      expect(retry?.status).toBe("completed");
+      expect(retry).not.toHaveProperty("awaitingPreviousRound");
+    }
+    const activeRetry = summarizeRunBatchRounds(batch, runs, [
+      ...attempts.slice(0, 2),
+      makeAttempt("fast-2", "fast", 2, undefined),
+    ])[1];
+    expect(activeRetry?.status).toBe("running");
+    expect(activeRetry).not.toHaveProperty("awaitingPreviousRound");
+  });
+
   it("keeps a future retry round waiting and derives its total from the previous failures", () => {
     const batch = makeBatch({ retryMode: "round", retryLimit: 2, currentRound: 2, totalRuns: 3 });
     const runs = [
