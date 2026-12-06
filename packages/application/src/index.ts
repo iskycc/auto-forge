@@ -97,3 +97,7 @@ export * from "./jenkins-dependency-build";
 export * from "./observe-deleted-runner-contacts";
 
 export { resolveAutomaticAiAuthority } from "./automatic-ai-authorization";
+
+export * from "./ai-skills";
+
+export { AiSkillRuntime } from "./ai-skill-runtime";

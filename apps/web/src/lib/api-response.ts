@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { DomainError, isAuthorizationDeniedError } from "@autoforge/domain";
 import {
+  AI_SKILL_ZIP_BYTES,
   CASE_SUITE_MARKER_FILE_BYTES,
   caseSuiteMemberRemarkSchema,
   DDT_IMPORT_FILE_BYTES,
@@ -31,6 +32,16 @@ type UploadPolicy = {
 };
 
 const MULTIPART_ENCODING_ALLOWANCE_BYTES = 64 * 1_024;
+
+export function readAiSkillUpload(request: Request): Promise<JarUpload> {
+  return readBoundedUpload(request, AI_SKILL_ZIP_BYTES, {
+    missingCode: "FILE_REQUIRED",
+    missingMessage: "请选择技能 ZIP 压缩包。",
+    emptyCode: "AI_SKILL_ARCHIVE_INVALID",
+    emptyMessage: "技能压缩包为空。",
+    tooLarge: () => new DomainError("REQUEST_BODY_TOO_LARGE", "技能 ZIP 不可超过 16 MiB。"),
+  });
+}
 
 export async function readJarUpload(request: Request, maxJarBytes: number): Promise<JarUpload> {
   return readBoundedUpload(request, maxJarBytes, {

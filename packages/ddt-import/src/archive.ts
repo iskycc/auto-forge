@@ -36,6 +36,7 @@ interface ZipDirectoryEntry {
   compressedSize: number;
   originalSize: number;
   localHeaderOffset: number;
+  unixFileType: number;
   unicodePath?: string;
 }
 
@@ -61,7 +62,7 @@ const CP437_EXTENDED =
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const gb18030Decoder = new TextDecoder("gb18030", { fatal: true });
 
-class ZipImportError extends Error {}
+export class ZipImportError extends Error {}
 
 function invalidZip(message = "ZIP 目录结构损坏") {
   return new ZipImportError(message);
@@ -348,6 +349,9 @@ function readDirectoryEntries(data: Uint8Array, maxEntries: number) {
       throw invalidZip();
     }
     const flags = readUint16(data, offset + 8);
+    const unixFileType = [3, 19].includes(data[offset + 5]!)
+      ? (readUint32(data, offset + 38) >>> 16) & 0xf000
+      : 0;
     const compression = readUint16(data, offset + 10);
     const checksum = readUint32(data, offset + 16);
     const rawCompressedSize = readUint32(data, offset + 20);
@@ -382,6 +386,7 @@ function readDirectoryEntries(data: Uint8Array, maxEntries: number) {
       compressedSize: sizes.compressedSize,
       originalSize: sizes.originalSize,
       localHeaderOffset: sizes.localHeaderOffset,
+      unixFileType,
       ...(unicodePath ? { unicodePath } : {}),
     });
     offset = nextOffset;
@@ -504,9 +509,10 @@ async function extractEntry(
   } else {
     try {
       output = await inflateEntry(compressed, Math.min(entry.originalSize, maxFileBytes));
-    } catch {
+    } catch (cause) {
       throw new ZipImportError(
         `无法解压 ZIP 中的 ${path.normalized}，文件可能已损坏或超过大小上限`,
+        { cause },
       );
     }
   }
@@ -524,6 +530,59 @@ async function extractEntry(
 
 export function isZipFile(fileName: string) {
   return fileName.toLocaleLowerCase("en-US").endsWith(".zip");
+}
+
+/** Open a small general-purpose ZIP as validated relative paths and bounded file readers. */
+export function openBoundedZipArchive(
+  archive: Uint8Array,
+  limits: { maximumEntries: number; maximumExpandedBytes: number; maximumFileBytes: number },
+) {
+  const directory = readDirectoryEntries(archive, limits.maximumEntries);
+  const files = new Map<string, SelectedZipEntry>();
+  const directories = new Set<string>();
+  let totalBytes = 0;
+  for (const entry of directory.entries) {
+    const normalized = normalizedEntryName(entry.name);
+    const isDirectory = /[/\\]$/u.test(entry.name) || entry.unixFileType === 0x4000;
+    if (
+      (entry.unixFileType !== 0 &&
+        entry.unixFileType !== 0x4000 &&
+        entry.unixFileType !== 0x8000) ||
+      (isDirectory && entry.unixFileType === 0x8000)
+    )
+      throw invalidZip("ZIP 只支持普通文件和目录。");
+    if (!normalized && isDirectory) continue;
+    const name = normalized.replace(/\/$/u, "");
+    if (
+      !name.split("/").includes("..") &&
+      (/^(?:__MACOSX\/|__MACOSX$)/u.test(name) || /(?:^|\/)(?:\.DS_Store|\._[^/]*)$/u.test(name))
+    )
+      continue;
+    const path = entryPathParts(name);
+    if (!path || /^[A-Za-z]:/u.test(name)) throw invalidZip("ZIP 中包含无效的相对文件路径。");
+    if (isDirectory) {
+      directories.add(path.normalized);
+      continue;
+    }
+    if (files.has(path.normalized)) throw invalidZip("ZIP 中包含重复文件。");
+    totalBytes += entry.originalSize;
+    if (entry.originalSize > limits.maximumFileBytes || totalBytes > limits.maximumExpandedBytes)
+      throw invalidZip("ZIP 解压后的文件大小超过允许上限。");
+    files.set(path.normalized, { entry, path });
+  }
+  for (const path of [...files.keys(), ...directories]) {
+    const parts = path.split("/");
+    if (files.has(path) && directories.has(path)) throw invalidZip("ZIP 中文件与目录路径冲突。");
+    for (let depth = 1; depth < parts.length; depth++) {
+      if (files.has(parts.slice(0, depth).join("/")))
+        throw invalidZip("ZIP 中文件与目录路径冲突。");
+    }
+  }
+  return [...files.values()].map((selected) => ({
+    path: selected.path.normalized,
+    sizeBytes: selected.entry.originalSize,
+    read: () => extractEntry(archive, selected, directory.directoryOffset, limits.maximumFileBytes),
+  }));
 }
 
 /** Central-directory validation precedes inflation; XML parts are never buffered in full. */

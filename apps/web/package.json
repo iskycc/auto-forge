@@ -36,6 +36,7 @@
     "dayjs": "1.11.22",
     "exceljs": "^4.4.0",
     "fflate": "0.8.3",
+    "js-yaml": "4.3.1",
     "ldapts": "8.1.5",
     "lucide-react": "1.30.0",
     "nats": "2.29.3",
@@ -53,6 +54,7 @@
   "devDependencies": {
     "@tailwindcss/postcss": "4.3.3",
     "@types/better-sqlite3": "9.6.0",
+    "@types/js-yaml": "4.0.9",
     "@types/node": "24.13.3",
     "@types/pg": "8.18.0",
     "@types/react": "19.2.18",

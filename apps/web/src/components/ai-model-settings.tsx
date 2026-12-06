@@ -16,7 +16,7 @@ import {
 import { useState } from "react";
 import type { AiModelConfigurationView } from "@autoforge/contracts";
 import { readApiErrorMessage } from "@/lib/client-api";
-import { AiReferencePromptsDialog } from "./ai-reference-prompts-dialog";
+import { AiSkillDialog } from "./ai-skill-dialog";
 import { useClientReadiness } from "./ui/use-client-readiness";
 
 const REASONING_EFFORT_OPTIONS = [
@@ -105,7 +105,6 @@ export function AiModelSettings({
             timeoutSeconds: 90,
             maximumRetries: 3,
             maximumEvidenceMiB: 16,
-            referencePrompts: [],
             ...initial.configuration,
           }}
         >
@@ -192,13 +191,6 @@ export function AiModelSettings({
               </Col>
             ))}
           </Row>
-          <Form.Item
-            name="referencePrompts"
-            label="分析参考提示词"
-            extra="每次批次和单例分析都会读取；应用后点击“保存配置”生效。"
-          >
-            <AiReferencePromptsDialog disabled={!clientReady || !canManage || pending !== null} />
-          </Form.Item>
           <Space wrap>
             <Button
               type="primary"
@@ -220,6 +212,10 @@ export function AiModelSettings({
             <Typography.Text type="secondary">所有 Worker 共用模型并发及限流额度</Typography.Text>
           </Space>
         </Form>
+        <Space wrap>
+          <AiSkillDialog canManage={canManage} ready={clientReady} />
+          <Typography.Text type="secondary">勾选的技能可在后台初析时按需读取</Typography.Text>
+        </Space>
       </Space>
     </Card>
   );

@@ -17,7 +17,11 @@ import {
   SqliteFailureAnalysisPublicationRepository,
   PostgresFailureAnalysisPublicationRepository,
 } from "@autoforge/db";
-import { AiAnalysisService, type AiAnalysisRepository } from "@autoforge/application";
+import {
+  AiAnalysisService,
+  AiSkillLibrary,
+  type AiAnalysisRepository,
+} from "@autoforge/application";
 import { wakeAiWorker } from "./work-runtime";
 import { httpTrafficSnapshot } from "./runtime-metrics";
 import { ArchivedAttemptLogStore, SqliteLogArchiveRepository } from "@autoforge/db/sqlite";
@@ -1428,6 +1432,7 @@ async function createPlatformServices() {
     ),
     analysisSheet: new FailureAnalysisSheetService(failureAnalysis, failureAnalysisRepository),
     aiAnalysis,
+    aiSkills: new AiSkillLibrary(aiRepository.skills, objectStore, clock, ids),
     runScheduling,
     runnerRequestLimiter,
     jobQueue,

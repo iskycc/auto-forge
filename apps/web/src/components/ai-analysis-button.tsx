@@ -13,7 +13,7 @@ import {
 } from "antd";
 import { RobotOutlined, PlusOutlined, MinusOutlined } from "@ant-design/icons";
 import { useCallback, useEffect, useState, useRef } from "react";
-import type { AiAnalysisView } from "@autoforge/contracts";
+import { aiBulkIssueMinimum, type AiAnalysisView } from "@autoforge/contracts";
 import { readApiErrorMessage } from "@/lib/client-api";
 import { createClientIdempotencyKey } from "@/lib/client-idempotency-key";
 import {
@@ -268,7 +268,7 @@ export function AiAnalysisButton({
                 ? "这份历史作业按原有堆栈组分析。重新分析可使用两阶段分类。"
                 : job?.strategy === "stack_refinement_v3"
                   ? "本作业按相同堆栈分组并逐例复核。重新分析可使用跨堆栈归并。"
-                  : "根据故障机制归并不同堆栈。累计满 5 例后逐例复核 stdout，确认同因且仍满 5 例的用例共享结论。"}
+                  : `根据故障机制归并不同堆栈。候选组累计至少 ${aiBulkIssueMinimum(job?.strategy)} 例时逐例复核 stdout，复核后达到同一门槛的同因用例共享结论。`}
           </Typography.Text>
           {error ? <Alert type="error" title={error} showIcon /> : null}
           {job?.reason ? <Alert type="warning" title={job.reason} showIcon /> : null}

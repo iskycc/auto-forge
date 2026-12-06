@@ -6,6 +6,28 @@ and known limitations.
 
 ## Unreleased
 
+## 1.23.25 - 2026-12-06
+
+### Added
+
+- 平台设置的模型配置新增技能管理。支持上传 Agent Skills ZIP、勾选加载、浏览和下载附件。模型按需读取 `SKILL.md` 和文本资源。Lite 使用本地对象存储，Full 逐文件写入 MinIO。
+
+### Fixed
+
+- 新建或重新发起的 AI 批次初析在全文复核后，确认同因的用例达到 3 例即可共享结论并参与 Excel 类别排名。
+- 初分和复核核对两侧的预期规则、实际偏差及诊断原文。缺少共因证据的用例分别分析。
+
+### Compatibility
+
+- SQLite 和 PostgreSQL 均新增 `0109_ai_skills.sql` 迁移。Full 升级 Web 和所有 Worker 后可使用新分类策略。已有作业沿用创建时的成类门槛。
+- 原有手填提示词需整理成技能 ZIP 后重新上传。技能工具提供只读文本访问。Runner 协议版本保持兼容。
+- 离线资产包括 amd64 和 arm64 后端镜像、部署包和发布元数据。两种镜像均内置双架构 Runner Agent。
+
+### Verification
+
+- 135 项定向测试和 6 项 Full 双 Worker 集成测试通过。Lite、Full 的 Playwright 验证覆盖上传、附件下载、按需读取、停用及删除。已审查 1024 × 768 和 1536 × 960 下的技能管理和文件清单。
+- Web、Worker 生产构建和锁文件校验通过。按快速发布流程执行 Release，完整标准 CI、Release checks 和发布后验收未运行。
+
 ## 1.23.24 - 2026-12-04
 
 ### Fixed

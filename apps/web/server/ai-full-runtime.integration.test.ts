@@ -191,6 +191,7 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
         const issueSummary = evidence.text?.includes("FULL_CASE_DATA_ROOT_CAUSE")
           ? "测试数据不一致"
           : "依赖连接异常";
+        const diagnosticQuote = /java\.lang\.AssertionError:[^\n]+/u.exec(evidence.text ?? "")?.[0];
         const matchingIssue =
           tool === "submit_ai_issue"
             ? context.existingCategories.find(
@@ -233,6 +234,9 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
                 decision: match ? "same" : "different",
                 candidateId: match?.stackId ?? null,
                 summary: match ? "依赖响应未按期返回" : "独立候选问题",
+                diagnosticEvidence: match
+                  ? { current: sample.stack, candidate: match.samples[0]!.stack }
+                  : null,
                 evidenceReferences: match
                   ? [sample.evidenceId, badReference ? "unknown" : match.samples[0]!.evidenceId]
                   : [],
@@ -249,6 +253,8 @@ describe.skipIf(!enabled)("Full AI workers with real middleware", () => {
                 useExistingConclusion: !!matchingIssue,
                 summary: issueSummary,
                 conclusion: compact,
+                diagnosticQuote: diagnosticQuote ?? null,
+                representativeQuote: matchingIssue?.representativeQuote ?? null,
               }
             : tool === "summarize_ai_issue"
               ? { summary: evidence.categoryLabel, conclusion: compact }

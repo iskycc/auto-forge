@@ -13,7 +13,7 @@ import {
   type JarObjectStorePort,
 } from "@autoforge/application";
 import {
-  AI_SEMANTIC_CLASSIFICATION_STRATEGY,
+  usesAiStackContext,
   EXECUTION_RESULT_SUMMARY_MAX_LENGTH,
   isAiIssueClassification,
   type AiModelConfiguration,
@@ -43,7 +43,7 @@ export class AiEvidenceStore {
     configuration: AiModelConfiguration,
     signal: AbortSignal,
   ): Promise<{ key: string; evidence: AiEvidence }> {
-    const semantic = work.strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY;
+    const semantic = usesAiStackContext(work.strategy);
     const source = await this.repository.source(work.attemptId, { includeDdtSrId: semantic });
     const inputTransformations: string[] = [];
     const evidence: AiEvidence = {
@@ -64,13 +64,7 @@ export class AiEvidenceStore {
       512,
       Math.min(
         AI_INPUT_MAXIMUM_CHARACTERS,
-        Math.floor(
-          (configuration.contextTokens -
-            configuration.outputTokens * 4 -
-            5600 -
-            Buffer.byteLength(JSON.stringify(configuration.referencePrompts))) /
-            6,
-        ),
+        Math.floor((configuration.contextTokens - configuration.outputTokens * 4 - 5600) / 6),
       ),
     );
     const append = async (text: string, label: string) => {

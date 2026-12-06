@@ -130,6 +130,44 @@ for (const dialect of ["sqlite", "postgres"] as const) {
           }
           if (sqlite) runSqliteMigrations(sqlite.client, migrationFolder);
           else await runPostgresMigrations(postgres!.pool, migrationFolder);
+          const skillId = randomUUID();
+          const skill = {
+            id: skillId,
+            name: "verify-logs",
+            description: "Review recorded observations.",
+            enabled: false,
+            fileCount: 1,
+            sizeBytes: 32,
+            updatedAt: now,
+            manifest: {
+              schemaVersion: 1 as const,
+              files: [{ path: "SKILL.md", sha256: "a".repeat(64), sizeBytes: 32, text: true }],
+            },
+          };
+          expect(await repository.skills.reserve(skill, later)).toBe(true);
+          expect(
+            await repository.skills.reserve(
+              { ...skill, id: randomUUID(), name: "VERIFY-LOGS" },
+              later,
+            ),
+          ).toBe(false);
+          expect(await repository.skills.list()).toEqual([]);
+          expect(await repository.skills.publish(skillId, now)).toBe(true);
+          expect(await repository.skills.find(skillId)).toEqual(skill);
+          expect(await repository.skills.list(true)).toEqual([]);
+          expect(await repository.skills.setEnabled(skillId, true, later)).toBe(true);
+          expect(await repository.skills.list(true)).toMatchObject([
+            { id: skillId, enabled: true },
+          ]);
+          expect(await repository.skills.remove(skillId, later)).toBe(true);
+          expect(await repository.skills.find(skillId)).toBeNull();
+          expect(await repository.skills.cleanupDue(later, 1)).toMatchObject([{ id: skillId }]);
+          expect(await repository.skills.cleanupDue(later, 1)).toEqual([]);
+          await repository.skills.finishCleanup(skillId);
+          expect(await repository.skills.reserve(skill, later)).toBe(true);
+          expect(await repository.skills.cleanupDue(later, 1)).toMatchObject([{ id: skillId }]);
+          expect(await repository.skills.publish(skillId, later)).toBe(false);
+          await repository.skills.finishCleanup(skillId);
           // Live DDT cases resolve by reference. Ignore a later edit for an older attempt.
           const historicalRun = suffix + "-failed";
           const attempt = historicalRun + "-1";

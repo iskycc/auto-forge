@@ -624,9 +624,6 @@ describe("concise stack-first analysis", () => {
     fixture.work.strategy = "stack_groups_v2";
     fixture.work.signature = "exact-stack-bundle-v1:test";
     fixture.work.memberCount = 10;
-    fixture.configuration.referencePrompts = [
-      { title: "参考", content: "环境依赖波动优先核对重跑。" },
-    ];
     fixture.groupMembers.mockResolvedValue(
       Array.from({ length: 10 }, (_, index) => ({
         id: `member-${index}`,
@@ -655,7 +652,6 @@ describe("concise stack-first analysis", () => {
     await fixture.worker.tick(new AbortController().signal);
     expect(fixture.complete).toHaveBeenCalledTimes(1);
     const input = fixture.complete.mock.calls[0]![0];
-    expect(JSON.stringify(input.messages)).toContain("环境依赖波动");
     const payload = JSON.parse(input.messages.at(-1).content);
     expect(payload.members).toHaveLength(10);
     expect(fixture.saveStackGroup).toHaveBeenCalledWith(
@@ -677,15 +673,7 @@ describe("concise stack-first analysis", () => {
       evidenceReferences: ["stack"],
     };
     expect(renderPreliminaryConclusion(conclusion).split("\n")).toHaveLength(3);
-    expect(
-      aiPromptMessages(
-        aiModelConfigurationSchema.parse({
-          baseUrl: "http://model/v1",
-          modelId: "test",
-          referencePrompts: [{ title: "业务规则", content: "核对交易状态。" }],
-        }),
-      ),
-    ).toHaveLength(2);
+    expect(aiPromptMessages()).toHaveLength(1);
     expect(() =>
       readPreliminaryConclusion(
         {
@@ -840,7 +828,7 @@ describe("automatic final-round intake", () => {
       service.create(identity, { batchId: "batch", requestKey: "manual" }),
     ).rejects.toMatchObject({ code: "AI_BATCH_ACTIVE" });
     await expect(service.createAutomatic(identity, "batch")).resolves.toMatchObject({
-      strategy: "stack_context_v4",
+      strategy: "stack_context_v5",
       requestedBy: "actor",
     });
     expect(create).toHaveBeenCalledWith(

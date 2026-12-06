@@ -738,6 +738,13 @@
     },
     {
       "ecosystem": "npm",
+      "name": "argparse",
+      "version": "2.0.1",
+      "license": "Python-2.0",
+      "homepage": "https://github.com/nodeca/argparse#readme"
+    },
+    {
+      "ecosystem": "npm",
       "name": "asn1",
       "version": "0.2.6",
       "license": "MIT",
@@ -1218,6 +1225,13 @@
       "version": "4.0.0",
       "license": "MIT",
       "homepage": "https://github.com/lydell/js-tokens#readme"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "js-yaml",
+      "version": "4.3.1",
+      "license": "MIT",
+      "homepage": "https://github.com/nodeca/js-yaml#readme"
     },
     {
       "ecosystem": "npm",

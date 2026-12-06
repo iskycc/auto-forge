@@ -1,5 +1,5 @@
 import type { AiGroupWork, AiIssueBatchWork } from "@autoforge/application";
-import { AI_SEMANTIC_CLASSIFICATION_STRATEGY } from "@autoforge/contracts";
+import { usesAiStackContext } from "@autoforge/contracts";
 import type { AiSqlStatement } from "./ai-analysis-repository";
 
 export function issueStatement(text: string, ...values: AiSqlStatement["values"]): AiSqlStatement {
@@ -7,7 +7,7 @@ export function issueStatement(text: string, ...values: AiSqlStatement["values"]
 }
 
 export function issueMemberKey(work: AiGroupWork) {
-  return work.strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY
+  return usesAiStackContext(work.strategy)
     ? { column: "candidate_group_id", value: work.id }
     : { column: "signature", value: work.signature };
 }

@@ -1,10 +1,13 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { join } from "node:path";
 import { uuidV7 } from "@autoforge/ids";
+import { MemoryCache } from "@autoforge/cache/memory";
 import { aiThreadConfigurationSchema } from "./ai-analysis-configuration";
 import {
   AiAnalysisWorker,
   AiAnalysisService,
+  AiSkillLibrary,
+  AiSkillRuntime,
   resolveAutomaticAiAuthority,
   type AiAnalysisRepository,
   type AiConfigurationRecord,
@@ -39,6 +42,8 @@ const clock = { now: () => new Date() };
 const ids = { next: uuidV7 };
 const canWork = () => Atomics.load(priority, 0) === 0 && !shutdown.signal.aborted;
 const service = new AiAnalysisService(resources.repository, resources.batches, cipher, clock, ids);
+const skillLibrary = new AiSkillLibrary(resources.repository.skills, resources.objects, clock, ids);
+const skillCache = resources.cache ?? new MemoryCache(256);
 let modelBackoffUntil = 0;
 const worker = new AiAnalysisWorker(
   resources.repository,
@@ -62,12 +67,15 @@ const worker = new AiAnalysisWorker(
   () => {
     modelBackoffUntil = Date.now() + 1000;
   },
+  new AiSkillRuntime(skillLibrary, skillCache, report),
 );
 let automaticAfter: string | null = null;
 let nextAutomaticAt = 0;
 let nextPreparationAt = 0;
 let nextInferenceAt = 0;
 let nextConfigurationAt = 0;
+let nextSkillCleanupAt = 0;
+let cleaningSkills = false;
 let preparing = false;
 let scanningAutomatic = false;
 let inferenceInFlight = 0;
@@ -118,6 +126,17 @@ try {
     try {
       if (canWork()) {
         const now = Date.now();
+        if (!cleaningSkills && now >= nextSkillCleanupAt) {
+          nextSkillCleanupAt = now + 60_000;
+          cleaningSkills = true;
+          background(async () => {
+            try {
+              await skillLibrary.cleanup(shutdown.signal);
+            } finally {
+              cleaningSkills = false;
+            }
+          });
+        }
         if (now >= nextConfigurationAt) {
           nextConfigurationAt = now + 1000;
           modelConfiguration = await resources.repository.configuration();
@@ -163,6 +182,7 @@ try {
   }
 } finally {
   await Promise.all(running);
+  if (!resources.cache) await skillCache.close();
   await resources.close();
   parentPort?.close();
 }

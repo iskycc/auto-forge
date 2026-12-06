@@ -25,14 +25,32 @@ test("AI merges different input values across stack signatures and refines the f
   const timeout = "发布请求已受理，持久化响应超时";
   const rejected = "入参触发校验拒绝";
   const inputs = [
-    { name: "周一宁", date: "2026-12-01", count: 3, cause: timeout },
-    { name: "王晴", date: "2026-12-09", count: 2, cause: timeout },
-    { name: "沈青云", date: "2027-01-02", count: 2, cause: rejected },
+    {
+      name: "周一宁",
+      date: "2026-12-01",
+      count: 1,
+      cause: timeout,
+      outcome: "expected=received, actual=pending",
+    },
+    {
+      name: "王晴",
+      date: "2026-12-09",
+      count: 2,
+      cause: timeout,
+      outcome: "expected=received, actual=pending",
+    },
+    {
+      name: "沈青云",
+      date: "2027-01-02",
+      count: 2,
+      cause: rejected,
+      outcome: "expected=valid, actual=missing owner",
+    },
   ];
   const sharedDiagnostic = "发布服务未写入确认事件";
   const cases = inputs.flatMap((input, cohort) =>
     Array.from({ length: input.count }, (_, index) => ({
-      stack: `java.lang.AssertionError: profile publication failed after validating business data and waiting for a result; name=${input.name}, date=${input.date}`,
+      stack: `java.lang.AssertionError: profile publication failed after validating business data and waiting for a result; name=${input.name}, date=${input.date}; ${input.outcome}`,
       cause: input.cause,
       diagnostic: sharedDiagnostic,
       classPath: `example.ProfilePublication${cohort}Test`,
@@ -47,7 +65,7 @@ test("AI merges different input values across stack signatures and refines the f
       diagnostic: "业务校验拒绝写入",
       cause: "校验拒绝",
     },
-    { ...cases[3]!, caseId: "不同需求", srId: "002", diagnostic: "数据库回滚", cause: "事务回滚" },
+    { ...cases[1]!, caseId: "不同需求", srId: "002", diagnostic: "数据库回滚", cause: "事务回滚" },
   );
   const classifications: Array<{
     stacks: Array<{
@@ -67,6 +85,7 @@ test("AI merges different input values across stack signatures and refines the f
   const refined = new Set<string>();
   const independent = new Set<string>();
   const comparedScopes = new Set<string>();
+  let unsupportedMatches = 0;
   let rateLimit = true;
   const fixtureErrors: unknown[] = [];
   const model = createServer(async (request, response) => {
@@ -107,7 +126,7 @@ test("AI merges different input values across stack signatures and refines the f
               decision: "same",
               candidateId: target.stackId,
               summary: "资料发布结果未返回",
-              crossScopeEvidence: { current: sharedDiagnostic, candidate: sharedDiagnostic },
+              diagnosticEvidence: { current: sharedDiagnostic, candidate: sharedDiagnostic },
               evidenceReferences: [current.evidenceId, target.samples[0]!.evidenceId],
             };
           }),
@@ -130,14 +149,19 @@ test("AI merges different input values across stack signatures and refines the f
           for (const entry of context.existingCategories)
             comparedScopes.add(entry.representativeScopeMatch);
           const match = context.existingCategories.find(
-            (entry: { summary: string }) => entry.summary === cause,
+            (entry: { summary: string }) =>
+              entry.summary === (cause === rejected ? timeout : cause),
           );
+          if (match && cause === rejected) unsupportedMatches++;
           verdict = {
             categoryId: match?.categoryId ?? null,
             useExistingConclusion: Boolean(match),
             summary,
             conclusion,
             affectedSubjects: [],
+            // Submit a claimed match even when its cited causal observation belongs to another case.
+            diagnosticQuote: cause ? `实际原因=${match?.summary ?? cause}` : null,
+            representativeQuote: match?.representativeQuote ?? null,
           };
         } else if (context.stage === "read_issue_member") {
           verdict = { conclusion, affectedSubjects: [] };
@@ -213,7 +237,7 @@ test("AI merges different input values across stack signatures and refines the f
     await page.getByRole("button", { name: "AI 初步分析", exact: true }).first().click();
     const dialog = page.getByRole("dialog", { name: "批次 AI 初步分析", exact: true });
     await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText("根据故障机制归并不同堆栈");
+    await expect(dialog).toContainText("候选组累计至少 3 例");
     await expect
       .poll(
         async () => {
@@ -225,7 +249,7 @@ test("AI merges different input values across stack signatures and refines the f
         },
         { timeout: 100_000 },
       )
-      .toMatchObject({ status: "completed", completed: 9, classificationReviewed: 7 });
+      .toMatchObject({ status: "completed", completed: 7, classificationReviewed: 3 });
     expect(rateLimit).toBe(false);
     expect(classifications).toHaveLength(1);
     const [classified] = classifications;
@@ -247,9 +271,10 @@ test("AI merges different input values across stack signatures and refines the f
         }),
       ]),
     );
-    expect(classified!.stacks.reduce((sum, { count }) => sum + count, 0)).toBe(9);
+    expect(classified!.stacks.reduce((sum, { count }) => sum + count, 0)).toBe(7);
     expect(comparedScopes.has("different")).toBe(true);
-    expect(refined.size).toBe(7);
+    expect(refined.size).toBe(5);
+    expect(unsupportedMatches).toBe(2);
     expect(independent.size).toBe(4);
     const download = await page.request.get(
       `/api/v1/run-batches/${batchId}/export?template=failure-analysis&scope=final`,
@@ -259,12 +284,14 @@ test("AI merges different input values across stack signatures and refines the f
     const labels = sheet.getRow(1).values as string[];
     const rank = labels.indexOf("AI分析问题类别");
     const summary = labels.indexOf("问题类别简述");
+    const reason = labels.indexOf("AI 初步分析原因");
     expect(rank).toBeGreaterThan(0);
-    expect(sheet.rowCount).toBe(10);
-    const rows = Array.from({ length: 9 }, (_, index) => sheet.getRow(index + 2));
-    expect(rows.filter((row) => row.getCell(rank).text === "第一类问题")).toHaveLength(5);
+    expect(sheet.rowCount).toBe(8);
+    const rows = Array.from({ length: 7 }, (_, index) => sheet.getRow(index + 2));
+    expect(rows.filter((row) => row.getCell(rank).text === "第一类问题")).toHaveLength(3);
     expect(rows.filter((row) => row.getCell(rank).text === "非大批量问题")).toHaveLength(4);
-    expect(rows.filter((row) => row.getCell(summary).text === timeout)).toHaveLength(5);
+    expect(rows.filter((row) => row.getCell(summary).text === timeout)).toHaveLength(3);
+    expect(rows.filter((row) => row.getCell(reason).text.includes(rejected))).toHaveLength(2);
     await expect(dialog.getByRole("button", { name: "重新分析", exact: true })).toBeVisible();
     for (const viewport of [
       { width: 1024, height: 768 },
@@ -314,8 +341,8 @@ test("AI batch classification shares refined conclusions and exports ranked issu
     { stack: stack.wallet, cause: "钱包缓存过期", count: 5, rank: "第三类问题" },
     { stack: stack.wallet, cause: "钱包断言写错", count: 1 },
     { stack: stack.gateway, cause: "网关鉴权服务故障", count: 7, rank: "第一类问题" },
-    { stack: stack.small, cause: "请求参数错误", count: 4 },
-    { stack: stack.fallback, cause: "重复请求头", count: 3 },
+    { stack: stack.small, cause: "请求参数错误", count: 2 },
+    { stack: stack.fallback, cause: "重复请求头", count: 3, rank: "第四类问题" },
     { stack: stack.fallback, cause: "重复流水号", count: 2 },
   ];
   const cases = cohorts.flatMap((cohort) => Array.from({ length: cohort.count }, () => cohort));
@@ -422,6 +449,7 @@ test("AI batch classification shares refined conclusions and exports ranked issu
           categoryId: string;
           summary: string;
           reason: string;
+          representativeQuote?: string;
           requiresUpdatedConclusion?: boolean;
         }>;
         comparisons.set(index, candidates);
@@ -434,6 +462,8 @@ test("AI batch classification shares refined conclusions and exports ranked issu
           useExistingConclusion,
           summary: useExistingConclusion ? "逐例复核时的临时简述" : cause,
           affectedSubjects: index === 1 ? context.subjectCandidates : subject ? [subject] : [],
+          diagnosticQuote: cause ? `实际原因=${cause}` : null,
+          representativeQuote: match?.representativeQuote ?? null,
           conclusion: {
             ...conclusion,
             reason: improves
@@ -455,7 +485,7 @@ test("AI batch classification shares refined conclusions and exports ranked issu
             blockedIndependent--;
           }
         }
-        if (index === 21 && context.output === "final" && rejectedFinals === 0) {
+        if (index === 19 && context.output === "final" && rejectedFinals === 0) {
           rejectedFinals++;
           verdict = { ...conclusion, reason: "本片最早的解释性异常仍需结合后续片段核实。" };
         } else verdict = conclusion;
@@ -726,9 +756,10 @@ test("AI batch classification shares refined conclusions and exports ranked issu
         ["钱包数据库连接池", 6],
         ["钱包缓存过期", 5],
         ["网关鉴权服务故障", 7],
+        ["重复请求头", 3],
       ]),
     );
-    expect(synthesizedMembers.size).toBe(3);
+    expect(synthesizedMembers.size).toBe(4);
     expect(comparisons.get(0)).toEqual([]);
     expect(comparisons.get(1)).toEqual([expect.objectContaining({ summary: "钱包数据库连接池" })]);
     expect(comparisons.get(2)).toEqual(
@@ -868,7 +899,7 @@ test("AI batch classification shares refined conclusions and exports ranked issu
         } else expect(row?.[1]).not.toContain("受影响对象");
         expect(row?.slice(2)).toEqual([item.rank ?? "非大批量问题", item.rank ? item.cause : ""]);
       }
-      for (const rank of ["第一类问题", "第二类问题", "第三类问题"]) {
+      for (const rank of ["第一类问题", "第二类问题", "第三类问题", "第四类问题"]) {
         const rows = [...exported.values()].filter((row) => row[2] === rank);
         expect(new Set(rows.map((row) => JSON.stringify(row))).size).toBe(1);
       }
@@ -1212,36 +1243,11 @@ test("AI settings, durable batch and single analysis, retry and partial export p
     await enabled.click();
     await expect(enabled).not.toBeChecked();
     await enabled.click();
-    await page.getByRole("button", { name: "参考提示词（0）", exact: true }).click();
-    const prompts = page.getByRole("dialog", { name: "AI 分析参考提示词", exact: true });
-    for (const [index, content] of [
-      "连接重置优先考虑瞬时波动。",
-      "业务错误码需要结合协议判断。",
-    ].entries()) {
-      await prompts.getByRole("button", { name: /添加参考提示词$/u }).click();
-      await prompts
-        .getByLabel("提示词标题", { exact: true })
-        .nth(index)
-        .fill(`验收参考 ${index + 1}`);
-      await prompts.getByLabel("提示词内容", { exact: true }).nth(index).fill(content);
-    }
-    const promptScreenshots =
-      process.env.AUTOFORGE_UI_SCREENSHOT_DIR ?? testInfo.outputPath("screenshots");
-    await mkdir(promptScreenshots, { recursive: true });
-    for (const width of [1024, 1536]) {
-      await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
-      await expectUiIntegrity(page);
-      await page.screenshot({
-        path: resolve(promptScreenshots, `ai-prompts-${width}.png`),
-        animations: "disabled",
-      });
-    }
-    await prompts.getByRole("button", { name: "应用到配置", exact: true }).click();
     await page.getByRole("button", { name: "保存配置", exact: true }).click();
     await expect(page.getByText("已保存；新分析请求立即使用此配置，无需重启。")).toBeVisible();
     await page.reload();
     await expect(enabled).toBeChecked();
-    await expect(page.getByRole("button", { name: "参考提示词（2）", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /技能管理$/u })).toBeVisible();
     await page.getByRole("button", { name: "检查连接", exact: true }).click();
     await expect(page.getByText("模型连接与工具调用检查通过。", { exact: true })).toBeVisible();
     const screenshots =
@@ -1263,19 +1269,6 @@ test("AI settings, durable batch and single analysis, retry and partial export p
           animations: "disabled",
           fullPage: true,
         });
-        await page.getByRole("button", { name: "参考提示词（2）", exact: true }).click();
-        await expect(prompts.getByLabel("提示词内容", { exact: true }).first()).toHaveValue(
-          "连接重置优先考虑瞬时波动。",
-        );
-        await expectUiIntegrity(page);
-        await page.screenshot({
-          path: resolve(screenshots, `ai-prompts-${theme}-${width}.png`),
-          animations: "disabled",
-        });
-        await prompts
-          .locator(".ant-modal-footer")
-          .getByRole("button", { name: "取消", exact: true })
-          .click();
       }
     }
     const suffix = uniqueName("ai-analysis");

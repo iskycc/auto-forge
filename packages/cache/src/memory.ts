@@ -5,6 +5,8 @@ type Entry = { value: string; expiresAt: number };
 export class MemoryCache implements CachePort {
   private readonly entries = new Map<string, Entry>();
 
+  constructor(private readonly maximumEntries = Number.POSITIVE_INFINITY) {}
+
   async readUsage(): Promise<InfrastructureUsageSample> {
     return {
       metrics: [
@@ -34,10 +36,13 @@ export class MemoryCache implements CachePort {
     ttlMs: number;
   }): Promise<void> {
     validateTtl(input.ttlMs);
-    this.entries.set(
-      namespacedKey(input.namespace, input.tenantId, input.schemaVersion, input.key),
-      { value: input.value, expiresAt: Date.now() + input.ttlMs },
-    );
+    const key = namespacedKey(input.namespace, input.tenantId, input.schemaVersion, input.key);
+    this.entries.delete(key);
+    if (this.entries.size >= this.maximumEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest !== undefined) this.entries.delete(oldest);
+    }
+    this.entries.set(key, { value: input.value, expiresAt: Date.now() + input.ttlMs });
   }
 
   async delete(namespace: string, tenantId: string, schemaVersion: number, key: string) {

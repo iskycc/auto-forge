@@ -4,7 +4,7 @@ import {
   type AiStackCandidate,
   type AiStackDecision,
 } from "@autoforge/application";
-import { AI_BULK_ISSUE_MINIMUM, AI_STACK_CONTEXT_PAGE_LIMIT } from "@autoforge/contracts";
+import { aiBulkIssueMinimum, AI_STACK_CONTEXT_PAGE_LIMIT } from "@autoforge/contracts";
 import type { AiSql, AiSqlBatch, AiSqlStatement } from "./ai-analysis-repository";
 import { issueStatement as sql, moveIssueBatch, ownedIssueBatch } from "./ai-issue-batch-write";
 
@@ -219,7 +219,7 @@ export class SqlAiStackCandidates {
     const independent: string[] = [];
     for (const row of rows) {
       const count = Number(row.group_member_count);
-      if (count < AI_BULK_ISSUE_MINIMUM || typeof row.group_signature !== "string") {
+      if (count < aiBulkIssueMinimum(work.strategy) || typeof row.group_signature !== "string") {
         independent.push(String(row.id));
         continue;
       }

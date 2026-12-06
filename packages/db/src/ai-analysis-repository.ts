@@ -9,7 +9,7 @@ import type {
 } from "@autoforge/application";
 import {
   AI_BATCH_CLASSIFICATION_STRATEGY,
-  AI_SEMANTIC_CLASSIFICATION_STRATEGY,
+  AI_ISSUE_CLASSIFICATION_STRATEGIES,
   isAiIssueClassification,
   AI_INTERMEDIATE_CONCLUSION_SUFFIX,
   aiAnalysisRuntimeSnapshotSchema,
@@ -21,6 +21,7 @@ import {
 } from "@autoforge/contracts";
 import { SqlAiIssueClassification } from "./ai-issue-classification";
 import { issueMemberKey } from "./ai-issue-batch-write";
+import { SqlAiSkills } from "./ai-skills";
 
 export type AiSqlStatement = { text: string; values: Array<string | number | null> };
 export type AiSql = (statement: AiSqlStatement) => Promise<Record<string, unknown>[]>;
@@ -33,7 +34,9 @@ const ACTIVE_JOB = "status IN ('queued','preparing','analyzing','summarizing')";
 const RUNTIME_JOB_LIMIT = 20;
 const REUSABLE_STACK_GROUP =
   "member_count>=10 AND signature LIKE 'exact-stack-bundle-%' AND conclusion IS NOT NULL AND status='completed'";
-const ISSUE_STRATEGIES_SQL = `'${AI_BATCH_CLASSIFICATION_STRATEGY}','${AI_SEMANTIC_CLASSIFICATION_STRATEGY}'`;
+const ISSUE_STRATEGIES_SQL = AI_ISSUE_CLASSIFICATION_STRATEGIES.map(
+  (strategy) => `'${strategy}'`,
+).join(",");
 const CLAIMABLE_ITEM = `j.status='analyzing' AND i.status IN ('queued','ready','retry_wait','collecting','analyzing')
   AND (i.evidence_key IS NULL OR j.strategy NOT IN ('stack_groups_v2',${ISSUE_STRATEGIES_SQL})
        OR (j.strategy IN (${ISSUE_STRATEGIES_SQL}) AND j.issue_phase='individual'))`;
@@ -41,9 +44,17 @@ const OPEN_INDEPENDENT_ANALYSIS = `j.status='summarizing' AND j.strategy IN (${I
 const OWNED_ITEM_JOB = `EXISTS(SELECT 1 FROM ai_analysis_jobs j
   WHERE j.id=job_id AND (j.status='analyzing' OR (${OPEN_INDEPENDENT_ANALYSIS} AND evidence_key IS NOT NULL)))`;
 
+function parseStoredModelConfiguration(serialized: string) {
+  const configuration: unknown = JSON.parse(serialized);
+  if (configuration && typeof configuration === "object" && "referencePrompts" in configuration)
+    delete configuration.referencePrompts;
+  return aiModelConfigurationSchema.parse(configuration);
+}
+
 /** Shared SQL semantics; each dialect owns binding, transactions and short lock budgets. */
 export class SqlAiAnalysisRepository implements AiAnalysisRepository {
   readonly issues: SqlAiIssueClassification;
+  readonly skills: SqlAiSkills;
   constructor(
     private readonly query: AiSql,
     private readonly write: AiSqlBatch,
@@ -51,6 +62,7 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
     private readonly wakeup: (job: AiAnalysisJob) => AiSqlStatement,
   ) {
     this.issues = new SqlAiIssueClassification(query, write);
+    this.skills = new SqlAiSkills(query, write);
   }
 
   async configuration(): Promise<AiConfigurationRecord> {
@@ -60,9 +72,7 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
     return row
       ? {
           revision: Number(row.revision),
-          configuration: aiModelConfigurationSchema.parse(
-            JSON.parse(String(row.configuration_json)),
-          ),
+          configuration: parseStoredModelConfiguration(String(row.configuration_json)),
           encryptedKey: row.encrypted_key === null ? null : String(row.encrypted_key),
         }
       : { revision: 0, configuration: null, encryptedKey: null };

@@ -11,13 +11,6 @@ export const aiReasoningEffortSchema = z.enum([
   "max",
 ]);
 
-export const aiReferencePromptSchema = z
-  .object({
-    title: z.string().trim().min(1).max(60),
-    content: z.string().trim().min(1).max(1500),
-  })
-  .strict();
-
 export const aiModelConfigurationSchema = z
   .object({
     enabled: z.boolean().default(false),
@@ -44,20 +37,11 @@ export const aiModelConfigurationSchema = z
     timeoutSeconds: z.number().int().min(10).max(300).default(90),
     maximumRetries: z.number().int().min(0).max(8).default(3),
     maximumEvidenceMiB: z.number().int().min(1).max(64).default(16),
-    referencePrompts: z.array(aiReferencePromptSchema).max(20).default([]),
   })
   .strict()
   .refine(
-    (value) =>
-      value.outputTokens * 4 +
-        5600 +
-        new TextEncoder().encode(JSON.stringify(value.referencePrompts)).byteLength <
-      value.contextTokens,
+    (value) => value.outputTokens * 4 + 5600 < value.contextTokens,
     "上下文不足，请降低输出预算或增大上下文，为工具、系统提示和证据保留空间。",
-  )
-  .refine(
-    (value) => new TextEncoder().encode(JSON.stringify(value.referencePrompts)).byteLength <= 20000,
-    "参考提示词合计不得超过 20,000 UTF-8 字节，请精简内容。",
   );
 export type AiModelConfiguration = z.infer<typeof aiModelConfigurationSchema>;
 export const updateAiModelConfigurationSchema = z
@@ -142,10 +126,15 @@ export const aiPreliminaryConclusionSchema = z
   .strict();
 export type AiPreliminaryConclusion = z.infer<typeof aiPreliminaryConclusionSchema>;
 export type AiConclusionDraft = AiConclusion | AiPreliminaryConclusion;
-export const AI_BULK_ISSUE_MINIMUM = 5;
+export const AI_BULK_ISSUE_MINIMUM = 3;
 export const AI_STACK_CONTEXT_PAGE_LIMIT = 12;
 export const AI_BATCH_CLASSIFICATION_STRATEGY = "stack_refinement_v3";
-export const AI_SEMANTIC_CLASSIFICATION_STRATEGY = "stack_context_v4";
+export const AI_SEMANTIC_CLASSIFICATION_STRATEGY = "stack_context_v5";
+export const AI_ISSUE_CLASSIFICATION_STRATEGIES = [
+  AI_BATCH_CLASSIFICATION_STRATEGY,
+  "stack_context_v4",
+  AI_SEMANTIC_CLASSIFICATION_STRATEGY,
+] as const;
 export const AI_ISSUE_CLASSIFICATION_PHASES = [
   "plan",
   "classify",
@@ -159,17 +148,28 @@ export type AiAnalysisStrategy =
   | "legacy"
   | "stack_groups_v2"
   | "single_full_v2"
-  | typeof AI_BATCH_CLASSIFICATION_STRATEGY
-  | typeof AI_SEMANTIC_CLASSIFICATION_STRATEGY;
+  | (typeof AI_ISSUE_CLASSIFICATION_STRATEGIES)[number];
+export function usesAiStackContext(strategy: unknown): boolean {
+  return strategy === "stack_context_v4" || strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY;
+}
+export function aiBulkIssueMinimum(strategy: AiAnalysisStrategy | undefined): number {
+  // A resumed job must keep the same cutoff for sealing, refinement and ranking.
+  return strategy === "stack_context_v4" || strategy === AI_BATCH_CLASSIFICATION_STRATEGY
+    ? 5
+    : AI_BULK_ISSUE_MINIMUM;
+}
 export function isAiIssueClassification(strategy: unknown): boolean {
-  return (
-    strategy === AI_BATCH_CLASSIFICATION_STRATEGY ||
-    strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY
-  );
+  return strategy === AI_BATCH_CLASSIFICATION_STRATEGY || usesAiStackContext(strategy);
 }
 export type AiIssueCategory = { rank: number; summary: string };
 export const AI_ISSUE_SUBJECT_LIMIT = 8;
 export const AI_ISSUE_SUBJECT_LENGTH = 80;
+export const AI_ISSUE_DIAGNOSTIC_QUOTE_LENGTH = 160;
+const aiDiagnosticQuoteSchema = z.string().trim();
+export const aiIssueFindingSchema = aiPreliminaryConclusionSchema.extend({
+  diagnosticQuote: aiDiagnosticQuoteSchema.max(AI_ISSUE_DIAGNOSTIC_QUOTE_LENGTH).optional(),
+});
+export type AiIssueFinding = z.infer<typeof aiIssueFindingSchema>;
 export const AI_ISSUE_SCOPE_PREFIX = "受影响对象：";
 export const aiIssueSubjectsSchema = z
   .array(
@@ -186,7 +186,11 @@ export const aiIssueScopeSchema = z
   .strict();
 export type AiIssueScope = z.infer<typeof aiIssueScopeSchema>;
 export const aiIssueMemberObservationSchema = z
-  .object({ conclusion: z.unknown(), affectedSubjects: aiIssueSubjectsSchema })
+  .object({
+    conclusion: z.unknown(),
+    affectedSubjects: aiIssueSubjectsSchema,
+    diagnosticQuote: aiDiagnosticQuoteSchema.nullish(),
+  })
   .strict();
 export const aiIssueSynthesisVerdictSchema = z
   .object({ summary: z.string(), conclusion: z.unknown() })
@@ -201,8 +205,8 @@ const aiStackContextVerdictSchema = z
     stackId: z.string().max(16),
     decision: z.enum(["same", "different", "insufficient"]),
     candidateId: z.string().max(16).nullable(),
-    crossScopeEvidence: z
-      .object({ current: z.string().max(160), candidate: z.string().max(160) })
+    diagnosticEvidence: z
+      .object({ current: aiDiagnosticQuoteSchema, candidate: aiDiagnosticQuoteSchema })
       .strict()
       .nullish(),
     summary: z.string().trim().min(1).max(120),
@@ -221,6 +225,8 @@ export const aiIssueVerdictSchema = z
     summary: z.string(),
     conclusion: z.unknown(),
     affectedSubjects: aiIssueSubjectsSchema.default([]),
+    diagnosticQuote: aiDiagnosticQuoteSchema.nullish(),
+    representativeQuote: aiDiagnosticQuoteSchema.nullish(),
   })
   .strict();
 export type AiAnalysisStatus =

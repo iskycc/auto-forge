@@ -1,4 +1,8 @@
-import { AI_ISSUE_SUBJECT_LIMIT, aiModelConfigurationSchema } from "@autoforge/contracts";
+import {
+  AI_ISSUE_SUBJECT_LIMIT,
+  AI_SEMANTIC_CLASSIFICATION_STRATEGY,
+  aiModelConfigurationSchema,
+} from "@autoforge/contracts";
 import { expect, it, vi } from "vitest";
 import type {
   AiEvidencePort,
@@ -73,7 +77,7 @@ function evidenceRepository(stackLine?: string, scope?: AiStackScope): AiEvidenc
   };
 }
 
-it("requires evidence from both sides before merging one signature into another", async () => {
+it("requires concrete evidence from both sides before merging stacks from the same package", async () => {
   const work: AiIssueBatchWork = {
     jobId: "job",
     batchId: "batch",
@@ -81,7 +85,7 @@ it("requires evidence from both sides before merging one signature into another"
     requestedBy: "actor",
     leaseToken: "worker",
     phase: "classify",
-    strategy: "stack_context_v4",
+    strategy: AI_SEMANTIC_CLASSIFICATION_STRATEGY,
     cursor: "",
     attempts: 0,
   };
@@ -94,10 +98,12 @@ it("requires evidence from both sides before merging one signature into another"
       fallback: vi.fn(),
     },
   });
+  const observed = "发布对象等待依赖响应超时";
+  let diagnosticEvidence: { current: string; candidate: string } | null = null;
   let evidenceReferences = ["s1-1", "g2-1"];
   const classifier = new AiIssueClassifier(
     { issues, groupMembers: vi.fn() },
-    evidenceRepository("发布对象等待依赖响应超时"),
+    evidenceRepository(observed, { kind: "package", value: "example" }),
     aiModelConfigurationSchema.parse({ baseUrl: "http://model/v1", modelId: "test" }),
     async (_messages, tool) => ({
       role: "assistant",
@@ -116,6 +122,7 @@ it("requires evidence from both sides before merging one signature into another"
                   candidateId: "g1",
                   summary: "依赖等待超时",
                   evidenceReferences,
+                  diagnosticEvidence,
                 },
               ],
             }),
@@ -130,8 +137,14 @@ it("requires evidence from both sides before merging one signature into another"
   expect(save).not.toHaveBeenCalled();
   evidenceReferences = ["s1-1", "g1-1"];
   await classifier.classifySemanticStack(work, signal);
-  expect(save).toHaveBeenCalledOnce();
-  expect(save).toHaveBeenCalledWith(
+  expect(save).toHaveBeenLastCalledWith(
+    work,
+    [expect.objectContaining({ signature: "current", groupSignature: "current" })],
+    expect.any(String),
+  );
+  diagnosticEvidence = { current: observed, candidate: observed };
+  await classifier.classifySemanticStack(work, signal);
+  expect(save).toHaveBeenLastCalledWith(
     work,
     [
       expect.objectContaining({
@@ -202,7 +215,7 @@ it.each(["package", "srId"] as const)(
                       candidateId: "s1",
                       summary: "不充分",
                       evidenceReferences: ["s2-1", "s1-1"],
-                      crossScopeEvidence: { current: excerpt, candidate: "未经日志证明的猜测" },
+                      diagnosticEvidence: { current: excerpt, candidate: "未经日志证明的猜测" },
                     },
                     {
                       stackId: "s3",
@@ -210,7 +223,7 @@ it.each(["package", "srId"] as const)(
                       candidateId: "s1",
                       summary: "共同事件缺失",
                       evidenceReferences: ["s3-1", "s1-1"],
-                      crossScopeEvidence: { current: excerpt, candidate: excerpt },
+                      diagnosticEvidence: { current: excerpt, candidate: excerpt },
                     },
                   ],
                 }),
@@ -484,6 +497,139 @@ it("carries an existing match across candidate pages and preserves its conclusio
     candidates[0],
     expect.any(String),
     expect.objectContaining({ reason: "本用例临时原因" }),
+  );
+});
+
+it("reuses a category only after verifying the current stdout and the representative quote", async () => {
+  const observed = "名称校验通过后写入确认事件超时";
+  const candidate = {
+    id: "issue-1",
+    summary: "写入确认超时",
+    representativeQuote: "确认事件写入事务超出期限",
+    conclusion: {
+      recommendation: "rerun_likely" as const,
+      reason: "写入确认事件的事务超出期限。",
+      evidence: "发布未收到持久化回执。",
+      evidenceReferences: ["stdout-1"],
+    },
+  };
+  const work: AiGroupWork = {
+    strategy: AI_SEMANTIC_CLASSIFICATION_STRATEGY,
+    id: "group",
+    jobId: "job",
+    batchId: "batch",
+    projectId: "project",
+    requestedBy: "actor",
+    leaseToken: "worker",
+    cursor: "",
+    signature: "shared-stack",
+    conclusion: null,
+    attempts: 0,
+    processed: 1,
+    memberCount: 3,
+  };
+  const issues = issueRepository({
+    categories: async () => [candidate],
+    saveRefinement: vi.fn(async (_work, progress) => {
+      work.refinement = progress.state;
+      work.partCursor = progress.partCursor;
+    }),
+  });
+  const evidence = evidenceRepository();
+  const conclusion = { ...candidate.conclusion, evidenceReferences: ["stdout-2"] };
+  let decision = {
+    categoryId: "1" as string | null,
+    useExistingConclusion: true,
+    summary: candidate.summary,
+    conclusion,
+    diagnosticQuote: candidate.representativeQuote,
+    representativeQuote: candidate.representativeQuote as string | null,
+  };
+  const classifier = new AiIssueClassifier(
+    {
+      issues,
+      groupMembers: async () => [
+        { id: "member", displayName: "用例", conclusion: null, reason: null, evidenceKey: "log" },
+      ],
+    },
+    {
+      ...evidence,
+      read: async (key) => ({
+        ...(await evidence.read(key)),
+        parts: [
+          { id: "stdout-1", objectKey: "first", sizeBytes: 50 },
+          { id: "stdout-2", objectKey: "last", sizeBytes: 50 },
+        ],
+      }),
+      part: async (part) => (part.id === "stdout-1" ? observed : "断言不一致"),
+    },
+    aiModelConfigurationSchema.parse({ baseUrl: "http://model/v1", modelId: "test" }),
+    async (messages, tool) => {
+      const { stage, diagnosticQuote, existingCategories } = JSON.parse(
+        messages.find(({ role }) => role === "user")!.content!,
+      );
+      const draft = stage === "read_issue_member";
+      if (!draft) {
+        expect(diagnosticQuote).toBe(observed);
+        expect(existingCategories[0].representativeQuote).toBe(candidate.representativeQuote);
+      }
+      return {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "verdict",
+            type: "function",
+            function: {
+              name: tool.function.name,
+              arguments: JSON.stringify(
+                draft
+                  ? {
+                      conclusion: candidate.conclusion,
+                      affectedSubjects: [],
+                      diagnosticQuote: observed,
+                    }
+                  : decision,
+              ),
+            },
+          },
+        ],
+      };
+    },
+    () => "2026-12-06T00:00:00Z",
+  );
+  const signal = new AbortController().signal;
+  await classifier.refineMember(work, signal);
+  expect(issues.assignCategory).not.toHaveBeenCalled();
+  await classifier.refineMember(work, signal);
+  expect(issues.assignCategory).not.toHaveBeenCalled();
+  expect(issues.skipMember).toHaveBeenCalledOnce();
+  decision = { ...decision, diagnosticQuote: observed, representativeQuote: "未提供的诊断事实" };
+  await classifier.refineMember(work, signal);
+  expect(issues.assignCategory).not.toHaveBeenCalled();
+  expect(issues.skipMember).toHaveBeenCalledTimes(2);
+  decision = { ...decision, representativeQuote: candidate.representativeQuote };
+  await classifier.refineMember(work, signal);
+  expect(issues.assignCategory).toHaveBeenLastCalledWith(
+    work,
+    "member",
+    candidate,
+    expect.any(String),
+    { ...conclusion, diagnosticQuote: observed },
+  );
+  decision = {
+    ...decision,
+    categoryId: null,
+    useExistingConclusion: false,
+    representativeQuote: null,
+  };
+  await classifier.refineMember(work, signal);
+  expect(issues.assignCategory).toHaveBeenLastCalledWith(
+    work,
+    "member",
+    expect.objectContaining({ id: "group:member" }),
+    expect.any(String),
+    { ...conclusion, diagnosticQuote: observed },
   );
 });
 

@@ -52,3 +52,5 @@ export * from "./ai-analysis";
 export * from "./jenkins-dependency-build";
 
 export * from "./runner-rejected-contact";
+
+export * from "./ai-skills";

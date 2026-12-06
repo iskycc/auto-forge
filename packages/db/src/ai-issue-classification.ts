@@ -9,12 +9,13 @@ import {
   type AiIssueSynthesis,
 } from "@autoforge/application";
 import {
-  AI_BATCH_CLASSIFICATION_STRATEGY,
-  AI_BULK_ISSUE_MINIMUM,
-  AI_SEMANTIC_CLASSIFICATION_STRATEGY,
+  AI_ISSUE_CLASSIFICATION_STRATEGIES,
+  aiBulkIssueMinimum,
+  usesAiStackContext,
+  aiIssueFindingSchema,
   aiIssueScopeSchema,
   aiPreliminaryConclusionSchema,
-  type AiPreliminaryConclusion,
+  type AiIssueFinding,
 } from "@autoforge/contracts";
 import type { AiSql, AiSqlBatch, AiSqlStatement } from "./ai-analysis-repository";
 import {
@@ -30,8 +31,13 @@ const PUBLICATION_PAGE = 100;
 
 function mapCategory(row: Record<string, unknown>): AiIssueCandidate {
   const representativeScopeKey = signatureScopeKey(row.representative_signature);
+  const representativeQuote =
+    typeof row.representative_finding === "string"
+      ? aiIssueFindingSchema.parse(JSON.parse(row.representative_finding)).diagnosticQuote
+      : undefined;
   return {
     ...(representativeScopeKey ? { representativeScopeKey } : {}),
+    ...(representativeQuote ? { representativeQuote } : {}),
     id: String(row.id),
     summary: String(row.summary),
     conclusion: aiPreliminaryConclusionSchema.parse(JSON.parse(String(row.conclusion_json))),
@@ -57,13 +63,12 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
   ): Promise<AiIssueBatchWork | null> {
     const eligible = sql(
       `SELECT j.id FROM ai_analysis_jobs j
-       WHERE j.strategy IN (?,?) AND j.status='summarizing' AND j.next_intake_at<=?
+       WHERE j.strategy IN (${AI_ISSUE_CLASSIFICATION_STRATEGIES.map(() => "?").join(",")}) AND j.status='summarizing' AND j.next_intake_at<=?
        AND (j.lease_expires_at IS NULL OR j.lease_expires_at<=?)
        AND (j.issue_phase<>'refine' OR NOT EXISTS (
          SELECT 1 FROM ai_analysis_groups g WHERE g.job_id=j.id AND g.status NOT IN ('completed','failed')
        )) ORDER BY j.updated_at,j.id LIMIT 1`,
-      AI_BATCH_CLASSIFICATION_STRATEGY,
-      AI_SEMANTIC_CLASSIFICATION_STRATEGY,
+      ...AI_ISSUE_CLASSIFICATION_STRATEGIES,
       now,
       now,
     );
@@ -113,7 +118,7 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
         await this.publish(work, now);
         return;
       case "classify":
-        if (work.strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY) {
+        if (usesAiStackContext(work.strategy)) {
           await this.write([moveIssueBatch(work, "seal", "", now)]);
           return;
         }
@@ -133,11 +138,11 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
       ),
     );
     const owned = ownedIssueBatch(work, now);
-    const semantic = work.strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY;
+    const semantic = usesAiStackContext(work.strategy);
     const candidates = rows.filter((row) =>
       semantic
         ? String(row.signature).startsWith(AI_STACK_LINE_SIGNATURE_PREFIX)
-        : Number(row.member_count) >= AI_BULK_ISSUE_MINIMUM,
+        : Number(row.member_count) >= aiBulkIssueMinimum(work.strategy),
     );
     const candidateSignatures = new Set(candidates.map((row) => String(row.signature)));
     const independent = rows
@@ -262,9 +267,11 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
       await this.query(
         sql(
           `SELECT c.id,c.summary,c.conclusion_json,c.affected_subjects_json,
-           (SELECT i.signature FROM ai_analysis_items i WHERE i.issue_category_id=c.id
-            AND i.issue_finding_json IS NOT NULL ORDER BY i.id LIMIT 1) AS representative_signature
-           FROM ai_analysis_issue_categories c WHERE c.group_id=? AND c.id>? ORDER BY c.id LIMIT ?`,
+           i.signature AS representative_signature,i.issue_finding_json AS representative_finding
+           FROM ai_analysis_issue_categories c
+           LEFT JOIN ai_analysis_items i ON i.id=(SELECT m.id FROM ai_analysis_items m
+             WHERE m.issue_category_id=c.id AND m.issue_finding_json IS NOT NULL ORDER BY m.id LIMIT 1)
+           WHERE c.group_id=? AND c.id>? ORDER BY c.id LIMIT ?`,
           work.id,
           after,
           limit,
@@ -312,7 +319,7 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
     memberId: string,
     category: AiIssueCandidate,
     now: string,
-    finding?: AiPreliminaryConclusion,
+    finding?: AiIssueFinding,
   ) {
     const owned = this.ownedGroup(work, now);
     const memberKey = issueMemberKey(work);
@@ -394,7 +401,7 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
       ),
     );
     const independent = items
-      .filter((item) => Number(item.member_count ?? 0) < AI_BULK_ISSUE_MINIMUM)
+      .filter((item) => Number(item.member_count ?? 0) < aiBulkIssueMinimum(work.strategy))
       .map((item) => String(item.id));
     const owned = this.ownedGroup(work, now, "releasing");
     await this.write([
@@ -431,7 +438,7 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
        ORDER BY id LIMIT 1`,
         work.id,
         work.synthesisAfter!,
-        AI_BULK_ISSUE_MINIMUM,
+        aiBulkIssueMinimum(work.strategy),
       ),
     );
     return row
@@ -456,7 +463,7 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
       )
     ).map((row) => ({
       id: String(row.id),
-      conclusion: aiPreliminaryConclusionSchema.parse(JSON.parse(String(row.issue_finding_json))),
+      conclusion: aiIssueFindingSchema.parse(JSON.parse(String(row.issue_finding_json))),
     }));
   }
 
@@ -504,7 +511,7 @@ export class SqlAiIssueClassification implements AiIssueClassificationRepository
        ORDER BY c.member_count DESC,c.id LIMIT ?`,
         work.jobId,
         work.jobId,
-        AI_BULK_ISSUE_MINIMUM,
+        aiBulkIssueMinimum(work.strategy),
         PLAN_PAGE,
       ),
     );

@@ -2,7 +2,8 @@ import {
   aiConclusionSchema,
   type AiConclusion,
   type AiModelConfiguration,
-  AI_SEMANTIC_CLASSIFICATION_STRATEGY,
+  type AiModelRequestStage,
+  usesAiStackContext,
   isAiIssueClassification,
 } from "@autoforge/contracts";
 import {
@@ -29,6 +30,7 @@ import {
   type AiConfigurationRecord,
 } from "./ai-analysis-ports";
 import { AiIssueClassifier, estimateAiIssueTokens } from "./ai-issue-classifier";
+import type { AiSkillRuntime } from "./ai-skill-runtime";
 import type {
   CachePort,
   Clock,
@@ -100,6 +102,7 @@ export class AiAnalysisWorker {
     private readonly cache?: CachePort,
     private readonly isBusy: (error: unknown) => boolean = () => false,
     private readonly onModelWait: () => void = () => undefined,
+    private readonly skills?: AiSkillRuntime,
   ) {}
   async tick(
     signal: AbortSignal,
@@ -199,14 +202,8 @@ export class AiAnalysisWorker {
         const done = cursor >= evidence.parts.length;
         const messages: AiModelMessage[] = [
           ...(compact
-            ? aiPromptMessages(
-                record.configuration,
-                done ? AI_FINAL_CONCLUSION_PROMPT : AI_EVIDENCE_DRAFT_PROMPT,
-              )
-            : [
-                { role: "system" as const, content: AI_SYSTEM_PROMPT },
-                ...aiPromptMessages(record.configuration).slice(1),
-              ]),
+            ? aiPromptMessages(done ? AI_FINAL_CONCLUSION_PROMPT : AI_EVIDENCE_DRAFT_PROMPT)
+            : aiPromptMessages(AI_SYSTEM_PROMPT)),
           {
             role: "user",
             content: JSON.stringify({
@@ -254,59 +251,15 @@ export class AiAnalysisWorker {
           tool_call_id: "assigned-evidence",
           content: JSON.stringify({ evidenceId: part.id, text }),
         });
-        combined.throwIfAborted();
-        await this.authorize(work);
-        if (!this.canWork()) throw new AiResourceDeferral();
-        const estimatedTokens =
-          new TextEncoder().encode(JSON.stringify(messages)).byteLength +
-          record.configuration.outputTokens +
-          1500;
-        if (estimatedTokens > record.configuration.contextTokens)
-          throw new AiModelRequestError(
-            "证据块超出模型上下文，请增大上下文或降低输出预算后重新分析。",
-            false,
-          );
-        if (estimatedTokens > record.configuration.tokensPerMinute)
-          throw new AiModelRequestError(
-            "当前 TPM 预算小于单次请求所需额度，请提高预算后重新分析。",
-            false,
-          );
-        const token = this.ids.next();
-        const admitted = await this.reserveModel({
-          token,
-          work: { jobId: work.jobId, stage: "individual" },
-          revision: record.revision,
-          now: this.clock.now().toISOString(),
-          expiresAt: this.after((record.configuration.timeoutSeconds + 15) * 1000),
-          tokens: estimatedTokens,
-          configuration: record.configuration,
-        });
-        if (!admitted) {
-          await this.repository.wait(
-            work,
-            "等待模型并发、RPM／TPM 限额或服务冷却。",
-            this.after(3000),
-            this.clock.now().toISOString(),
-          );
-          return true;
-        }
-        let reply: AiModelMessage;
-        try {
-          reply = await this.model.complete({
-            configuration: record.configuration,
-            apiKey: record.encryptedKey
-              ? this.cipher.decrypt(record.encryptedKey, AI_KEY_PURPOSE)
-              : "",
-            messages,
-            tools: [compact ? PRELIMINARY_TOOL : SAVE_TOOL],
-            signal: AbortSignal.any([
-              combined,
-              AbortSignal.timeout(record.configuration.timeoutSeconds * 1000),
-            ]),
-          });
-        } finally {
-          await this.repository.releaseModel(token);
-        }
+        const reply = await this.infer(
+          record,
+          record.configuration,
+          work,
+          "individual",
+          messages,
+          compact ? PRELIMINARY_TOOL : SAVE_TOOL,
+          combined,
+        );
         const call = reply.tool_calls?.[0];
         if (
           !call ||
@@ -350,6 +303,15 @@ export class AiAnalysisWorker {
       }
     } catch (error) {
       if (!combined.aborted) {
+        if (error instanceof AiIssueQuotaDeferral) {
+          await this.repository.wait(
+            work,
+            "等待模型并发、RPM／TPM 限额或服务冷却。",
+            this.after(3000),
+            this.clock.now().toISOString(),
+          );
+          return true;
+        }
         if (error instanceof AiResourceDeferral || this.isBusy(error)) {
           await this.repository.wait(
             work,
@@ -428,50 +390,76 @@ export class AiAnalysisWorker {
       this.repository,
       this.evidence,
       configuration,
-      async (messages, tool) => {
-        signal.throwIfAborted();
-        if (!this.canWork()) throw new AiResourceDeferral();
-        await this.authorize(work);
-        signal.throwIfAborted();
-        const tokens = estimateAiIssueTokens(messages, configuration);
-        if (tokens > Math.min(configuration.contextTokens, configuration.tokensPerMinute))
-          throw new AiModelRequestError(
-            "当前日志与分类上下文超出模型预算，请调整配置后重试。",
-            false,
-          );
-        const token = this.ids.next();
-        const admitted = await this.reserveModel({
+      (messages, tool) =>
+        this.infer(
+          record,
+          configuration,
+          work,
+          "phase" in work ? "stack" : "group",
+          messages,
+          tool,
+          signal,
+        ),
+      () => this.clock.now().toISOString(),
+    );
+  }
+
+  private async infer(
+    record: AiConfigurationRecord,
+    configuration: AiModelConfiguration,
+    work: AiWork | AiIssueBatchWork | AiGroupWork,
+    stage: AiModelRequestStage,
+    messages: AiModelMessage[],
+    tool: AiToolDefinition,
+    signal: AbortSignal,
+  ) {
+    const deadline = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(configuration.timeoutSeconds * 1000),
+    ]);
+    const complete = async (conversation: AiModelMessage[], tools: AiToolDefinition[]) => {
+      deadline.throwIfAborted();
+      if (!this.canWork()) throw new AiResourceDeferral();
+      await this.authorize(work);
+      const tokens = estimateAiIssueTokens(conversation, configuration);
+      if (tokens > Math.min(configuration.contextTokens, configuration.tokensPerMinute))
+        throw new AiModelRequestError("证据超出模型上下文或 TPM 预算，请调整配置后重试。", false);
+      const token = this.ids.next();
+      if (
+        !(await this.reserveModel({
           token,
-          work: { jobId: work.jobId, stage: "phase" in work ? "stack" : "group" },
+          work: { jobId: work.jobId, stage },
           revision: record.revision,
           now: this.clock.now().toISOString(),
           expiresAt: this.after((configuration.timeoutSeconds + 15) * 1000),
           tokens,
           configuration,
+        }))
+      )
+        throw new AiIssueQuotaDeferral();
+      try {
+        const reply = await this.model.complete({
+          configuration,
+          apiKey: record.encryptedKey
+            ? this.cipher.decrypt(record.encryptedKey, AI_KEY_PURPOSE)
+            : "",
+          messages: conversation,
+          tools,
+          signal: deadline,
         });
-        if (!admitted) throw new AiIssueQuotaDeferral();
-        try {
-          const reply = await this.model.complete({
-            configuration,
-            apiKey: record.encryptedKey
-              ? this.cipher.decrypt(record.encryptedKey, AI_KEY_PURPOSE)
-              : "",
-            messages,
-            tools: [tool],
-            signal: AbortSignal.any([
-              signal,
-              AbortSignal.timeout(configuration.timeoutSeconds * 1000),
-            ]),
-          });
-          signal.throwIfAborted();
-          await this.authorize(work);
-          return reply;
-        } finally {
-          await this.repository.releaseModel(token);
-        }
-      },
-      () => this.clock.now().toISOString(),
-    );
+        deadline.throwIfAborted();
+        await this.authorize(work);
+        return reply;
+      } finally {
+        await this.repository.releaseModel(token);
+      }
+    };
+    return this.skills
+      ? this.skills.complete(
+          { jobId: work.jobId, configuration, messages, tool, signal: deadline },
+          complete,
+        )
+      : complete(messages, [tool]);
   }
 
   private async issueRetry(
@@ -529,8 +517,7 @@ export class AiAnalysisWorker {
         await this.repository.issues.advanceBatch(work, this.clock.now().toISOString());
       } else {
         const classifier = this.issueClassifier(record, configuration, work, signal);
-        if (work.strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY)
-          await classifier.classifySemanticStack(work, signal);
+        if (usesAiStackContext(work.strategy)) await classifier.classifySemanticStack(work, signal);
         else await classifier.classifyStacks(work, signal);
       }
     } catch (error) {
@@ -541,7 +528,7 @@ export class AiAnalysisWorker {
           isAiModelRequestError(error) &&
           !(error instanceof AiAnalysisAuthorityError) &&
           work.phase === "classify" &&
-          work.strategy === AI_SEMANTIC_CLASSIFICATION_STRATEGY
+          usesAiStackContext(work.strategy)
         ) {
           await this.repository.issues.semantic.fallback(work, retry.reason, retry.now);
           return true;
@@ -629,7 +616,6 @@ export class AiAnalysisWorker {
       }
       const messages: AiModelMessage[] = [
         { role: "system", content: AI_SYSTEM_PROMPT },
-        ...aiPromptMessages(configuration).slice(1),
         {
           role: "user",
           content: JSON.stringify({
@@ -675,45 +661,15 @@ export class AiAnalysisWorker {
         );
       signal.throwIfAborted();
       if (!this.canWork()) throw new AiResourceDeferral();
-      const token = this.ids.next();
-      if (
-        !(await this.reserveModel({
-          token,
-          work: { jobId: work.jobId, stage: "group" },
-          revision: record.revision,
-          now: this.clock.now().toISOString(),
-          expiresAt: this.after((configuration.timeoutSeconds + 15) * 1000),
-          tokens,
-          configuration,
-        }))
-      ) {
-        await this.repository.deferGroup(
-          work,
-          "等待模型额度。",
-          this.after(3000),
-          false,
-          this.clock.now().toISOString(),
-          false,
-        );
-        return true;
-      }
-      let reply: AiModelMessage;
-      try {
-        reply = await this.model.complete({
-          configuration,
-          apiKey: record.encryptedKey
-            ? this.cipher.decrypt(record.encryptedKey, AI_KEY_PURPOSE)
-            : "",
-          messages,
-          tools: [SAVE_TOOL],
-          signal: AbortSignal.any([
-            signal,
-            AbortSignal.timeout(configuration.timeoutSeconds * 1000),
-          ]),
-        });
-      } finally {
-        await this.repository.releaseModel(token);
-      }
+      const reply = await this.infer(
+        record,
+        configuration,
+        work,
+        "group",
+        messages,
+        SAVE_TOOL,
+        signal,
+      );
       const call = reply.tool_calls?.[0];
       if (call?.function.name !== "submit_ai_conclusion" || reply.tool_calls?.length !== 1)
         throw new AiModelRequestError("分组汇总未返回授权工具。", false);
@@ -734,6 +690,17 @@ export class AiAnalysisWorker {
       );
     } catch (error) {
       if (!signal.aborted) {
+        if (error instanceof AiIssueQuotaDeferral) {
+          await this.repository.deferGroup(
+            work,
+            "等待模型额度。",
+            this.after(3000),
+            false,
+            this.clock.now().toISOString(),
+            false,
+          );
+          return true;
+        }
         if (error instanceof AiResourceDeferral || this.isBusy(error)) {
           await this.repository.deferGroup(
             work,
@@ -783,7 +750,7 @@ export class AiAnalysisWorker {
     const reference = part?.id ?? candidates[0]?.id;
     if (!reference) throw new AiModelRequestError("本组缺少待分析的证据或成员。", false);
     const messagesFor = (): AiModelMessage[] => [
-      ...aiPromptMessages(configuration, AI_FINAL_CONCLUSION_PROMPT),
+      ...aiPromptMessages(AI_FINAL_CONCLUSION_PROMPT),
       {
         role: "user",
         content: JSON.stringify({
@@ -834,46 +801,15 @@ export class AiAnalysisWorker {
     }
     if ((!part && !members.length) || estimate() > configuration.contextTokens)
       throw new AiModelRequestError("分组证据超出模型上下文，请增大上下文后重新分析。", false);
-    const messages = messagesFor();
-    const tokens = estimate();
-    if (tokens > configuration.tokensPerMinute)
-      throw new AiModelRequestError("TPM 预算不足以读取当前分组证据，请提高预算后重试。", false);
-    signal.throwIfAborted();
-    if (!this.canWork()) throw new AiResourceDeferral();
-    const token = this.ids.next();
-    if (
-      !(await this.reserveModel({
-        token,
-        work: { jobId: work.jobId, stage: "group" },
-        revision: record.revision,
-        now: this.clock.now().toISOString(),
-        expiresAt: this.after((configuration.timeoutSeconds + 15) * 1000),
-        tokens,
-        configuration,
-      }))
-    ) {
-      await this.repository.deferGroup(
-        work,
-        "等待模型并发、RPM／TPM 限额或服务冷却。",
-        this.after(3000),
-        false,
-        this.clock.now().toISOString(),
-        false,
-      );
-      return;
-    }
-    let reply: AiModelMessage;
-    try {
-      reply = await this.model.complete({
-        configuration,
-        apiKey: record.encryptedKey ? this.cipher.decrypt(record.encryptedKey, AI_KEY_PURPOSE) : "",
-        messages,
-        tools: [PRELIMINARY_TOOL],
-        signal: AbortSignal.any([signal, AbortSignal.timeout(configuration.timeoutSeconds * 1000)]),
-      });
-    } finally {
-      await this.repository.releaseModel(token);
-    }
+    const reply = await this.infer(
+      record,
+      configuration,
+      work,
+      "group",
+      messagesFor(),
+      PRELIMINARY_TOOL,
+      signal,
+    );
     const nextPart = partCursor + (part ? 1 : 0);
     const memberComplete = nextPart >= parts.length;
     const processed = work.processed + (fullLogs ? (memberComplete ? 1 : 0) : members.length);

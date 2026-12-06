@@ -59,23 +59,11 @@ describe("AI analysis contracts", () => {
       }),
     ).toMatchObject({ enabled: false, concurrency: 2, maximumRetries: 3 });
   });
-  it("preserves multiple bounded reference prompts and defaults older configurations to none", () => {
+  it("keeps saved skills separate from endpoint configuration inputs", () => {
     const input = { baseUrl: "http://model/v1", modelId: "model" };
-    expect(aiModelConfigurationSchema.parse(input)).toHaveProperty("referencePrompts", []);
-    const referencePrompts = [
-      { title: "环境波动", content: "连接重置时先考虑瞬时环境问题。" },
-      { title: "业务规则", content: "支付状态不符合协议时建议人工核对业务。" },
-    ];
-    expect(aiModelConfigurationSchema.parse({ ...input, referencePrompts })).toHaveProperty(
-      "referencePrompts",
-      referencePrompts,
+    expect(aiModelConfigurationSchema.safeParse({ ...input, referencePrompts: [] }).success).toBe(
+      false,
     );
-    expect(
-      aiModelConfigurationSchema.safeParse({
-        ...input,
-        referencePrompts: [{ title: "空提示", content: " " }],
-      }).success,
-    ).toBe(false);
   });
   it.each([
     "file:///etc/passwd",

@@ -6,9 +6,11 @@ import type {
   AiConclusionDraft,
   AiAnalysisStrategy,
   AiIssueCategory,
+  AiIssueFinding,
   AiIssueScope,
   AiPreliminaryConclusion,
 } from "@autoforge/contracts";
+import type { AiSkillRepository } from "./ai-skills";
 
 export type AiConfigurationRecord = {
   revision: number;
@@ -80,6 +82,7 @@ export type AiGroupWork = {
 };
 export type AiIssueCandidate = {
   representativeScopeKey?: string;
+  representativeQuote?: string;
   id: string;
   summary: string;
   conclusion: AiPreliminaryConclusion;
@@ -87,6 +90,7 @@ export type AiIssueCandidate = {
 };
 export type AiIssueRefinement = {
   previousPart?: AiPreliminaryConclusion;
+  diagnosticQuote?: string;
   subjectCandidates?: string[];
   afterCategory?: string;
   preferred?: AiIssueCandidate;
@@ -157,7 +161,7 @@ export interface AiIssueClassificationRepository {
     memberId: string,
     category: AiIssueCandidate,
     now: string,
-    finding?: AiPreliminaryConclusion,
+    finding?: AiIssueFinding,
   ): Promise<void>;
   skipMember(work: AiGroupWork, memberId: string, now: string): Promise<void>;
   releaseSmallCategories(work: AiGroupWork, now: string): Promise<void>;
@@ -181,6 +185,7 @@ export type AiGroupMember = {
 };
 export interface AiAnalysisRepository {
   readonly issues: AiIssueClassificationRepository;
+  readonly skills: AiSkillRepository;
   configuration(): Promise<AiConfigurationRecord>;
   runtime(input: {
     now: string;
