@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
 import { runtimePriority } from "../src/lib/runtime-priority.ts";
 import type { AiThreadConfiguration } from "./ai-analysis-configuration.ts";
+import type { RuntimeDiagnosticContext } from "@autoforge/contracts/runtime-diagnostics";
 
 /** AI parsing and SQLite I/O never execute in the Web request event loop. */
 export class AiAnalysisWorkerHost {
@@ -37,9 +38,14 @@ export class AiAnalysisWorkerHost {
       },
     );
     this.worker = worker;
-    worker.on("message", (event: { error?: string }) => {
-      if (event.error) this.report(new Error(event.error));
-    });
+    worker.on(
+      "message",
+      (event: { error?: string; databaseContention?: RuntimeDiagnosticContext }) => {
+        if (event.databaseContention)
+          runtimePriority().observeDatabaseContention(event.databaseContention);
+        if (event.error) this.report(new Error(event.error));
+      },
+    );
     worker.on("error", this.report);
     worker.on("exit", (code) => {
       if (this.stopped) return;

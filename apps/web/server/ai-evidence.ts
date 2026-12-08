@@ -46,7 +46,7 @@ export class AiEvidenceStore {
     const semantic = usesAiStackContext(work.strategy);
     const source = await this.repository.source(work.attemptId, { includeDdtSrId: semantic });
     const inputTransformations: string[] = [];
-    const evidence: AiEvidence = {
+    const evidence: AiEvidence & { stdoutComplete: boolean } = {
       version: 1,
       inputPolicy: AI_EVIDENCE_INPUT_POLICY,
       inputTransformations,

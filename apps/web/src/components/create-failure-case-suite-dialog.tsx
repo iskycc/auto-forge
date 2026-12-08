@@ -134,33 +134,15 @@ export function CreateFailureCaseSuiteDialog({
       closeDisabled={pending}
       onClose={onClose}
       footer={
-        <>
-          <Button type="button" variant="secondary" disabled={pending} onClick={onClose}>
-            取消
-          </Button>
-          <Button
-            type="submit"
-            form="create-failure-case-suite"
-            variant="secondary"
-            disabled={pending || loadingName}
-          >
-            <ListPlus size={16} />
-            {pendingAction === "create" ? "正在创建…" : createdSuiteId ? "查看任务" : "创建任务"}
-          </Button>
-          <Button
-            type="button"
-            variant="primary"
-            disabled={pending || loadingName || !canCreateRuns}
-            onClick={() => void submit("execute")}
-          >
-            <Play size={16} />
-            {pendingAction === "execute"
-              ? "正在创建并执行…"
-              : createdSuiteId
-                ? "重试执行"
-                : "创建并立即执行"}
-          </Button>
-        </>
+        <FailureCaseSuiteActions
+          canCreateRuns={canCreateRuns}
+          form="create-failure-case-suite"
+          loadingName={loadingName}
+          pendingAction={pendingAction}
+          created={Boolean(createdSuiteId)}
+          onClose={onClose}
+          onExecute={() => void submit("execute")}
+        />
       }
     >
       <form
@@ -171,32 +153,18 @@ export function CreateFailureCaseSuiteDialog({
           void submit("create");
         }}
       >
-        <label className="grid min-w-0 gap-2 text-sm font-semibold">
-          <span>任务名称</span>
-          <Input
-            aria-label="任务名称"
-            autoFocus
-            maxLength={120}
-            placeholder={loadingName ? "正在生成任务名称…" : "请输入任务名称"}
-            disabled={pending || !!createdSuiteId}
-            value={name}
-            onChange={(event) => {
-              customName.current = true;
-              setName(event.target.value);
-            }}
-          />
-        </label>
-        <div className="grid min-w-0 gap-2 rounded-lg border border-border bg-muted/30 p-4 text-sm">
-          <span className="text-muted-foreground">来源任务</span>
-          <strong className="font-medium [overflow-wrap:anywhere]">{suiteName}</strong>
-          <span className="text-muted-foreground">
-            用例范围：未通过 {nonPassedCount} 个，包含未执行、失败、超时、取消、执行异常等非 Pass
-            结果。
-          </span>
-        </div>
-        <p className="m-0 text-sm leading-6 text-muted-foreground">
-          选择“创建任务”进入新任务详情，或“创建并立即执行”直接启动并查看执行进度。执行计划和回调通知绑定按新任务单独配置。
-        </p>
+        <FailureCaseSuiteFields
+          name={name}
+          suiteName={suiteName}
+          nonPassedCount={nonPassedCount}
+          loadingName={loadingName}
+          disabled={pending || !!createdSuiteId}
+          autoFocus
+          onNameChange={(value) => {
+            customName.current = true;
+            setName(value);
+          }}
+        />
         {!canCreateRuns ? (
           <Notice tone="warning">当前账号没有此项目的执行权限，仍可创建任务。</Notice>
         ) : null}
@@ -219,5 +187,98 @@ export function CreateFailureCaseSuiteDialog({
         ) : null}
       </form>
     </ActionDialog>
+  );
+}
+
+export function FailureCaseSuiteFields({
+  name,
+  suiteName,
+  nonPassedCount,
+  loadingName,
+  disabled,
+  autoFocus,
+  onNameChange,
+}: {
+  name: string;
+  suiteName: string;
+  nonPassedCount: number;
+  loadingName?: boolean;
+  disabled?: boolean;
+  autoFocus?: boolean;
+  onNameChange?: (value: string) => void;
+}) {
+  return (
+    <>
+      <label className="grid min-w-0 gap-2 text-sm font-semibold">
+        <span>任务名称</span>
+        <Input
+          aria-label="任务名称"
+          autoFocus={autoFocus}
+          maxLength={120}
+          placeholder={loadingName ? "正在生成任务名称…" : "请输入任务名称"}
+          disabled={disabled}
+          value={name}
+          onChange={(event) => onNameChange?.(event.target.value)}
+        />
+      </label>
+      <div className="grid min-w-0 gap-2 rounded-lg border border-border bg-muted/30 p-4 text-sm">
+        <span className="text-muted-foreground">来源任务</span>
+        <strong className="font-medium [overflow-wrap:anywhere]">{suiteName}</strong>
+        <span className="text-muted-foreground">
+          用例范围：未通过 {nonPassedCount} 个，包含未执行、失败、超时、取消、执行异常等非 Pass
+          结果。
+        </span>
+      </div>
+      <p className="m-0 text-sm leading-6 text-muted-foreground">
+        选择“创建任务”进入新任务详情，或“创建并立即执行”直接启动并查看执行进度。执行计划和回调通知绑定按新任务单独配置。
+      </p>
+    </>
+  );
+}
+
+export function FailureCaseSuiteActions({
+  canCreateRuns,
+  form,
+  loadingName,
+  pendingAction,
+  created,
+  disabled,
+  onClose,
+  onExecute,
+}: {
+  canCreateRuns: boolean;
+  form?: string;
+  loadingName?: boolean;
+  pendingAction?: "create" | "execute" | undefined;
+  created?: boolean;
+  disabled?: boolean;
+  onClose?: () => void;
+  onExecute?: () => void;
+}) {
+  const pending = pendingAction !== undefined;
+  return (
+    <>
+      <Button type="button" variant="secondary" disabled={disabled || pending} onClick={onClose}>
+        取消
+      </Button>
+      <Button
+        type="submit"
+        form={form}
+        variant="secondary"
+        disabled={disabled || pending || loadingName}
+      >
+        <ListPlus size={16} />
+        {pendingAction === "create" ? "正在创建…" : created ? "查看任务" : "创建任务"}
+      </Button>
+      <Button
+        type="button"
+        variant="primary"
+        disabled={disabled || pending || loadingName || !canCreateRuns}
+        onClick={onExecute}
+      >
+        <Play size={16} />
+        {pendingAction === "execute" ? "正在创建并执行…" : created ? "重试执行" : "创建并立即执行"}
+      </Button>
+    </>
   );
 }

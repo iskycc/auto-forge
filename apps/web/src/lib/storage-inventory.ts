@@ -33,7 +33,7 @@ export type StorageInventoryQuery = {
 };
 
 export class StorageInventoryService {
-  private readonly index: StorageInventoryIndex;
+  private inventoryIndex: StorageInventoryIndex | undefined;
   private refreshInFlight: Promise<void> | undefined;
   private rescanRequested = false;
   private closed = false;
@@ -51,10 +51,13 @@ export class StorageInventoryService {
       objectStoreRoot: string;
       now?: () => Date;
     },
-  ) {
-    this.index = new StorageInventoryIndex(
-      resolve(options.dataDirectory, ".cache/storage-inventory-v1.sqlite"),
-    );
+  ) {}
+
+  private get index(): StorageInventoryIndex {
+    // This disposable index is only needed by storage and diagnostics requests.
+    return (this.inventoryIndex ??= new StorageInventoryIndex(
+      resolve(this.options.dataDirectory, ".cache/storage-inventory-v1.sqlite"),
+    ));
   }
 
   async list(input: StorageInventoryQuery): Promise<StorageInventoryPage> {
@@ -162,7 +165,7 @@ export class StorageInventoryService {
   async close(): Promise<void> {
     this.closed = true;
     await this.refreshInFlight;
-    this.index.close();
+    this.inventoryIndex?.close();
   }
 
   /** Explicit worker/test entrypoint; HTTP readers never await this operation. */

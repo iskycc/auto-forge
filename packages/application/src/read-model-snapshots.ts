@@ -71,29 +71,37 @@ export class ReadModelSnapshotService {
     private readonly clock: Clock,
   ) {}
 
-  async read(input: ReadModelQuery) {
+  async read(input: ReadModelQuery, options?: { readCachedOn: (error: unknown) => boolean }) {
     const query = readModelQuerySchema.parse(input);
     const id = readModelKey(query);
     const now = this.clock.now().toISOString();
-    let snapshot = await this.repository.request(id, query, now);
-    if (
-      isLiveExecutionReadModel(query) &&
-      snapshot.generation !== null &&
-      snapshot.refreshAfter <= now &&
-      snapshot.generatedRevision === snapshot.requestedRevision
-    ) {
-      // A visible execution reader can use the waiting-page budget once the old result expires.
-      snapshot =
-        (await this.repository.requestExpiredRefresh(id, now)) ??
-        (await this.repository.get(id)) ??
-        snapshot;
+    let snapshot: ReadModelSnapshot | null;
+    try {
+      snapshot = await this.repository.request(id, query, now);
+      if (
+        isLiveExecutionReadModel(query) &&
+        snapshot.generation !== null &&
+        snapshot.refreshAfter <= now &&
+        snapshot.generatedRevision === snapshot.requestedRevision
+      ) {
+        // A visible execution reader can use the waiting-page budget once the old result expires.
+        snapshot =
+          (await this.repository.requestExpiredRefresh(id, now)) ??
+          (await this.repository.get(id)) ??
+          snapshot;
+      }
+    } catch (error) {
+      if (!options?.readCachedOn(error)) throw error;
+      snapshot = await this.repository.get(id);
     }
-    const status = snapshotStatus(snapshot, this.clock.now());
+    const status: ReadModelStatus = snapshot
+      ? snapshotStatus(snapshot, this.clock.now())
+      : { id, generation: null, generatedAt: null, state: "pending" };
     return {
       ...status,
       status,
-      payload: snapshot.payload,
-      synchronized: snapshot.generatedRevision === snapshot.requestedRevision,
+      payload: snapshot?.payload ?? null,
+      synchronized: snapshot !== null && snapshot.generatedRevision === snapshot.requestedRevision,
     };
   }
 

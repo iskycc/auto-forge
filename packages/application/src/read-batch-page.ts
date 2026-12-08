@@ -18,7 +18,7 @@ export async function readBatchPage(
     RunBatchRepository,
     "listMetadataPage" | "readSingleCaseExecutionEntries" | "readHistorySnapshots"
   >,
-  snapshots: ReadModelSnapshotService,
+  snapshots: Pick<ReadModelSnapshotService, "read">,
   input: RunBatchListQuery,
 ) {
   const page = await batches.listMetadataPage({

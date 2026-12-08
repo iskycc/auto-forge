@@ -26,7 +26,12 @@ import { LogStreamRelay } from "./log-stream-relay.ts";
 import { WorkerPool } from "./worker-pool.ts";
 import { ReadModelWorkerHost } from "./read-model-worker-host.ts";
 import { AiAnalysisWorkerHost } from "./ai-analysis-worker-host.ts";
-import { registerAiWorkerWake, unregisterAiWorkerWake } from "../src/lib/work-runtime.ts";
+import {
+  registerAiWorkerWake,
+  registerPlatformStartupSupervisor,
+  unregisterAiWorkerWake,
+} from "../src/lib/work-runtime.ts";
+import { waitForSqliteStartup } from "./sqlite-startup.ts";
 import {
   FastPathUnavailable,
   handleRunnerFastPath,
@@ -119,57 +124,90 @@ const priorityMonitor = setInterval(() => {
   eventLoopDelay.reset();
 }, 250);
 priorityMonitor.unref();
-const readModelWorkers = Array.from(
-  { length: resourcePlan.snapshotLanes },
-  (_, index) =>
-    new ReadModelWorkerHost(
-      platformConfiguration.mode === "lite"
-        ? {
+const readModelWorkers: ReadModelWorkerHost[] = [];
+let aiWorker: AiAnalysisWorkerHost | undefined;
+const startupAbort = new AbortController();
+let sqliteStarting = platformConfiguration.mode === "lite";
+let sqliteStartup: Promise<void> | undefined;
+if (platformConfiguration.mode === "lite") {
+  const configuration = platformConfiguration;
+  registerPlatformStartupSupervisor(
+    (initialize) => {
+      sqliteStartup = waitForSqliteStartup({
+        signal: startupAbort.signal,
+        operation: "platform.sqlite.initialize",
+        initialize,
+        reportWaiting: (context) =>
+          log("warn", "Lite startup is waiting for SQLite", {
+            requestId: "platform-startup",
+            ...context,
+          }),
+      }).then(
+        () => undefined,
+        (error: unknown) => {
+          sqliteStarting = false;
+          log("error", "Lite platform startup failed", {
+            requestId: "platform-startup",
+            error: errorMessage(error),
+          });
+        },
+      );
+    },
+    () => {
+      sqliteStarting = false;
+      if (startupAbort.signal.aborted) return;
+      try {
+        startReadModelWorkers();
+        aiWorker = new AiAnalysisWorkerHost(
+          {
             mode: "lite",
-            databasePath: platformConfiguration.databasePath,
-            migrationsFolder: platformConfiguration.migrationsFolder,
-            heapMb: resourcePlan.workerHeapMb,
-            refreshFacts: index === 0,
-            buildInitial: index === 0,
-          }
-        : {
-            mode: "full",
-            databaseUrl: platformConfiguration.databaseUrl,
-            migrationsFolder: platformConfiguration.migrationsFolder,
-            heapMb: resourcePlan.workerHeapMb,
-            refreshFacts: index === 0,
-            buildInitial: index === 0,
-            poolMax: 1,
+            databasePath: configuration.databasePath,
+            dataDirectory: configuration.dataDirectory,
+            migrationsFolder: configuration.migrationsFolder,
+            masterKey: configuration.masterKey,
           },
-      (error) => {
+          (error) => log("error", "AI worker unavailable", { error: errorMessage(error) }),
+        );
+        registerAiWorkerWake(() => aiWorker?.wake());
+        void workPool.warmup();
+      } catch (error) {
+        log("error", "Lite background worker startup failed", {
+          requestId: "platform-startup",
+          error: errorMessage(error),
+        });
+      }
+    },
+  );
+} else {
+  startReadModelWorkers();
+  void workPool.warmup();
+}
+
+function startReadModelWorkers(): void {
+  for (let index = 0; index < resourcePlan.snapshotLanes; index++) {
+    const configuration = {
+      migrationsFolder: platformConfiguration.migrationsFolder,
+      heapMb: resourcePlan.workerHeapMb,
+      refreshFacts: index === 0,
+      buildInitial: index === 0,
+      ...(platformConfiguration.mode === "lite"
+        ? { mode: "lite" as const, databasePath: platformConfiguration.databasePath }
+        : { mode: "full" as const, databaseUrl: platformConfiguration.databaseUrl, poolMax: 1 }),
+    };
+    readModelWorkers.push(
+      new ReadModelWorkerHost(configuration, (error) => {
         runtimePriority().report("background_refresh");
         log("error", "Read model worker unavailable", { error: errorMessage(error) });
-      },
-    ),
-);
-// 后台预热工作线程（建池、迁移校验、连接预热），不阻塞端口监听；预热失败时
-// 首个真实任务退回冷启动，行为与未预热一致。
-void workPool.warmup();
+      }),
+    );
+  }
+}
 
 if (!development) configureProductionRuntime(webDirectory);
 
 const createNext = next as unknown as typeof import("next/dist/server/next.js").default;
 const app = createNext({ dev: development, dir: webDirectory, hostname, port });
 await app.prepare();
-const aiWorker =
-  platformConfiguration.mode === "lite"
-    ? new AiAnalysisWorkerHost(
-        {
-          mode: "lite",
-          databasePath: platformConfiguration.databasePath,
-          dataDirectory: platformConfiguration.dataDirectory,
-          migrationsFolder: platformConfiguration.migrationsFolder,
-          masterKey: platformConfiguration.masterKey,
-        },
-        (error) => log("error", "AI worker unavailable", { error: errorMessage(error) }),
-      )
-    : undefined;
-if (aiWorker) registerAiWorkerWake(() => aiWorker.wake());
 
 const requestHandler = app.getRequestHandler();
 const nextUpgradeHandler = app.getUpgradeHandler();
@@ -213,6 +251,16 @@ const server = createServer((request, response) => {
     log,
     runnerAuthLogSampler,
   );
+  if (sqliteStarting && isPlatformPage(request.url)) {
+    response.writeHead(503, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Retry-After": "2",
+      "X-Content-Type-Options": "nosniff",
+    });
+    response.end("平台数据库正在启动，请稍后刷新页面。");
+    return;
+  }
   const admission = logReadAdmission.acquire(request.method, request.url);
   if (!admission.admitted) {
     runtimePriority().report("log_io");
@@ -311,6 +359,7 @@ async function shutdown(signal: "SIGINT" | "SIGTERM"): Promise<void> {
   unregisterAiWorkerWake();
   if (shuttingDown) return;
   shuttingDown = true;
+  startupAbort.abort();
   log("info", "AutoForge control plane draining", { signal });
   await terminalGateway.close();
   await logStreamRelay.close();
@@ -334,6 +383,7 @@ async function shutdown(signal: "SIGINT" | "SIGTERM"): Promise<void> {
   const serviceRuntime = globalThis as typeof globalThis & {
     __autoforgeClosePlatformServices?: () => Promise<void>;
   };
+  await sqliteStartup;
   const results = await Promise.allSettled([
     app.close(),
     aiWorker?.close(),
@@ -350,6 +400,11 @@ async function shutdown(signal: "SIGINT" | "SIGTERM"): Promise<void> {
     });
   }
   process.exit(failures.length === 0 ? 0 : 1);
+}
+
+function isPlatformPage(requestTarget: string | undefined): boolean {
+  const path = requestTarget?.split("?", 1)[0] ?? "/";
+  return !/^\/(?:api|_next)(?:\/|$)/u.test(path) && !/\.[^/]+$/u.test(path);
 }
 
 function findWebDirectory(startDirectory: string): string {

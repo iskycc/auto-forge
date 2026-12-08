@@ -68,8 +68,44 @@ export class SqliteIdentityAccessRepository implements IdentityAccessRepository 
     definitions: BuiltInRoleDefinition[],
     recordedAt: string,
   ): Promise<void> {
+    if (!definitions.length) return;
+    const existing = new Map(
+      this.handle.db
+        .select({
+          id: roles.id,
+          name: roles.name,
+          description: roles.description,
+          scope: roles.scope,
+          builtIn: roles.builtIn,
+          active: roles.active,
+          permissionsJson: roles.permissionsJson,
+        })
+        .from(roles)
+        .where(
+          inArray(
+            roles.id,
+            definitions.map(({ id }) => id),
+          ),
+        )
+        .all()
+        .map((role) => [role.id, role]),
+    );
+    // An unchanged platform role does not need SQLite's writer during startup.
+    const changed = definitions.flatMap((definition) => {
+      const current = existing.get(definition.id);
+      const permissionsJson = JSON.stringify(definition.permissions);
+      return current?.name === definition.name &&
+        current.description === definition.description &&
+        current.scope === definition.scope &&
+        current.builtIn &&
+        current.active &&
+        current.permissionsJson === permissionsJson
+        ? []
+        : [{ definition, permissionsJson }];
+    });
+    if (!changed.length) return;
     await retrySqliteWriteTransaction(this.handle, () => {
-      for (const definition of definitions) {
+      for (const { definition, permissionsJson } of changed) {
         this.handle.db
           .insert(roles)
           .values({
@@ -80,7 +116,7 @@ export class SqliteIdentityAccessRepository implements IdentityAccessRepository 
             scope: definition.scope,
             builtIn: true,
             active: true,
-            permissionsJson: JSON.stringify(definition.permissions),
+            permissionsJson,
             createdAt: recordedAt,
             updatedAt: recordedAt,
           })
@@ -92,7 +128,7 @@ export class SqliteIdentityAccessRepository implements IdentityAccessRepository 
               scope: definition.scope,
               builtIn: true,
               active: true,
-              permissionsJson: JSON.stringify(definition.permissions),
+              permissionsJson,
               updatedAt: recordedAt,
             },
           })

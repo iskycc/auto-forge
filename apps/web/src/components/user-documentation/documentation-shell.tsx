@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { ArrowLeftOutlined, ReadOutlined, SearchOutlined } from "@ant-design/icons";
@@ -10,9 +10,14 @@ import {
   documentationGroups,
   documentationHref,
   documentationSearchQuery,
-  searchDocumentation,
   type DocumentationSummary,
 } from "@/lib/user-documentation/model";
+import {
+  searchDocumentation,
+  type DocumentationSearchIndex,
+  type DocumentationSearchResult,
+} from "@/lib/user-documentation/search";
+import { DocumentationSearchContext } from "./documentation-search-context";
 
 export function DocumentationShell({
   summaries,
@@ -24,15 +29,53 @@ export function DocumentationShell({
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const query = documentationSearchQuery(searchParams.get("q") ?? "");
-  const matches = searchDocumentation(summaries, query);
-  function changeSearch(next: string) {
-    const url = new URL(window.location.href);
+  const [searchText, setSearchText] = useState(query);
+  const [index, setIndex] = useState<DocumentationSearchIndex | "failed">();
+  const composing = useRef(false);
+  const hasQuery = Boolean(query.trim());
+  const status = !hasQuery ? "idle" : index === "failed" ? "failed" : index ? "ready" : "loading";
+  const results: DocumentationSearchResult[] = !hasQuery
+    ? summaries.map((article) => ({ article }))
+    : index && index !== "failed"
+      ? searchDocumentation(summaries, query, index)
+      : [];
+
+  useEffect(() => {
+    if (!hasQuery || index) return;
+    let cancelled = false;
+    void import("@/lib/user-documentation/search-index").then(
+      ({ documentationSearchIndex }) => {
+        if (!cancelled) setIndex(documentationSearchIndex);
+      },
+      () => {
+        if (!cancelled) setIndex("failed");
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [hasQuery, index]);
+
+  useEffect(() => {
+    // Next publishes URL changes asynchronously. Read the current URL after navigation so an
+    // earlier render cannot overwrite newer input or interrupt a composition in progress.
+    const frame = window.requestAnimationFrame(() => {
+      if (composing.current) return;
+      const current = new URLSearchParams(window.location.search).get("q") ?? "";
+      setSearchText(documentationSearchQuery(current));
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [pathname, query]);
+
+  function commitSearch(next: string) {
     const value = documentationSearchQuery(next);
+    setSearchText(value);
+    const url = new URL(window.location.href);
+    if ((url.searchParams.get("q") ?? "") === value) return;
     if (value) url.searchParams.set("q", value);
     else url.searchParams.delete("q");
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
   }
-  const querySuffix = query ? `?${new URLSearchParams({ q: query })}` : "";
   return (
     <div className="min-h-screen bg-background">
       <header className="sticky top-0 z-20 border-b border-border bg-card">
@@ -65,18 +108,37 @@ export function DocumentationShell({
             placeholder="搜索功能或关键词"
             prefix={<SearchOutlined />}
             allowClear
-            value={query}
+            value={searchText}
             maxLength={80}
-            onChange={(event) => changeSearch(event.target.value)}
+            onChange={(event) => {
+              const text = event.target.value;
+              if (composing.current) setSearchText(text);
+              else commitSearch(text);
+            }}
+            onCompositionStart={() => {
+              composing.current = true;
+            }}
+            onCompositionEnd={(event) => {
+              composing.current = false;
+              commitSearch(event.currentTarget.value);
+            }}
           />
           <nav className="min-h-0 overflow-y-auto overscroll-contain">
-            {matches.length ? (
+            {status === "loading" ? (
+              <Typography.Text role="status" type="secondary">
+                正在加载文档索引…
+              </Typography.Text>
+            ) : status === "failed" ? (
+              <Button type="link" onClick={() => setIndex(undefined)}>
+                重新加载文档索引
+              </Button>
+            ) : results.length ? (
               <Menu
                 mode="inline"
                 className="rounded-lg border-0 bg-transparent"
                 selectedKeys={[pathname]}
                 items={[
-                  ...(!query
+                  ...(!hasQuery
                     ? [
                         {
                           key: "/docs",
@@ -90,21 +152,25 @@ export function DocumentationShell({
                       ]
                     : []),
                   ...documentationGroups
-                    .filter((group) => matches.some((entry) => entry.group === group))
+                    .filter((group) => results.some(({ article }) => article.group === group))
                     .map((group) => ({
                       type: "group" as const,
                       key: group,
                       label: group,
-                      children: matches
-                        .filter((entry) => entry.group === group)
-                        .map((entry) => ({
-                          key: documentationHref(entry.topic),
+                      children: results
+                        .filter(({ article }) => article.group === group)
+                        .map(({ article, section }) => ({
+                          key: documentationHref(article.topic),
                           label: (
                             <Link
-                              href={`${documentationHref(entry.topic)}${querySuffix}`}
+                              href={documentationHref(
+                                article.topic,
+                                section?.id,
+                                hasQuery ? query : undefined,
+                              )}
                               prefetch={false}
                             >
-                              {entry.label}
+                              {article.label}
                             </Link>
                           ),
                         })),
@@ -120,7 +186,9 @@ export function DocumentationShell({
           </div>
         </aside>
         <main className="min-w-0" id="documentation-content">
-          {children}
+          <DocumentationSearchContext.Provider value={{ query, status, results }}>
+            {children}
+          </DocumentationSearchContext.Provider>
         </main>
       </div>
     </div>

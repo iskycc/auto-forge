@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AnalyticsFactRefresh } from "./analytics-fact-refresh.ts";
+import { waitForSqliteStartup } from "./sqlite-startup.ts";
 import {
   CaseSuiteActivityService,
   DashboardSnapshotService,
@@ -103,11 +104,20 @@ try {
 async function initialize() {
   if (configuration.mode === "lite") {
     const adapters = await import("@autoforge/db/sqlite");
-    const database = adapters.createSqliteDatabase({
-      databasePath: configuration.databasePath,
-      migrationsFolder: configuration.migrationsFolder,
-      busyTimeoutMs: 25,
+    const { databasePath, migrationsFolder } = configuration;
+    const database = await waitForSqliteStartup({
+      signal: shutdown.signal,
+      operation: "snapshot.sqlite.initialize",
+      initialize: () =>
+        adapters.createSqliteDatabase({
+          databasePath,
+          migrationsFolder,
+          startupBusyTimeoutMs: 25,
+          busyTimeoutMs: 25,
+        }),
+      reportWaiting: (context) => parentPort?.postMessage({ kind: "database_contention", context }),
     });
+    if (!database) process.exit(0); // Shutdown before opening the worker's SQLite connection.
     return {
       statistics: new adapters.SqlitePlatformStatisticsRepository(database),
       snapshots: new adapters.SqliteReadModelSnapshotRepository(database),

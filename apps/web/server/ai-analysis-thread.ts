@@ -18,6 +18,7 @@ import { AiEvidenceStore } from "./ai-evidence";
 import { OpenAiCompatibleGateway } from "./ai-model-gateway";
 import { isDomainError } from "@autoforge/domain";
 import { awaitRedisReply, redisRuntimeCommandOptions } from "../src/lib/resilient-connections";
+import { waitForSqliteStartup } from "./sqlite-startup";
 
 const configuration = aiThreadConfigurationSchema.parse(workerData);
 const priority = new Int32Array(configuration.prioritySignal);
@@ -246,11 +247,20 @@ async function initialize() {
   if (configuration.mode === "lite") {
     const db = await import("@autoforge/db/sqlite");
     const { LocalObjectStore } = await import("@autoforge/object-store/local");
-    const handle = db.createSqliteDatabase({
-      databasePath: configuration.databasePath,
-      migrationsFolder: configuration.migrationsFolder,
-      busyTimeoutMs: 15,
+    const { databasePath, migrationsFolder } = configuration;
+    const handle = await waitForSqliteStartup({
+      signal: shutdown.signal,
+      operation: "ai.sqlite.initialize",
+      initialize: () =>
+        db.createSqliteDatabase({
+          databasePath,
+          migrationsFolder,
+          startupBusyTimeoutMs: 25,
+          busyTimeoutMs: 15,
+        }),
+      reportWaiting: (databaseContention) => parentPort?.postMessage({ databaseContention }),
     });
+    if (!handle) process.exit(0); // Shutdown before opening the worker's SQLite connection.
     const objects = new LocalObjectStore(configuration.dataDirectory);
     const archives = new db.SqliteLogArchiveRepository(handle);
     const local = db.createAttemptLogStore(join(configuration.dataDirectory, "attempt-logs"));

@@ -653,13 +653,19 @@ export class SqlitePlatformOperationsRepository implements PlatformOperationsRep
   }
 
   async ensureRetentionPolicies(records: RetentionPolicy[]): Promise<void> {
+    const existing = this.handle.client
+      .prepare("SELECT category FROM retention_policies")
+      .pluck()
+      .all() as RetentionCategory[];
+    const missing = records.filter(({ category }) => !existing.includes(category));
+    if (!missing.length) return;
     const insert = this.handle.client.prepare(
       `INSERT OR IGNORE INTO retention_policies
        (category, retention_days, minimum_days, maximum_days, updated_by, updated_at, revision)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     );
     await retrySqliteWriteTransaction(this.handle, () => {
-      for (const record of records) {
+      for (const record of missing) {
         insert.run(
           record.category,
           record.retentionDays,

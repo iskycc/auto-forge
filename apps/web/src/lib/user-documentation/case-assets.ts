@@ -91,7 +91,7 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
         },
       },
     ],
-    related: ["project-versions", "case-tasks", "case-logs", "integrations"],
+    related: ["project-versions", "case-tasks", "case-debug", "case-logs"],
   },
   {
     topic: "ddt-cases",
@@ -152,8 +152,23 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
           },
           {
             title: "提交并检查结果",
-            detail:
-              "在导入任务查看成功与失败项；可把本次成功导入的 CaseID 加入目标任务，仍需满足任务权限、归档和锁定要求。",
+            detail: "在“导入任务”核对成功、部分成功和失败项，展开文件清单查看错误原因。",
+          },
+        ],
+      },
+      {
+        id: "import-to-task",
+        title: "把本次导入的 CaseID 加入任务",
+        keywords: ["导入任务", "加入用例任务", "导出本任务 CaseID", "本次导入的用例"],
+        paragraphs: [
+          "在“数据用例”的“导入任务”找到该条记录，点击“加入用例任务”。可加入当前版本的任务，也可在弹窗中创建任务。核对数量与任务状态并填写加入原因，再点击“加入任务”。",
+          "清单包含本次新增、更新、未变及按策略跳过的已有用例。失败文件和无效行不会进入清单。可先点击“导出本任务 CaseID”保留核对清单。归档任务需先恢复，锁定任务由锁定人变更成员。",
+        ],
+        links: [
+          {
+            label: "查看任务范围与变更记录",
+            topic: "case-tasks",
+            section: "member-changes-and-markers",
           },
         ],
       },
@@ -187,7 +202,70 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
         },
       },
     ],
-    related: ["sr-associations", "case-tasks", "execution-records", "case-logs"],
+    related: ["sr-associations", "case-tasks", "case-debug", "execution-records"],
+  },
+  {
+    topic: "case-debug",
+    label: "用例调试",
+    title: "用例调试、个人 DDT 数据与实时日志",
+    group: "用例资产",
+    summary: "单独运行普通用例或个人 DDT 用例，临时选择执行类、节点和 IP，并在旁边查看日志与结果。",
+    keywords: ["用例调试", "单用例", "DDT 调试", "个人调试库", "实时日志"],
+    diagram: {
+      title: "在调试工作区验证一个用例",
+      caption: "在当前项目范围选择用例、核对执行配置，再从右侧读取调试日志与结果。",
+      nodes: [
+        { title: "选定范围", detail: "项目 · 版本 · 测试阶段" },
+        { title: "选择用例", detail: "普通类或个人 DDT" },
+        { title: "开始调试", detail: "执行机或机组 · IP" },
+        { title: "查看结果", detail: "实时日志 · 结果状态" },
+      ],
+    },
+    sections: [
+      {
+        id: "prepare",
+        title: "打开用例调试并选择数据",
+        keywords: ["普通用例调试", "DDT 调试", "上传调试表格"],
+        paragraphs: [
+          "在顶栏选定项目、版本和测试阶段后，打开“用例调试”。进入该页需要当前项目的用例查看、执行查看与发起执行权限。",
+          "“普通用例调试”从正式库选择 TestNG 类。有用例来源管理权限时，可扫描并导入 JAR 到正式库后再选用。“DDT 调试”从个人调试库选 CaseID，可先上传表格并处理预检冲突，再编辑个人调试数据。",
+        ],
+      },
+      {
+        id: "start-debug",
+        title: "开始调试与查看实时结果",
+        keywords: ["停止本次调试", "日志无权限", "修改调试 IP"],
+        steps: [
+          {
+            title: "核对执行类",
+            detail: "普通用例直接选类。DDT 同时选 CaseID 和执行类，临时选定的类仅用于本次调试。",
+          },
+          {
+            title: "配置本次执行",
+            detail:
+              "选择执行机或执行机组，检查 Suite Name、Test Name 和被测环境 IP。CoTest Adapter 会使用本次配置。调试草稿按浏览器、账号和项目范围分别保存。",
+          },
+          {
+            title: "在本页查看调试结果",
+            detail:
+              "点击“开始调试”，右侧显示状态与日志。读取日志需查看执行日志权限，停止运行需终止执行权限。",
+          },
+        ],
+      },
+      {
+        id: "personal-ddt",
+        title: "从个人 DDT 调试库提交正式变更",
+        keywords: ["个人 DDT API", "我的申请", "提交变更", "变更审核"],
+        paragraphs: [
+          "DDT 调试页的个人 DDT API 随本次运行传给 Adapter。使用完整链接可查询个人调试数据，请按用例数据权限分享。日常调试修改保存在个人库。",
+          "验证用例后，点击“提交变更”，核对差异并提交，在“我的申请”跟踪结果。有权限的人员在 DDT 管理的“变更审核”中处理，通过审核后才应用到正式库。",
+        ],
+        links: [
+          { label: "正式 DDT 用例的字段与历史", topic: "ddt-cases", section: "fields-history" },
+        ],
+      },
+    ],
+    related: ["testng-cases", "ddt-cases", "case-logs", "run-tasks"],
   },
   {
     topic: "sr-associations",
@@ -349,6 +427,10 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
             ["删除", "仅删除任务本身，保留已有执行记录；先核对确认提示"],
           ],
         },
+        keywords: ["一键归档 Rerun", "恢复任务", "归档重跑任务"],
+        paragraphs: [
+          "清理长期积累的重跑任务时，先选择目标项目版本，再点击“一键归档 Rerun”。平台会跳过有正在执行、排队或倒计时批次的任务。已归档的任务可从列表中切到“已归档”后恢复。",
+        ],
       },
       {
         id: "environment",
@@ -361,9 +443,51 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
       {
         id: "rerun-task",
         title: "以未通过用例创建任务",
+        keywords: [
+          "失败用例创建任务",
+          "失败用例重跑",
+          "新建 Rerun",
+          "创建并立即执行",
+          "未执行用例",
+        ],
+        steps: [
+          {
+            title: "选择已结束的源批次",
+            detail:
+              "进入“执行记录 → 任务执行”，打开批次详情。在“总结”核对未通过用例数量，然后点击顶部“以未通过用例创建任务”。",
+          },
+          {
+            title: "核对清单与任务名",
+            detail:
+              "失败、超时、异常、取消及未执行等非 Pass 成员会进入新任务，执行配置来自源批次快照。默认名称为原任务名加 Rerun-YYYYMMDD，出现重名时追加 01、02 等序号。",
+          },
+          {
+            title: "选择创建或立即执行",
+            detail:
+              "“创建任务”保存范围并打开新任务详情。“创建并立即执行”直接拉起新批次。创建需要管理用例任务权限，立即执行还需要发起执行权限。",
+          },
+        ],
         paragraphs: [
-          "源批次到达终态后，在对应入口选择“以未通过用例创建任务”。范围包含失败、超时、异常、取消和未执行等非 Pass 成员；配置复制源执行的快照。",
-          "默认任务名使用原任务名加 Rerun 和当天日期，重名时追加序号。可分别选择仅创建或创建后立即执行；执行前仍检查节点、资源和权限。",
+          "创建成功但启动失败时，弹窗会显示原因。解决失败原因后可点击“重试执行”，也可先查看已创建的任务。执行计划和完成通知需在新任务单独配置。",
+        ],
+        preview: "create-rerun-task",
+        links: [
+          {
+            label: "直接重新执行最后一轮",
+            topic: "execution-records",
+            section: "rerun-final-failures",
+          },
+          { label: "配置任务运行中的自动重跑", topic: "run-tasks", section: "retry" },
+        ],
+      },
+      {
+        id: "schedule-notifications",
+        title: "配置定时执行与完成通知",
+        keywords: ["定时任务", "定时执行", "Cron", "执行计划", "回调通知", "Webhook"],
+        paragraphs: [
+          "在任务详情的“执行计划”填写 Cron、IANA 时区和错过触发的处理方式，勾选“启用计划”并点击“保存计划”。例如时区填 Asia/Shanghai，Cron 填 0 9 * * 1-5，表示工作日早上 9 点触发。计划使用任务届时已保存的配置。",
+          "点击“执行历史与计划”查看触发记录。可暂时“暂停计划”，核对后再“恢复计划”。",
+          "需要把结果通知其他系统时，先在“回调通知”创建 GET 或 POST Webhook，再回到任务详情的“完成通知”勾选端点并点击“保存通知绑定”。批次进入终态后，平台推送执行状态与用例统计。",
         ],
       },
       {

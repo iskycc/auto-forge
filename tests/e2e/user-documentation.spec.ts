@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -92,6 +92,102 @@ test("documentation stays at the bottom while reading and preserves section navi
   }
 });
 
+test("documentation search commits Chinese IME input and opens the matching section", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/docs");
+  const search = page.getByRole("textbox", { name: "搜索使用文档" });
+  await search.fill("Jenkins");
+  await expect(page).toHaveURL(/q=Jenkins/u);
+  await search.fill("");
+  await expect(page).toHaveURL(/\/docs$/u);
+  await search.focus();
+
+  const keyboard = await page.context().newCDPSession(page);
+  try {
+    for (const pinyin of ["shi'bai", "shi'bai'yong'li'chong'pao"]) {
+      await keyboard.send("Input.imeSetComposition", {
+        text: pinyin,
+        selectionStart: pinyin.length,
+        selectionEnd: pinyin.length,
+      });
+      await expect(search).toHaveValue(pinyin);
+      // Neither filters nor browser history should consume the IME candidate string.
+      await expect(page.getByRole("main").getByText(/找到 \d+ 篇说明/u)).toHaveCount(0);
+      expect(new URL(page.url()).searchParams.has("q")).toBe(false);
+    }
+    await keyboard.send("Input.insertText", { text: "失败用例重跑" });
+  } finally {
+    await keyboard.detach();
+  }
+  await expect(search).toHaveValue("失败用例重跑");
+  await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe("失败用例重跑");
+  await expect(page.getByRole("main").getByText(/找到 [1-9]\d* 篇说明/u)).toBeVisible();
+  await captureDesktopThemes(page, testInfo, "documentation-ime-search");
+
+  await page
+    .getByRole("main")
+    .getByRole("link", { name: /重新执行最后一轮/u })
+    .click();
+  await expect(page).toHaveURL(/\/docs\/execution-records\?.*#rerun-final-failures$/u);
+  const section = page.locator("section#rerun-final-failures");
+  await expect(section).toBeInViewport();
+  await expect(section).toContainText("本次并发数");
+  await expect(search).toHaveValue("失败用例重跑");
+  const rerunPreview = section.getByRole("group", { name: "重新执行最后一轮界面示例" });
+  await expect(rerunPreview.getByRole("spinbutton", { name: "本次并发数" })).toHaveValue("8");
+  await expect(rerunPreview.getByRole("button", { name: "执行 8 个用例" })).toBeDisabled();
+  await captureDesktopThemes(page, testInfo, "documentation-final-failures", {
+    focus: rerunPreview,
+  });
+  await page.reload();
+  await expect(section).toBeInViewport();
+  await expect(search).toHaveValue("失败用例重跑");
+  await page.goBack();
+  await expect(page).toHaveURL(/\/docs\?q=/u);
+  await expect(search).toHaveValue("失败用例重跑");
+  await search.fill("");
+  await expect(page).toHaveURL(/\/docs$/u);
+});
+
+test("documentation searches the body and embeds the execution forms without business requests", async ({
+  page,
+}, testInfo) => {
+  const featureRequests: string[] = [];
+  const documentRequests: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (/^\/api\/v1\/(?:run-batches|case-suites)(?:\/|$)/u.test(path)) featureRequests.push(path);
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame())
+      documentRequests.push(path);
+  });
+  await page.goto("/docs");
+  const search = page.getByRole("textbox", { name: "搜索使用文档" });
+  await search.fill("工作日早上 9 点触发");
+  const result = page.getByRole("main").getByRole("link", { name: /配置定时执行与完成通知/u });
+  await expect(result).toContainText("工作日早上 9 点触发");
+  expect(documentRequests).toEqual(["/docs"]);
+  await result.click();
+  await expect(page.locator("section#schedule-notifications")).toBeInViewport();
+
+  await page.goto("/docs/run-tasks#retry");
+  const retrySettings = page.getByRole("group", { name: "基本信息与执行策略界面示例" });
+  await expect(retrySettings.getByRole("spinbutton", { name: "重试次数上限" })).toHaveValue("2");
+  await expect(retrySettings.getByRole("checkbox", { name: "无限重跑" })).toBeDisabled();
+  await captureDesktopThemes(page, testInfo, "documentation-automatic-retry", {
+    focus: retrySettings,
+  });
+
+  await page.goto("/docs/case-tasks#rerun-task");
+  const createPreview = page.getByRole("group", { name: "以未通过用例创建任务界面示例" });
+  await expect(createPreview.getByRole("textbox", { name: "任务名称" })).toHaveValue(/Rerun-/u);
+  for (const name of ["创建任务", "创建并立即执行"]) {
+    await expect(createPreview.getByRole("button", { name, exact: true })).toBeDisabled();
+  }
+  await captureDesktopThemes(page, testInfo, "documentation-rerun-task", { focus: createPreview });
+  expect(featureRequests).toEqual([]);
+});
+
 test("anonymous user documentation covers every guide, search history, diagrams and desktop themes", async ({
   page,
 }, testInfo) => {
@@ -161,6 +257,7 @@ test("anonymous user documentation covers every guide, search history, diagrams 
   const liteStartup = page.locator("section#lite-startup");
   await expect(liteStartup).toBeInViewport();
   await expect(liteStartup).toContainText("database is locked");
+  await expect(liteStartup).toContainText("锁释放后平台会自行恢复");
   await captureDesktopThemes(page, testInfo, "documentation-lite-startup");
   await page.goto("/docs/case-logs#rerun-ip");
   await expect(page.locator("#rerun-ip")).toBeInViewport();
@@ -346,7 +443,7 @@ async function captureDesktopThemes(
   page: Page,
   testInfo: TestInfo,
   name: string,
-  options: { integrityScope?: "page" | "publication-header" } = {},
+  options: { integrityScope?: "page" | "publication-header"; focus?: Locator } = {},
 ) {
   const directory = process.env.AUTOFORGE_UI_SCREENSHOT_DIR ?? testInfo.outputPath("screenshots");
   await mkdir(directory, { recursive: true });
@@ -358,6 +455,7 @@ async function captureDesktopThemes(
     if (await toggle.isVisible()) await toggle.click();
     for (const width of [1024, 1536]) {
       await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      await options.focus?.scrollIntoViewIfNeeded();
       if (options.integrityScope === "publication-header") {
         // Pinned sheet columns intentionally overlay offscreen cells. Check the modified header
         // separately; sheet interaction and pinned-column behavior have their own E2E coverage.

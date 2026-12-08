@@ -1,7 +1,7 @@
 "use client";
 import { EnvironmentAddressesField } from "./environment-addresses-dialog";
 import { Checkbox } from "antd";
-import { RetryCompletionEditor } from "./retry-completion-editor";
+import { CaseSuiteRetryFields } from "./case-suite-retry-fields";
 import { parseRecoveryRounds, recoveryRounds, type RetryStopRule } from "@autoforge/domain";
 import { Badge } from "@/components/ui/badge";
 
@@ -415,58 +415,24 @@ export function CaseSuiteEditor({
                 defaultValue={suite.policy.concurrency}
               />
             </label>
-            <div className="grid content-start gap-2">
-              <label>
-                重试次数上限
-                <Input
-                  name="retryLimit"
-                  type="number"
-                  min={0}
-                  disabled={unlimitedRetries}
-                  step={1}
-                  value={retryLimit}
-                  onChange={(event) => setRetryLimit(event.currentTarget.value)}
-                />
-              </label>
-              <Checkbox
-                className={cn("checkbox-field", uiPatterns["checkbox-field"])}
-                checked={unlimitedRetries}
-                onChange={(event) => {
-                  setUnlimitedRetries(event.target.checked);
-                  if (event.target.checked) setRetryMode("round");
-                  setDirty(true);
-                }}
-              >
-                无限重跑
-              </Checkbox>
-            </div>
-            <label>
-              失败重跑方式
-              <Select
-                name="retryMode"
-                value={retryMode}
-                onChange={(event) =>
-                  setRetryMode(event.currentTarget.value as "immediate" | "round")
-                }
-              >
-                <option value="immediate" disabled={unlimitedRetries || retryStopRules.length > 0}>
-                  立即重跑（失败后马上重试）
-                </option>
-                <option value="round">整轮轮次（本轮结束后统一重试）</option>
-              </Select>
-            </label>
-            {retryMode === "round" ? (
-              <div className={uiPatterns["settings-wide-field"]}>
-                <RetryCompletionEditor
-                  disabled={!canManage || pending || archived}
-                  rules={retryStopRules}
-                  onChange={(rules) => {
-                    setRetryStopRules(rules);
-                    setDirty(true);
-                  }}
-                />
-              </div>
-            ) : null}
+            <CaseSuiteRetryFields
+              retryLimit={retryLimit}
+              unlimitedRetries={unlimitedRetries}
+              retryMode={retryMode}
+              retryStopRules={retryStopRules}
+              disabled={!canManage || pending || archived}
+              onRetryLimitChange={setRetryLimit}
+              onUnlimitedRetriesChange={(enabled) => {
+                setUnlimitedRetries(enabled);
+                if (enabled) setRetryMode("round");
+                setDirty(true);
+              }}
+              onRetryModeChange={setRetryMode}
+              onRetryStopRulesChange={(rules) => {
+                setRetryStopRules(rules);
+                setDirty(true);
+              }}
+            />
             <div
               className={cn(
                 "settings-wide-field retry-orchestration-card",

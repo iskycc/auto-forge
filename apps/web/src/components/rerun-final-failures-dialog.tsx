@@ -83,83 +83,130 @@ export function RerunFinalFailuresDialog({
       open
       title="重新执行最后一轮"
     >
-      <div
-        className={cn("rerun-failures-form", rerunFinalFailuresDialogStyles["rerun-failures-form"])}
-      >
-        <label className={"field"}>
-          <span>本次并发数</span>
-          <Input
-            aria-label="本次并发数"
-            disabled={pending}
-            max={10_000}
-            min={1}
-            onChange={(event) => setConcurrency(event.target.value)}
-            type="number"
-            value={concurrency}
-          />
-          <small>只覆盖新批次的基础并发，不修改原任务。</small>
-        </label>
-        {hasRetryConcurrencyRules ? (
-          <label
-            className={cn(
-              "checkbox-field rerun-option",
-              uiPatterns["checkbox-field"],
-              rerunFinalFailuresDialogStyles["rerun-option"],
-            )}
-          >
-            <Input
-              checked={enableRetryConcurrencyRules}
-              disabled={pending}
-              onChange={(event) => setEnableRetryConcurrencyRules(event.target.checked)}
-              type="checkbox"
-            />
-            <span>
-              启用动态并发规则
-              <small>关闭后，本次执行始终使用上方并发数。</small>
-            </span>
-          </label>
-        ) : null}
-        {hasRoundRecovery ? (
-          <label
-            className={cn(
-              "checkbox-field rerun-option",
-              uiPatterns["checkbox-field"],
-              rerunFinalFailuresDialogStyles["rerun-option"],
-            )}
-          >
-            <Input
-              checked={enableRoundRecovery}
-              disabled={pending}
-              onChange={(event) => setEnableRoundRecovery(event.target.checked)}
-              type="checkbox"
-            />
-            <span>
-              启用 Jenkins 环境恢复
-              <small>关闭后，本次轮次之间不触发环境清理流水线。</small>
-            </span>
-          </label>
-        ) : null}
-        {error ? (
-          <Notice tone="error" className={cn("form-error", uiPatterns["form-error"])} role="alert">
-            {error}
-          </Notice>
-        ) : null}
-        <div
+      <RerunFinalFailuresForm
+        concurrency={concurrency}
+        failedCount={failedCount}
+        {...(hasRetryConcurrencyRules
+          ? { retryConcurrencyEnabled: enableRetryConcurrencyRules }
+          : {})}
+        {...(hasRoundRecovery ? { roundRecoveryEnabled: enableRoundRecovery } : {})}
+        onConcurrencyChange={setConcurrency}
+        onRetryConcurrencyChange={setEnableRetryConcurrencyRules}
+        onRoundRecoveryChange={setEnableRoundRecovery}
+        onClose={onClose}
+        onSubmit={() => void submit()}
+        pending={pending}
+        error={error}
+      />
+    </ActionDialog>
+  );
+}
+
+export function RerunFinalFailuresForm({
+  concurrency,
+  failedCount,
+  retryConcurrencyEnabled,
+  roundRecoveryEnabled,
+  onConcurrencyChange,
+  onRetryConcurrencyChange,
+  onRoundRecoveryChange,
+  onClose,
+  onSubmit,
+  disabled,
+  pending,
+  error,
+}: {
+  concurrency: string;
+  failedCount: number;
+  retryConcurrencyEnabled?: boolean;
+  roundRecoveryEnabled?: boolean;
+  onConcurrencyChange?: (value: string) => void;
+  onRetryConcurrencyChange?: (value: boolean) => void;
+  onRoundRecoveryChange?: (value: boolean) => void;
+  onClose?: () => void;
+  onSubmit?: () => void;
+  disabled?: boolean;
+  pending?: boolean;
+  error?: string;
+}) {
+  const controlsDisabled = disabled || pending;
+  return (
+    <div
+      className={cn("rerun-failures-form", rerunFinalFailuresDialogStyles["rerun-failures-form"])}
+    >
+      <label className={"field"}>
+        <span>本次并发数</span>
+        <Input
+          aria-label="本次并发数"
+          disabled={controlsDisabled}
+          max={10_000}
+          min={1}
+          onChange={(event) => onConcurrencyChange?.(event.target.value)}
+          type="number"
+          value={concurrency}
+        />
+        <small>只覆盖新批次的基础并发，不修改原任务。</small>
+      </label>
+      {retryConcurrencyEnabled !== undefined ? (
+        <label
           className={cn(
-            "action-dialog-actions",
-            rerunFinalFailuresDialogStyles["action-dialog-actions"],
+            "checkbox-field rerun-option",
+            uiPatterns["checkbox-field"],
+            rerunFinalFailuresDialogStyles["rerun-option"],
           )}
         >
-          <Button disabled={pending} onClick={onClose} type="button" variant="secondary">
-            取消
-          </Button>
-          <Button disabled={pending} onClick={() => void submit()} type="button" variant="primary">
-            <RotateCcw size={16} />
-            {pending ? "正在创建…" : `执行 ${failedCount} 个用例`}
-          </Button>
-        </div>
+          <Input
+            checked={retryConcurrencyEnabled}
+            disabled={controlsDisabled}
+            onChange={(event) => onRetryConcurrencyChange?.(event.target.checked)}
+            type="checkbox"
+          />
+          <span>
+            启用动态并发规则
+            <small>关闭后，本次执行始终使用上方并发数。</small>
+          </span>
+        </label>
+      ) : null}
+      {roundRecoveryEnabled !== undefined ? (
+        <label
+          className={cn(
+            "checkbox-field rerun-option",
+            uiPatterns["checkbox-field"],
+            rerunFinalFailuresDialogStyles["rerun-option"],
+          )}
+        >
+          <Input
+            checked={roundRecoveryEnabled}
+            disabled={controlsDisabled}
+            onChange={(event) => onRoundRecoveryChange?.(event.target.checked)}
+            type="checkbox"
+          />
+          <span>
+            启用 Jenkins 环境恢复
+            <small>关闭后，本次轮次之间不触发环境清理流水线。</small>
+          </span>
+        </label>
+      ) : null}
+      {error ? (
+        <Notice tone="error" className={cn("form-error", uiPatterns["form-error"])} role="alert">
+          {error}
+        </Notice>
+      ) : null}
+      <div
+        className={cn(
+          "action-dialog-actions",
+          rerunFinalFailuresDialogStyles["action-dialog-actions"],
+        )}
+      >
+        <Button disabled={controlsDisabled} onClick={onClose} type="button" variant="secondary">
+          取消
+        </Button>
+        <Button disabled={controlsDisabled} onClick={onSubmit} type="button" variant="primary">
+          <RotateCcw size={16} />
+          {pending ? "正在创建…" : `执行 ${failedCount} 个用例`}
+        </Button>
       </div>
-    </ActionDialog>
+    </div>
   );
 }
 

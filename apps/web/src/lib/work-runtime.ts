@@ -54,10 +54,36 @@ export interface WorkDispatcher {
   close(): Promise<void>;
 }
 
+type PlatformServicesInitializer = () => Promise<unknown>;
+
 const runtime = globalThis as typeof globalThis & {
   __autoforgeWorkDispatcher?: WorkDispatcher;
   __autoforgeWakeAiWorker?: () => void;
+  __autoforgeSupervisePlatformStartup?: (initialize: PlatformServicesInitializer) => void;
+  __autoforgeOnPlatformServicesReady?: () => void;
 };
+
+export function registerPlatformStartupSupervisor(
+  start: (initialize: PlatformServicesInitializer) => void,
+  onReady: () => void,
+) {
+  runtime.__autoforgeSupervisePlatformStartup = start;
+  runtime.__autoforgeOnPlatformServicesReady = onReady;
+}
+
+export function supervisePlatformStartup(initialize: PlatformServicesInitializer): boolean {
+  const start = runtime.__autoforgeSupervisePlatformStartup;
+  if (!start) return false;
+  delete runtime.__autoforgeSupervisePlatformStartup;
+  start(initialize);
+  return true;
+}
+
+export function notifyPlatformServicesReady(): void {
+  const onReady = runtime.__autoforgeOnPlatformServicesReady;
+  delete runtime.__autoforgeOnPlatformServicesReady;
+  onReady?.();
+}
 
 export function registerAiWorkerWake(wake: () => void) {
   runtime.__autoforgeWakeAiWorker = wake;

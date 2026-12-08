@@ -415,7 +415,8 @@ export const platformGuides: readonly DocumentationArticle[] = [
     ],
     diagram: {
       title: "配置后的验证步骤",
-      caption: "保存设置后核对组件状态。若平台尚未就绪，先看容器状态和启动日志。",
+      caption:
+        "保存设置后核对组件状态。若 Lite 尚未就绪，按存活检查、数据库就绪、刷新页面的顺序确认恢复。",
       nodes: [
         { title: "填写配置", detail: "按组件分别设置" },
         { title: "连接检查", detail: "确认地址与凭据" },
@@ -471,7 +472,9 @@ export const platformGuides: readonly DocumentationArticle[] = [
         title: "Lite 升级后遇到数据库锁",
         paragraphs: [
           "容器日志出现 database is locked 时，先核对旧实例及维护任务是否仍在使用同一个 SQLite 数据卷。让旧进程正常退出，再由单个 Lite 实例接管，保留原数据卷和 SQLite 的 WAL／SHM 文件。",
-          "容器的 /api/v1/health/live 用于检查 Web 是否响应，/api/v1/health/ready 用于检查业务是否就绪。就绪检查若返回 PLATFORM_BUSY，写锁释放后会重新检查；启动日志会记录服务初始化失败的原因。",
+          "用 /api/v1/health/live 检查 Web 是否响应，再用 /api/v1/health/ready 检查业务是否就绪。启动时若就绪检查返回 PLATFORM_BUSY，首页会提示数据库正在启动。锁释放后平台会自行恢复，读模型和 AI 工作继续处理待办，刷新页面即可。",
+          "数据库仍可读取时，首页和执行记录会保留已有批次。写锁暂时阻止统计更新时，页面会显示上次生成的快照或待更新状态。",
+          "如果持续等待，在启动日志中查看 Lite startup is waiting for SQLite 和 errorCode，结合容器卷挂载情况检查是否还有进程使用同一份数据库。",
         ],
       },
       {

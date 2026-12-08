@@ -22,7 +22,7 @@ import {
   AiSkillLibrary,
   type AiAnalysisRepository,
 } from "@autoforge/application";
-import { wakeAiWorker } from "./work-runtime";
+import { notifyPlatformServicesReady, wakeAiWorker } from "./work-runtime";
 import { httpTrafficSnapshot } from "./runtime-metrics";
 import { ArchivedAttemptLogStore, SqliteLogArchiveRepository } from "@autoforge/db/sqlite";
 import { readOnlyLegacyAttemptLogs } from "@autoforge/db/sqlite";
@@ -51,6 +51,7 @@ import { DEFAULT_PROJECT_ID, DomainError } from "@autoforge/domain";
 import {
   publicPlatformStatisticsSchema,
   parsedDdtAssociationImportSchema,
+  type ReadModelQuery,
 } from "@autoforge/contracts";
 import {
   readBatchPage,
@@ -746,6 +747,8 @@ async function createPlatformServices() {
     ids,
   );
   const readModels = new ReadModelSnapshotService(readModelRepository, clock);
+  const readOverviewSnapshot = (query: ReadModelQuery) =>
+    readModels.read(query, { readCachedOn: isSqliteLockContentionError });
   const importTestNgJar = new ImportTestNgJarService({
     readModelInvalidation: readModels,
     discovery,
@@ -960,6 +963,7 @@ async function createPlatformServices() {
         throw new AggregateError(
           [error, cleanupError],
           "Lite database initialization and cleanup failed.",
+          { cause: error },
         );
       }
     }
@@ -1083,7 +1087,7 @@ async function createPlatformServices() {
   const runBatchExport = new RunBatchExportService(batches);
   const publicStatistics = {
     read: async () => {
-      const projection = await readModels.read({
+      const projection = await readOverviewSnapshot({
         kind: "public_statistics",
         projectId: DEFAULT_PROJECT_ID,
         refreshSeconds: config.publicDashboardRefreshSeconds,
@@ -1396,7 +1400,7 @@ async function createPlatformServices() {
     singleCaseExecutionEntries: (batchIds: readonly string[]) =>
       batches.readSingleCaseExecutionEntries(batchIds),
     executionBatchPage: (input: import("@autoforge/application").RunBatchListQuery) =>
-      readBatchPage(batches, readModels, input),
+      readBatchPage(batches, { read: readOverviewSnapshot }, input),
     executionOverview: (batchId: string, projectIds?: readonly string[]) =>
       readExecutionOverview(batches, readModels, batchId, projectIds),
     executionExceptions: (input: Parameters<typeof readExecutionExceptions>[1]) =>
@@ -1551,7 +1555,11 @@ const globalServices = globalThis as typeof globalThis & {
 export function getPlatformServices(): Promise<PlatformServices> {
   // 初始化失败不得永久记忆化：清除缓存让后续请求重试，避免启动期瞬时失败
   //（如 Lite 老库升级迁移持锁）把整个进程钉在 500 直到重启。
-  globalServices.__autoforgePlatformServices ??= createPlatformServices().catch(
+  globalServices.__autoforgePlatformServices ??= createPlatformServices().then(
+    (services) => {
+      notifyPlatformServicesReady();
+      return services;
+    },
     (error: unknown) => {
       globalServices.__autoforgePlatformServices = undefined;
       throw error;

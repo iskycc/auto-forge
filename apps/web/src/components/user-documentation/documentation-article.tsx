@@ -9,6 +9,7 @@ import {
   type DocumentationSummary,
 } from "@/lib/user-documentation/model";
 import { DocumentationDiagramView } from "./documentation-diagram";
+import { DocumentationExecutionPreview } from "./documentation-execution-preview";
 
 export function DocumentationArticleView({
   article,
@@ -79,6 +80,7 @@ export function DocumentationArticleView({
                 items={section.steps.map((step) => ({ title: step.title, content: step.detail }))}
               />
             ) : null}
+            {section.preview ? <DocumentationExecutionPreview preview={section.preview} /> : null}
             {section.table ? (
               <Table
                 size="small"
@@ -106,6 +108,20 @@ export function DocumentationArticleView({
                 title={section.note.title}
                 description={section.note.description}
               />
+            ) : null}
+            {section.links?.length ? (
+              <Flex wrap gap="middle" className="mt-4">
+                {section.links.map((link) => (
+                  <Link
+                    key={documentationHref(link.topic, link.section)}
+                    href={documentationHref(link.topic, link.section)}
+                    prefetch={false}
+                    className="text-primary-text hover:underline"
+                  >
+                    {link.label}
+                  </Link>
+                ))}
+              </Flex>
             ) : null}
           </Card>
         </section>
