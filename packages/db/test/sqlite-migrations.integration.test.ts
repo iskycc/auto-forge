@@ -5,6 +5,7 @@ import { Worker } from "node:worker_threads";
 
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
+import { runSqliteMigrations } from "../src/migrations";
 
 const temporaryDirectories: string[] = [];
 
@@ -19,6 +20,33 @@ afterEach(async () => {
 // 迁移测试会从历史版本逐份回放全部 DDL；GitHub 并行 job 的磁盘抖动可能超过
 // Vitest 默认 5 秒，但每条仍应在独立的 15 秒边界内完成。
 describe("SQLite migrations", { timeout: 15_000 }, () => {
+  it("validates applied migrations on an existing WAL database while a writer holds the lock", async () => {
+    const directory = await mkdtemp(resolve(tmpdir(), "autoforge-migration-validation-"));
+    temporaryDirectories.push(directory);
+    const databasePath = resolve(directory, "autoforge.sqlite");
+    const migrationsFolder = resolve(import.meta.dirname, "../drizzle/sqlite");
+    const writer = new Database(databasePath);
+    const verifier = new Database(databasePath, { timeout: 0 });
+    try {
+      writer.pragma("journal_mode = WAL");
+      runSqliteMigrations(writer, migrationsFolder);
+      writer.exec("BEGIN IMMEDIATE");
+      expect(() => runSqliteMigrations(verifier, migrationsFolder)).not.toThrow();
+      expect(writer.inTransaction).toBe(true);
+      writer.exec("ROLLBACK");
+
+      writer.exec(`UPDATE _autoforge_migrations SET sha256 = 'changed'
+        WHERE name = (SELECT MIN(name) FROM _autoforge_migrations)`);
+      writer.exec("BEGIN IMMEDIATE");
+      expect(() => runSqliteMigrations(verifier, migrationsFolder)).toThrow(
+        /Applied migration .+ was modified/,
+      );
+    } finally {
+      verifier.close();
+      writer.close();
+    }
+  });
+
   it("serializes concurrent startup workers without repeating DDL", async () => {
     const directory = await mkdtemp(resolve(tmpdir(), "autoforge-migrations-"));
     temporaryDirectories.push(directory);

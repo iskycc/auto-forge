@@ -157,6 +157,11 @@ test("anonymous user documentation covers every guide, search history, diagrams 
   await expect(writeFailover).toBeInViewport();
   await expect(writeFailover).toContainText("实测余量大于 10 GiB");
   await captureDesktopThemes(page, testInfo, "documentation-log-write-failover");
+  await page.goto("/docs/platform-settings#lite-startup");
+  const liteStartup = page.locator("section#lite-startup");
+  await expect(liteStartup).toBeInViewport();
+  await expect(liteStartup).toContainText("database is locked");
+  await captureDesktopThemes(page, testInfo, "documentation-lite-startup");
   await page.goto("/docs/case-logs#rerun-ip");
   await expect(page.locator("#rerun-ip")).toBeInViewport();
   await page.reload();

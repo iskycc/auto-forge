@@ -407,6 +407,7 @@ export const platformGuides: readonly DocumentationArticle[] = [
       "MinIO",
       "PostgreSQL",
       "系统信息",
+      "数据库锁",
       "日志上报超时",
       "LDAP",
       "模型",
@@ -414,7 +415,7 @@ export const platformGuides: readonly DocumentationArticle[] = [
     ],
     diagram: {
       title: "配置后的验证步骤",
-      caption: "配置入口、连接检查和系统信息各司其职；不要通过反复提交业务任务测试基础连接。",
+      caption: "保存设置后核对组件状态。若平台尚未就绪，先看容器状态和启动日志。",
       nodes: [
         { title: "填写配置", detail: "按组件分别设置" },
         { title: "连接检查", detail: "确认地址与凭据" },
@@ -463,6 +464,14 @@ export const platformGuides: readonly DocumentationArticle[] = [
           "具有对应项目 AI 初析操作权限时，点击该行“停止初析”并确认。已发布的初析结论继续可读，执行批次继续按原流程运行；在途模型请求结束后释放并发占用。",
           "Full 升级后，质量洞察会保留已有统计，并在后台分批补齐历史结果。若部分统计暂未更新，可按页面的更新时间核对。日志中的 analytics.facts.read-completions／57014 表示后台读取统计数据超时。",
           "低负载时较低的内存使用率本身不是故障。排查时综合连接池、队列积压、缓存与磁盘指标，不要通过无意义预占内存判断中间件是否充分利用。",
+        ],
+      },
+      {
+        id: "lite-startup",
+        title: "Lite 升级后遇到数据库锁",
+        paragraphs: [
+          "容器日志出现 database is locked 时，先核对旧实例及维护任务是否仍在使用同一个 SQLite 数据卷。让旧进程正常退出，再由单个 Lite 实例接管，保留原数据卷和 SQLite 的 WAL／SHM 文件。",
+          "容器的 /api/v1/health/live 用于检查 Web 是否响应，/api/v1/health/ready 用于检查业务是否就绪。就绪检查若返回 PLATFORM_BUSY，写锁释放后会重新检查；启动日志会记录服务初始化失败的原因。",
         ],
       },
       {

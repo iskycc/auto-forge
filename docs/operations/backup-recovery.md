@@ -21,6 +21,14 @@ operations/lite-restore.sh --input /secure/autoforge-lite-2026-08-11.tar.gz \
 备份把 SQLite（含 WAL/SHM）、对象目录、平台配置和密钥作为同一个停止状态集合。恢复拒绝非空
 目标，不会静默覆盖现有数据。启动前运行迁移，然后验证 readiness、登录、对象摘要和最近执行。
 
+### Lite 数据库锁与启动排查
+
+`Running next.config took …` 表示 Next.js 已加载配置。随后若出现 `database is locked`，应检查 SQLite 数据卷上的写事务。已应用的迁移只读取记录并核对校验和，待应用的迁移仍会在写事务内执行。Web 对短时锁竞争退避重试，并在启动预热失败时记录原因。
+
+用 `docker compose ps` 查看容器状态，用 `docker compose logs --tail=100 autoforge` 查看启动日志。`/api/v1/health/live` 反映 Web 是否响应，`/api/v1/health/ready` 反映平台是否能提供业务服务。启动期间如就绪接口返回 `503 PLATFORM_BUSY`，写锁释放后健康探测会再次初始化。
+
+使用命名卷时，可运行 `docker ps --filter volume=<数据卷名>` 核对运行中的实例。使用宿主机目录时，在 Compose 中核对挂载源。升级时让旧实例及维护任务先正常退出，再由单个 Lite 实例接管该卷。保留原数据卷和 SQLite 的 WAL／SHM 文件。站内说明位于 `/docs/platform-settings#lite-startup`。
+
 ## Full 单机 Compose
 
 停止 `autoforge` 与 `worker`，保持 PostgreSQL/MinIO 可用：

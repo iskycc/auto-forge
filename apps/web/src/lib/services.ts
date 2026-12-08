@@ -137,6 +137,7 @@ import {
   createAttemptLogStore,
   createSqliteDatabase,
   isSqliteLockContentionError,
+  retrySqliteLockContention,
   SqliteAttemptLogShareRepository,
   SqliteAiAnalysisRepository,
   SqlitePublicExecutionAccessRepository,
@@ -274,11 +275,14 @@ async function createPlatformServices() {
   let queueUsage: () => Promise<InfrastructureUsageSample>;
   let objectStoreUsage: () => Promise<InfrastructureUsageSample>;
   if (config.mode === "lite") {
-    const database = createSqliteDatabase({
-      databasePath: config.databasePath,
-      migrationsFolder: config.migrationsFolder,
-      busyTimeoutMs: 25,
-    });
+    const database = await retrySqliteLockContention(() =>
+      createSqliteDatabase({
+        databasePath: config.databasePath,
+        migrationsFolder: config.migrationsFolder,
+        startupBusyTimeoutMs: 25,
+        busyTimeoutMs: 25,
+      }),
+    );
     databaseReady = async () => {
       database.client.prepare("SELECT 1").get();
     };
@@ -929,7 +933,38 @@ async function createPlatformServices() {
     objectStore,
     batches,
   );
-  await platformOperations.initialize();
+  const identityAccess = new IdentityAccessService(
+    identities,
+    new ScryptPasswordHasher(),
+    {
+      issue: () => randomBytes(32).toString("base64url"),
+      hash: (value) => createHash("sha256").update(value).digest("hex"),
+      verifyBootstrapToken: (value) => secureEqual(value, config.adminBootstrapToken ?? ""),
+    },
+    secretCipher,
+    new LdapDirectory(),
+    clock,
+    ids,
+    config.sessionTtlHours,
+    readModels,
+  );
+  // A readiness retry must not leave another set of polling workers attached to the old handle.
+  try {
+    await platformOperations.initialize();
+    await identityAccess.initialize();
+  } catch (error) {
+    if (config.mode === "lite") {
+      try {
+        await closeDatabase();
+      } catch (cleanupError) {
+        throw new AggregateError(
+          [error, cleanupError],
+          "Lite database initialization and cleanup failed.",
+        );
+      }
+    }
+    throw error;
+  }
   const dashboardSnapshots = new DashboardSnapshotService(
     dashboardSnapshotRepository,
     catalog,
@@ -1029,22 +1064,6 @@ async function createPlatformServices() {
     clock,
     ids,
   );
-  const identityAccess = new IdentityAccessService(
-    identities,
-    new ScryptPasswordHasher(),
-    {
-      issue: () => randomBytes(32).toString("base64url"),
-      hash: (value) => createHash("sha256").update(value).digest("hex"),
-      verifyBootstrapToken: (value) => secureEqual(value, config.adminBootstrapToken ?? ""),
-    },
-    secretCipher,
-    new LdapDirectory(),
-    clock,
-    ids,
-    config.sessionTtlHours,
-    readModels,
-  );
-  await identityAccess.initialize();
   globalServices.__autoforgeRecordTerminalAudit = (event) =>
     identityAccess.recordTerminalLifecycle(event);
   const executionControl = new ExecutionControlService(

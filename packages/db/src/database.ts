@@ -23,6 +23,8 @@ export type CreateSqliteDatabaseOptions = {
   migrationsFolder: string;
   /** Readers attach only after the owning process has migrated the database. */
   access?: "read-write" | "read-only";
+  /** Web startup keeps lock waits short; offline migrations may use the default five seconds. */
+  startupBusyTimeoutMs?: number;
   /** Applied after migrations; Web/background connections must not sleep for seconds on a writer. */
   busyTimeoutMs?: number;
 };
@@ -41,32 +43,38 @@ const DEFAULT_SQLITE_LOCK_RETRY = {
 
 export function createSqliteDatabase(options: CreateSqliteDatabaseOptions): SqliteDatabaseHandle {
   const readOnly = options.access === "read-only";
+  if (
+    options.busyTimeoutMs !== undefined &&
+    (!Number.isInteger(options.busyTimeoutMs) || options.busyTimeoutMs < 0)
+  ) {
+    throw new Error("SQLite busy timeout must be a nonnegative integer.");
+  }
   if (!readOnly) mkdirSync(dirname(options.databasePath), { recursive: true });
   const client = new Database(options.databasePath, {
     readonly: readOnly,
     fileMustExist: readOnly,
+    timeout: options.startupBusyTimeoutMs ?? 5000,
   });
-  client.pragma("foreign_keys = ON");
-  client.pragma("busy_timeout = 5000");
-  if (readOnly) client.pragma("query_only = ON");
-  else {
-    client.pragma("journal_mode = WAL");
-    client.pragma("synchronous = NORMAL");
-    runSqliteMigrations(client, options.migrationsFolder);
-  }
-  if (options.busyTimeoutMs !== undefined) {
-    if (!Number.isInteger(options.busyTimeoutMs) || options.busyTimeoutMs < 0) {
-      client.close();
-      throw new Error("SQLite busy timeout must be a nonnegative integer.");
+  try {
+    client.pragma("foreign_keys = ON");
+    if (readOnly) client.pragma("query_only = ON");
+    else {
+      client.pragma("journal_mode = WAL");
+      client.pragma("synchronous = NORMAL");
+      runSqliteMigrations(client, options.migrationsFolder);
     }
-    client.pragma(`busy_timeout = ${options.busyTimeoutMs}`);
+    if (options.busyTimeoutMs !== undefined) {
+      client.pragma(`busy_timeout = ${options.busyTimeoutMs}`);
+    }
+    return {
+      client,
+      db: drizzle(client, { schema }),
+      close: () => client.close(),
+    };
+  } catch (error) {
+    client.close();
+    throw error;
   }
-
-  return {
-    client,
-    db: drizzle(client, { schema }),
-    close: () => client.close(),
-  };
 }
 
 /**
