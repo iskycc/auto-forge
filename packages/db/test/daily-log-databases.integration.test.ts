@@ -1,10 +1,15 @@
 import { randomUUID, randomBytes } from "node:crypto";
+import { createServer } from "node:http";
 import { mkdtemp, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Pool } from "pg";
 import { beforeAll, afterAll, describe, it, expect } from "vitest";
-import { LogDatabaseService } from "@autoforge/application";
+import {
+  LogDatabaseCapacityFailover,
+  LogDatabaseService,
+  StorageMonitoringService,
+} from "@autoforge/application";
 import { registerDailyLogServerSchema } from "@autoforge/contracts";
 import { AesGcmSecretCipher } from "../../../apps/web/src/lib/secret-cipher-core";
 import { createPostgresDatabase, type PostgresDatabaseHandle } from "../src/postgres-database";
@@ -12,6 +17,8 @@ import { PostgresLogDatabaseRepository } from "../src/postgres-log-databases";
 import { PostgresRoutedAttemptLogStore } from "../src/postgres-routed-attempt-logs";
 import { createAttemptLogStore } from "../src/attempt-log-store";
 import { PostgresLogWriteAdmission } from "../src/full-log-write-policy";
+import { PostgresStorageMonitoringRepository } from "../src/postgres-storage-monitoring";
+import { readPostgresStorageCapacity } from "../src/postgres-storage-capacity";
 const url = process.env.AUTOFORGE_TEST_POSTGRES_URL;
 const beforeMidnight = "2026-10-27T15:59:59.000Z",
   afterMidnight = "2026-10-27T16:00:00.000Z";
@@ -21,6 +28,7 @@ describe.skipIf(!url)("daily PostgreSQL logs", () => {
     registry: PostgresLogDatabaseRepository,
     logs: PostgresRoutedAttemptLogStore,
     service: LogDatabaseService,
+    monitoring: PostgresStorageMonitoringRepository,
     directory: string,
     serverId: string,
     runnerId: string;
@@ -50,11 +58,18 @@ describe.skipIf(!url)("daily PostgreSQL logs", () => {
     });
     await db.ready;
     directory = await mkdtemp(join(tmpdir(), "af-daily-logs-"));
+    monitoring = new PostgresStorageMonitoringRepository(db);
+    const storageCapacity = new StorageMonitoringService(
+      monitoring,
+      { read: readPostgresStorageCapacity },
+      { now: () => new Date(beforeMidnight) },
+    );
     registry = new PostgresLogDatabaseRepository(
       db,
       new AesGcmSecretCipher(randomBytes(32).toString("base64")),
       "daily-platform",
       resolve("packages/db/drizzle/log-postgresql"),
+      (id, now) => storageCapacity.capacity({ kind: "logs", databaseId: id }, now),
     );
     service = new LogDatabaseService(
       registry,
@@ -267,6 +282,28 @@ describe.skipIf(!url)("daily PostgreSQL logs", () => {
       await admin.query(`DROP ROLE "${role}"`);
     }
   });
+  it("excludes a read-only daily server from writable candidates while its heartbeat remains available", async () => {
+    const role = `af_read_only_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    const readOnlyId = randomUUID();
+    await admin.query(`CREATE ROLE "${role}" LOGIN PASSWORD 'fixture-only' CREATEDB`);
+    try {
+      await admin.query(`ALTER ROLE "${role}" SET default_transaction_read_only=on`);
+      await registry.registerDaily(
+        readOnlyId,
+        { ...server, username: role, password: "fixture-only", databasePrefix: `${prefix}_ro` },
+        beforeMidnight,
+      );
+      await registry.heartbeat(readOnlyId);
+      await expect(registry.heartbeat(readOnlyId, { requireWritable: true })).rejects.toMatchObject(
+        {
+          code: "LOG_DATABASE_READ_ONLY",
+        },
+      );
+    } finally {
+      await db.pool.query("DELETE FROM log_databases WHERE id=$1", [readOnlyId]);
+      await admin.query(`DROP ROLE "${role}"`);
+    }
+  });
   it("does not recreate an externally missing ready database during read or retransmission", async () => {
     const subject = await target();
     const timestamp = "2026-10-29T00:00:00.000Z";
@@ -299,5 +336,104 @@ describe.skipIf(!url)("daily PostgreSQL logs", () => {
     expect(
       (await admin.query("SELECT 1 FROM pg_database WHERE datname=$1", [day.physical_name])).rows,
     ).toEqual([]);
+  });
+
+  it("switches a low-capacity daily server for new batches while preserving existing log routing", async () => {
+    const clock = { now: () => new Date(beforeMidnight) };
+    const logger = { info: () => {}, warn: () => {} };
+    const failover = new LogDatabaseCapacityFailover(registry, clock, logger);
+    const spare = await registry.registerDaily(
+      randomUUID(),
+      { ...server, name: "备用日志库", databasePrefix: `${prefix}_spare` },
+      beforeMidnight,
+    );
+    const original = await registry.settings();
+    const first = await target();
+    const second = await target();
+    let scrapes = 0;
+    const metrics = ["current", "spare"].flatMap((name, index) => {
+      const volume = `device="/dev/${name}",fstype="xfs",mountpoint="/${name}"`;
+      return [
+        `node_filesystem_size_bytes{${volume}} ${100 * 1024 ** 3}`,
+        `node_filesystem_avail_bytes{${volume}} ${(index === 0 ? 9 : 11) * 1024 ** 3}`,
+        `node_filesystem_device_error{${volume}} 0`,
+      ];
+    });
+    const exporter = createServer((_request, response) => {
+      scrapes++;
+      response.end(
+        ['node_scrape_collector_success{collector="filesystem"} 1', ...metrics].join("\n"),
+      );
+    });
+    await new Promise<void>((resolve) => exporter.listen(0, "127.0.0.1", resolve));
+    const address = exporter.address();
+    if (!address || typeof address === "string") throw new Error("Fixture exporter has no port.");
+
+    const configure = (id: string, mountpoint: string) =>
+      monitoring.save(
+        {
+          target: { kind: "logs", databaseId: id },
+          source: { host: "127.0.0.1", port: address.port, tls: false, mountpoint },
+          revision: 1,
+        },
+        beforeMidnight,
+      );
+    const append = (subject: typeof first, sequence: number, content: string) =>
+      logs.appendChunks({
+        ...subject,
+        receivedAt: beforeMidnight,
+        chunks: [{ stream: "stdout", sequence, content, recordedAt: beforeMidnight }],
+      });
+    const read = async (subject: typeof first) =>
+      (
+        await logs.listChunks({ ...subject, stream: "stdout", afterSequence: -1, limit: 10 })
+      ).items.map(({ content }) => content);
+    try {
+      await append(first, 0, "旧日志库第一条");
+      await configure(spare.id, "/spare");
+      await failover.prepareBatchWriteTarget();
+      expect(scrapes).toBe(0);
+      expect(await registry.settings()).toEqual(original);
+
+      await configure(serverId, "/current");
+      await Promise.all([
+        failover.prepareBatchWriteTarget(),
+        new LogDatabaseCapacityFailover(registry, clock, logger).prepareBatchWriteTarget(),
+      ]);
+      expect(await registry.settings()).toEqual({
+        activeDatabaseId: spare.id,
+        revision: original.revision + 1,
+      });
+
+      await append(second, 0, "新日志库第一条");
+      await append(first, 1, "切换后继续写入旧日志库");
+      const routes = await db.pool.query<{ batch_id: string; database_id: string }>(
+        "SELECT batch_id,database_id FROM run_batch_log_storage WHERE batch_id=ANY($1::text[])",
+        [[first.batchId, second.batchId]],
+      );
+      expect(new Map(routes.rows.map((row) => [row.batch_id, row.database_id]))).toEqual(
+        new Map([
+          [first.batchId, serverId],
+          [second.batchId, spare.id],
+        ]),
+      );
+      expect(await read(first)).toEqual(["旧日志库第一条", "切换后继续写入旧日志库"]);
+      expect(await read(second)).toEqual(["新日志库第一条"]);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        exporter.close((error) => (error ? reject(error) : resolve())),
+      );
+      const selected = await registry.settings();
+      if (selected.activeDatabaseId === spare.id)
+        await registry.select(serverId, selected.revision);
+      await logs.removeBatchStore(second.batchId);
+      await db.pool.query("DELETE FROM run_batch_log_storage WHERE batch_id=$1", [second.batchId]);
+      await db.pool.query(
+        "DELETE FROM storage_monitoring_settings WHERE target_id=ANY($1::text[])",
+        [[`logs:${serverId}`, `logs:${spare.id}`]],
+      );
+      await db.pool.query("DELETE FROM log_databases WHERE parent_database_id=$1", [spare.id]);
+      await db.pool.query("DELETE FROM log_databases WHERE id=$1", [spare.id]);
+    }
   });
 });

@@ -6,6 +6,27 @@ and known limitations.
 
 ## Unreleased
 
+## 1.23.26 - 2026-12-08
+
+### Added
+
+- Full 提交批跑时采集当前日志写入库的数据卷余量。低于 10 GiB 时，自动选择实测余量大于 10 GiB、连接正常且可写的按日服务器。监控缺失、采集失败或没有合格备用库时沿用当前配置。已绑定批次继续在原库读写日志。
+
+### Fixed
+
+- Full 独立 Worker 触发计划任务时，使用与工作台一致的 JAR、运行依赖和执行机组预检。
+
+### Compatibility
+
+- 复用已有的 Node Exporter 配置、日志库注册和批次路由，无需数据库迁移或更新 Runner。Full 的 Web 和 Worker 应同步升级。Lite 沿用本地日志存储。
+- 离线资产包括 amd64、arm64 后端镜像、部署包和发布元数据。每份后端镜像内置两种架构的 Runner Agent。
+
+### Verification
+
+- 178 项定向测试通过，涵盖真实 PostgreSQL、Node Exporter 数据卷采集、10 GiB 边界、只读备用库及切换后历史日志读写。Full 工作台与独立 Worker 使用受控容量样本验证了 9 GiB 到 20 GiB 的切换。
+- Lite 和 Full 的批跑、日志配置及站内文档通过相关 Playwright 场景。已审查 1024 × 768 和 1536 × 960 下的文档截图。Web 和 Worker 生产构建通过。
+- 本次采用快速发布流程，执行 Release 并核对产物签名，跳过完整标准 CI、Release checks 和发布后验收。
+
 ## 1.23.25 - 2026-12-06
 
 ### Added

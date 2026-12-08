@@ -143,7 +143,8 @@ test("anonymous user documentation covers every guide, search history, diagrams 
   await page.goto("/docs/ai-analysis#batch-single");
   const batchAnalysis = page.locator("section#batch-single");
   await expect(batchAnalysis).toBeInViewport();
-  await expect(batchAnalysis).toContainText("共享结论");
+  await expect(batchAnalysis).toContainText("进入逐例复核");
+  await expect(page.locator("section#results")).toContainText("共享原因和依据");
   await expect(page.locator("section#prompts-export")).toContainText("AI分析问题类别");
   await captureDesktopThemes(page, testInfo, "documentation-ai-analysis");
   await page.goto("/docs/project-versions#copy-version");
@@ -151,6 +152,11 @@ test("anonymous user documentation covers every guide, search history, diagrams 
   await expect(copyVersion).toBeInViewport();
   await expect(copyVersion).toContainText("归档任务的历史执行、结果和日志");
   await captureDesktopThemes(page, testInfo, "documentation-version-copy");
+  await page.goto("/docs/log-archives#write-failover");
+  const writeFailover = page.locator("section#write-failover");
+  await expect(writeFailover).toBeInViewport();
+  await expect(writeFailover).toContainText("实测余量大于 10 GiB");
+  await captureDesktopThemes(page, testInfo, "documentation-log-write-failover");
   await page.goto("/docs/case-logs#rerun-ip");
   await expect(page.locator("#rerun-ip")).toBeInViewport();
   await page.reload();

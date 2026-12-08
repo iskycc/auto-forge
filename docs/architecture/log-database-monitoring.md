@@ -22,4 +22,24 @@ PostgreSQL 心跳使用独立连接池，最多四个池，每池一个连接，
 
 页面对所有卡片默认加载，最多并行两个 HTTP 请求，每 30 秒读取新快照，隐藏标签页暂停并取消排队请求。单个数据库故障不阻塞其他卡片；显式刷新优先于排队采集。`GET /api/v1/settings/log-databases/{id}/status` 要求 `settings.read`，响应禁止缓存；`refresh=1` 请求即时重采集。原容量及连接检查接口保留兼容。
 
-面向使用者的步骤见 `/docs/log-archives#heartbeat`。监控不增加数据库迁移、部署组件或 Runner Protocol 字段。
+面向使用者的步骤见 `/docs/log-archives#heartbeat`。
+
+## 批跑启动时的写入库切换
+
+Full 在任务通过执行预检、写入批次前读取当前日志服务器的数据卷指标。工作台、公开执行、Jenkins、到期的计划任务和整批失败重跑共用此路径。倒计时执行在提交批次时检查容量。单用例执行和 Lite 沿用各自的日志写入策略。
+
+```mermaid
+flowchart TD
+    Start[提交批跑] --> Sample[采集当前写入库余量]
+    Sample -->|低于 10 GiB| Candidates[检查已配置监控的按日备用库]
+    Sample -->|余量足够或无法采集| Batch[继续创建批次]
+    Candidates -->|余量大于 10 GiB 且连接及建库权限正常| Select[按配置版本切换写入库]
+    Candidates -->|无合格备用库| Batch
+    Select --> Batch
+```
+
+容量检查读取 Node Exporter 的当前样本。候选只枚举已配置采集的按日服务器，最多同时检查两台，搜索超过时间预算后停止发起新的候选检查。未配置 Node Exporter 或采样不可用时沿用当前写入库。已确认余量不足但未找到合格备用库时，批跑仍可提交，服务端记录容量警告。
+
+同一进程内并发提交合并容量检查。自动切换沿用主库中写入配置的版本条件，保留其他进程或管理员较晚提交的选择。探测在批次事务外执行。已绑定批次的日志路由继续指向原服务器和日期库，首次上传的批次按当前设置绑定。功能沿用现有数据库表、部署组件和 Runner Protocol。
+
+面向使用者的步骤见 `/docs/log-archives#write-failover`。

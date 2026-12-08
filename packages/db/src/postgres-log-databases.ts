@@ -97,6 +97,20 @@ export class PostgresLogDatabaseRepository implements LogDatabaseRepository {
     };
   }
 
+  async listFailoverCandidates(currentId: string, cursor?: string) {
+    const result = await this.database.pool.query<{ id: string }>(
+      `SELECT d.id FROM log_databases d
+       JOIN storage_monitoring_settings m ON m.target_id='logs:' || d.id
+       WHERE d.storage_mode='daily' AND m.source_json IS NOT NULL AND d.id<>$1 AND d.id>$2
+       ORDER BY d.id LIMIT 11`,
+      [currentId, cursor ?? ""],
+    );
+    return {
+      items: result.rows.slice(0, 10),
+      ...(result.rows.length > 10 ? { nextCursor: result.rows[9]!.id } : {}),
+    };
+  }
+
   async registerDaily(
     id: string,
     input: RegisterDailyLogServerInput,
@@ -233,7 +247,7 @@ export class PostgresLogDatabaseRepository implements LogDatabaseRepository {
     return this.view(updated.rows[0]!, (await this.settings()).activeDatabaseId, 0, 0);
   }
 
-  async heartbeat(id: string): Promise<void> {
+  async heartbeat(id: string, options?: { requireWritable: true }): Promise<void> {
     const found = await this.database.pool.query<DatabaseRow>(
       "SELECT * FROM log_databases WHERE id=$1 AND storage_mode<>'day'",
       [id],
@@ -244,16 +258,23 @@ export class PostgresLogDatabaseRepository implements LogDatabaseRepository {
     try {
       await this.heartbeatPools.withConnection(url, async (pool) => {
         if (row.storage_mode === "daily") {
-          const result = await pool.query<{ can_create: boolean; business: string | null }>(
-            "SELECT (rolsuper OR rolcreatedb) AS can_create,to_regclass('public.run_batches') AS business FROM pg_roles WHERE rolname=current_user",
-          );
-          if (!result.rows[0]?.can_create)
+          const result = await pool.query<{
+            can_create: boolean;
+            business: string | null;
+            writable: boolean;
+          }>(`SELECT (rolsuper OR rolcreatedb) AS can_create,to_regclass('public.run_batches') AS business,
+              current_setting('transaction_read_only')='off' AS writable
+              FROM pg_roles WHERE rolname=current_user`);
+          const server = result.rows[0];
+          if (!server?.can_create)
             throw new DomainError(
               "LOG_DATABASE_CREATE_PERMISSION_REQUIRED",
               "日志管理员缺少建库权限。",
             );
-          if (result.rows[0].business)
+          if (server.business)
             throw new DomainError("LOG_DATABASE_INVALID", "维护连接不能指向主平台业务库。");
+          if (options?.requireWritable && !server.writable)
+            throw new DomainError("LOG_DATABASE_READ_ONLY", "日志服务器当前处于只读状态。");
           return;
         }
         const identity = await pool.query<{ database_id: string; platform_id: string }>(

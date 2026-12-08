@@ -90,6 +90,7 @@ import {
   ImportTestNgJarService,
   IdentityAccessService,
   JobWorker,
+  LogDatabaseCapacityFailover,
   runWithTransientRecovery,
   PlatformOperationsService,
   ProjectStructureService,
@@ -442,7 +443,6 @@ async function createPlatformServices() {
       migrationsFolder: config.migrationsFolder,
       poolMax: config.databasePoolMax,
     });
-    logWriteAdmission = new PostgresLogWriteAdmission(database);
     const minioStore = new MinioObjectStore(config.minio);
     objectStore = minioStore;
     objectDirectory = minioStore;
@@ -516,6 +516,10 @@ async function createPlatformServices() {
         logStoragePlatformId(config.masterKey),
         join(config.migrationsFolder, "../log-postgresql"),
         (id, now) => monitoring.capacity({ kind: "logs", databaseId: id }, now),
+      );
+      const logCapacityFailover = new LogDatabaseCapacityFailover(logRegistry, clock, workerLogger);
+      logWriteAdmission = new PostgresLogWriteAdmission(database, () =>
+        logCapacityFailover.prepareBatchWriteTarget(),
       );
       databaseUsage = async () => {
         const now = clock.now();
@@ -1445,13 +1449,16 @@ const workerLogger = {
   info(message: string, details: Record<string, unknown> = {}) {
     writeWorkerLog("info", message, details);
   },
+  warn(message: string, details: Record<string, unknown> = {}) {
+    writeWorkerLog("warn", message, details);
+  },
   error(message: string, details: Record<string, unknown> = {}) {
     writeWorkerLog("error", message, details);
   },
 };
 
 function writeWorkerLog(
-  level: "info" | "error",
+  level: "info" | "warn" | "error",
   message: string,
   details: Record<string, unknown>,
 ): void {

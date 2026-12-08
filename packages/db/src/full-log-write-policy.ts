@@ -5,7 +5,15 @@ import type { PostgresDatabaseHandle } from "./postgres-database";
 
 /** Fail before creating a batch; checking availability never opens a payload connection. */
 export class PostgresLogWriteAdmission implements ExecutionLogWriteAdmission {
-  constructor(private readonly database: PostgresDatabaseHandle) {}
+  constructor(
+    private readonly database: PostgresDatabaseHandle,
+    private readonly checkBatchCapacity?: () => Promise<void>,
+  ) {}
+
+  async prepareBatchWriteTarget(): Promise<void> {
+    await this.checkBatchCapacity?.();
+  }
+
   async requireWriteTarget(): Promise<void> {
     await this.database.ready;
     const selected = await this.database.pool.query<{ storage_mode: string | null }>(

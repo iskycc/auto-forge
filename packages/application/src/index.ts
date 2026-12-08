@@ -73,6 +73,7 @@ export * from "./clear-ddt-scope";
 export * from "./public-suite-execution";
 
 export * from "./log-databases";
+export * from "./log-database-capacity-failover";
 export * from "./infrastructure-usage";
 export * from "./ddt-association-transfer";
 

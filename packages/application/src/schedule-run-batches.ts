@@ -286,6 +286,7 @@ export class RunBatchSchedulingService {
       ...(enabledDdtCases.length ? [DDT_CASE_ID_CAPABILITY, DDT_INSIGHT_URL_CAPABILITY] : []),
       ...(suitePolicy.executor === "testng-container" ? ["executor:testng-container-v1"] : []),
     ]);
+    await this.logWriteAdmission?.prepareBatchWriteTarget?.();
     const createdAt = this.clock.now().toISOString();
     const scheduledFor = delayedStart(createdAt, validated.delaySeconds);
     const batchId = this.ids.next();
@@ -1105,6 +1106,12 @@ export class RunBatchSchedulingService {
       !input.snapshot.adapterRuntime && input.runtimeAssetSource === "current_project_version"
         ? await this.legacyRerunAdapterNames(input.snapshot.batch)
         : undefined;
+    const adapterRuntime = derivedBatchAdapterRuntime({
+      ...input,
+      ...(adapterDefaults ? { adapterDefaults } : {}),
+    });
+    if (input.kind === "final_failure_rerun")
+      await this.logWriteAdmission?.prepareBatchWriteTarget?.();
     await this.batches.create({
       id: batchId,
       projectId: input.snapshot.batch.projectId,
@@ -1129,7 +1136,7 @@ export class RunBatchSchedulingService {
       runnerIds: [...input.snapshot.batch.selectedRunnerIds],
       policy: freshBatchPolicy(input.policy),
       roundRecoveries: input.roundRecoveries.map((recovery) => ({ ...recovery })),
-      ...derivedBatchAdapterRuntime({ ...input, ...(adapterDefaults ? { adapterDefaults } : {}) }),
+      ...adapterRuntime,
       runs,
       dispatchJob: {
         schemaVersion: 1,

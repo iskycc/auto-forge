@@ -19,6 +19,7 @@ const timestamp = "2026-08-09T00:00:00.000Z";
 describe("task creation commit boundary", () => {
   it("returns the persisted batch without running a fallible scheduling pass after commit", async () => {
     const accepted = { id: "accepted-batch", status: "queued", totalRuns: 1 };
+    const prepareBatchWriteTarget = vi.fn().mockResolvedValue(undefined);
     const batches = {
       create: vi.fn().mockResolvedValue(accepted),
       prepareSchedulingRound: async () => {},
@@ -39,6 +40,13 @@ describe("task creation commit boundary", () => {
       },
       45,
       { catalog: readyCatalogFake(), objectStore: objectStoreFake() },
+      128,
+      5,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { requireWriteTarget: vi.fn().mockResolvedValue(undefined), prepareBatchWriteTarget },
     );
 
     await expect(
@@ -48,6 +56,8 @@ describe("task creation commit boundary", () => {
         requestId: "create-request",
       }),
     ).resolves.toBe(accepted);
+    expect(prepareBatchWriteTarget).toHaveBeenCalledExactlyOnceWith();
+    expect(prepareBatchWriteTarget).toHaveBeenCalledBefore(vi.mocked(batches.create));
     expect(batches.hasSchedulableRuns).not.toHaveBeenCalled();
     expect(batches.create).toHaveBeenCalledWith(
       expect.objectContaining({

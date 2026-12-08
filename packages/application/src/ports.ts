@@ -2290,6 +2290,7 @@ export type SingleCaseExecutionEntry = {
 
 export interface ExecutionLogWriteAdmission {
   requireWriteTarget(): Promise<void>;
+  prepareBatchWriteTarget?(): Promise<void>;
 }
 
 export interface RunBatchRepository {

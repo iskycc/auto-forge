@@ -184,6 +184,7 @@ export const platformGuides: readonly DocumentationArticle[] = [
       "心跳",
       "剩余空间",
       "PostgreSQL",
+      "自动切换",
       "MinIO",
       "SQLite",
       "压缩包",
@@ -194,9 +195,9 @@ export const platformGuides: readonly DocumentationArticle[] = [
     ],
     diagram: {
       title: "监控、归档与清理",
-      caption: "所有日志库持续探活并采集磁盘余量；归档下载后先验证，再分别确认清理。",
+      caption: "批跑开始前检查 Full 写入库余量。归档下载后先验证，再分别确认清理。",
       nodes: [
-        { title: "监控日志库", detail: "写入库和历史库均采集" },
+        { title: "检查写入库", detail: "低于 10 GiB 时寻找备用库" },
         { title: "按月归档", detail: "仅收集已结束日志" },
         { title: "下载验证", detail: "解压并离线打开" },
         { title: "确认清理", detail: "原日志与副本分开" },
@@ -236,6 +237,27 @@ export const platformGuides: readonly DocumentationArticle[] = [
             title: "核对采样时间",
             detail:
               "需要立即检查时点击刷新容量；若显示过期或不可用，先排查对应服务，不能把上次采样值视为实时余量。",
+          },
+        ],
+      },
+      {
+        id: "write-failover",
+        title: "批跑时自动切换写入库",
+        steps: [
+          {
+            title: "为写入库和备用库配置容量监控",
+            detail:
+              "拥有平台设置管理权限的用户可在日志配置中，为每台按日分库的 PostgreSQL 日志服务器设置 Node Exporter 地址和数据卷挂载点。",
+          },
+          {
+            title: "提交批跑",
+            detail:
+              "Full 会检查当前写入库的可用空间。低于 10 GiB 时，平台从连接正常、有建库权限、实测余量大于 10 GiB 的按日库中选择备用库，再拉起批跑。",
+          },
+          {
+            title: "在日志配置中查看当前写入库",
+            detail:
+              "写入库缺少监控配置、暂时读不到容量或找不到合格备用库时，批跑沿用当前写入库。已绑定的批次继续使用自己的日志库，历史日志可按原入口读取。",
           },
         ],
       },

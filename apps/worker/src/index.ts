@@ -14,9 +14,11 @@ import { join } from "node:path";
 
 import {
   JobWorker,
+  LogDatabaseCapacityFailover,
   PlatformOperationsService,
   RuntimeNotificationService,
   RunBatchSchedulingService,
+  StorageMonitoringService,
   WebhookNotificationService,
   type WorkerLogger,
 } from "@autoforge/application";
@@ -27,14 +29,19 @@ import {
   createPostgresClock,
   NodeAttemptLogStore,
   PostgresLogDatabaseRepository,
+  PostgresStorageMonitoringRepository,
+  readPostgresStorageCapacity,
   logStoragePlatformId,
   PostgresLogWriteAdmission,
   PostgresRoutedAttemptLogStore,
   ArchivedAttemptLogStore,
   PostgresLogArchiveRepository,
   createNodeLogTransport,
+  PostgresCaseCatalogRepository,
   PostgresCaseSuiteRepository,
+  PostgresProjectStructureRepository,
   PostgresRunBatchRepository,
+  PostgresRunnerGroupRepository,
   PostgresRunnerRepository,
   PostgresPlatformOperationsRepository,
   PostgresWebhookRepository,
@@ -112,6 +119,21 @@ const clock = await createPostgresClock(database, (error) => {
 });
 const ids = { next: () => uuidV7() };
 const runnerRepository = new PostgresRunnerRepository(database);
+const objectStore = new MinioObjectStore(config.minio);
+const storageMonitoring = new StorageMonitoringService(
+  new PostgresStorageMonitoringRepository(database),
+  { read: readPostgresStorageCapacity },
+  clock,
+);
+const logRegistry = new PostgresLogDatabaseRepository(
+  database,
+  new AesGcmSecretCipher(config.masterKey),
+  logStoragePlatformId(config.masterKey),
+  join(config.migrationsFolder, "../log-postgresql"),
+  (id, now) => storageMonitoring.capacity({ kind: "logs", databaseId: id }, now),
+  8,
+);
+const logCapacityFailover = new LogDatabaseCapacityFailover(logRegistry, clock, logger);
 const batches = new RunBatchSchedulingService(
   new PostgresRunBatchRepository(database, config.caseExecutionTimeoutSeconds),
   new PostgresCaseSuiteRepository(database),
@@ -125,14 +147,14 @@ const batches = new RunBatchSchedulingService(
     maximumLoadPerCpu: config.scheduling.maximumLoadPerCpu,
   },
   config.scheduling.metricsMaximumAgeSeconds,
-  undefined,
+  { catalog: new PostgresCaseCatalogRepository(database), objectStore },
   config.scheduling.projectMaximumConcurrency,
   config.scheduling.priorityAgingIntervalMinutes,
-  undefined,
-  undefined,
+  new PostgresProjectStructureRepository(database),
+  new PostgresRunnerGroupRepository(database),
   config.caseExecutionTimeoutSeconds * 1_000,
   config.readSchedulingConfiguration,
-  new PostgresLogWriteAdmission(database),
+  new PostgresLogWriteAdmission(database, () => logCapacityFailover.prepareBatchWriteTarget()),
 );
 const localAttemptLogs = readOnlyLegacyAttemptLogs(
   createAttemptLogStore(join(config.dataDirectory, "attempt-logs")),
@@ -149,14 +171,6 @@ const nodeLogs =
       )
     : undefined;
 if (nodeLogs) await nodeLogs.initialize(join(config.dataDirectory, "attempt-logs"));
-const logRegistry = new PostgresLogDatabaseRepository(
-  database,
-  new AesGcmSecretCipher(config.masterKey),
-  logStoragePlatformId(config.masterKey),
-  join(config.migrationsFolder, "../log-postgresql"),
-  undefined,
-  8,
-);
 if (config.logServer)
   await logRegistry.initializeDaily(config.logServer, ids.next(), clock.now().toISOString());
 const attemptLogs = new PostgresRoutedAttemptLogStore(logRegistry, nodeLogs ?? localAttemptLogs);
@@ -164,7 +178,6 @@ const platformOperationsRepository = new PostgresPlatformOperationsRepository(
   database,
   attemptLogs,
 );
-const objectStore = new MinioObjectStore(config.minio);
 const guardedLogWriter = new ArchivedAttemptLogStore(
   attemptLogs,
   new PostgresLogArchiveRepository(database),
