@@ -5,16 +5,12 @@ import {
   failureAnalysisCompletionOrderSchema,
   failureAnalysisSortSchema,
 } from "@autoforge/contracts";
-import { DEFAULT_PROJECT_ID, hasPermission } from "@autoforge/domain";
+import { hasPermission } from "@autoforge/domain";
 import { notFound } from "next/navigation";
 
 import { FailureAnalysisDetail } from "@/components/failure-analysis-detail";
-import { requireAuthorizedPageProjectScope, requirePageProjectScope } from "@/lib/auth";
-import {
-  selectableProjectIds,
-  selectedProjectHierarchy,
-  selectedProjectId,
-} from "@/lib/selected-project";
+import { requirePageProjectScope } from "@/lib/auth";
+import { failureAnalysisLocation } from "@/lib/failure-analysis-location";
 import { getPlatformServices } from "@/lib/services";
 import { analysisWorkspaceLayout } from "@/lib/failure-analysis-layout";
 import {
@@ -33,17 +29,13 @@ export default async function CaseAnalysisDetailPage({
 }) {
   const { batchId } = await params;
   const parameters = await searchParams;
-  const { identity } = await requirePageProjectScope("run.read");
+  const { identity, projectIds } = await requirePageProjectScope("run.read");
   const services = await getPlatformServices();
-  const projects = await services.identities
-    .listProjects(selectableProjectIds(identity))
-    .catch(() => []);
-  const projectId = (await selectedProjectId(identity, projects, "run.read")) ?? DEFAULT_PROJECT_ID;
-  requireAuthorizedPageProjectScope(identity, "run.read", projectId);
-  const hierarchy = await selectedProjectHierarchy(
-    await services.projectStructures.list(projectId),
+  const { projectId, projectVersionId } = await failureAnalysisLocation(
+    services,
+    batchId,
+    projectIds,
   );
-  if (!hierarchy.projectVersionId) notFound();
   const requestedView = workspaceViewParameter(parameters.view);
   const initialFilters = {
     candidateQuery: searchQueryParameter(parameters.candidateQuery),
@@ -63,7 +55,7 @@ export default async function CaseAnalysisDetailPage({
     kind: "analysis_batch",
     lifecycleVersion: 2,
     projectId,
-    projectVersionId: hierarchy.projectVersionId,
+    projectVersionId,
     batchId,
   });
   if (!projection.generation) return <ReadModelStatusBar snapshots={[projection.status]} />;
@@ -72,7 +64,7 @@ export default async function CaseAnalysisDetailPage({
   const [initialMyClaimCount, progress] = await Promise.all([
     services.failureAnalysis.countMyClaims({
       projectId,
-      projectVersionId: hierarchy.projectVersionId,
+      projectVersionId,
       claimantId: identity.user.id,
       batchId,
     }),
@@ -85,7 +77,7 @@ export default async function CaseAnalysisDetailPage({
     classic && initialView === "claim"
       ? services.failureAnalysis.listCandidates({
           projectId,
-          projectVersionId: hierarchy.projectVersionId,
+          projectVersionId,
           batchId,
           sort: initialFilters.candidateSort,
           direction: initialFilters.candidateDirection,
@@ -96,7 +88,7 @@ export default async function CaseAnalysisDetailPage({
     classic && initialView === "workbench"
       ? services.failureAnalysis.listMyClaims({
           projectId,
-          projectVersionId: hierarchy.projectVersionId,
+          projectVersionId,
           claimantId: identity.user.id,
           batchId,
           sort: initialFilters.analysisSort,
@@ -114,7 +106,7 @@ export default async function CaseAnalysisDetailPage({
         {
           batchId,
           projectId,
-          projectVersionId: hierarchy.projectVersionId,
+          projectVersionId,
           suiteName: batch.suiteName,
           sequenceNumber: batch.sequenceNumber,
         },
@@ -148,7 +140,7 @@ export default async function CaseAnalysisDetailPage({
       initialView={initialView}
       key={batch.id}
       projectId={projectId}
-      projectVersionId={hierarchy.projectVersionId}
+      projectVersionId={projectVersionId}
     />
   );
 }

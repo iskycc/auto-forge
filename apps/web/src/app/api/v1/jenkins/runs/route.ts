@@ -50,6 +50,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       details: {
         suiteId: suite.id,
         totalRuns: batch.totalRuns,
+        ...(batch.policy ? { concurrency: batch.policy.concurrency } : {}),
         ...(input.environmentAddresses
           ? { environmentAddresses: input.environmentAddresses.join(", ") }
           : {}),

@@ -52,6 +52,8 @@ import { StorageInventoryTree } from "@/components/storage-inventory-tree";
 import { buildStorageInventoryTree } from "@/components/storage-inventory-tree-model";
 import { ApiClientError, readApiError, readApiErrorMessage } from "@/lib/client-api";
 import { fileStorageLocation } from "@/lib/file-storage-location";
+import { inheritWorkspaceHref } from "@/lib/workspace-location";
+import { useWorkspaceScope } from "./workspace-navigation";
 
 const INVENTORY_READ_BATCH_SIZE = 500;
 const RUNTIME_ASSET_DELETE_BATCH_SIZE = 100;
@@ -83,6 +85,7 @@ export function StorageInventory({
   canManage: boolean;
 }) {
   const router = useRouter();
+  const scope = useWorkspaceScope();
   const confirmAction = useConfirm();
   const toast = useToast();
   const [items, setItems] = useState<StorageInventoryItem[]>([]);
@@ -198,7 +201,12 @@ export function StorageInventory({
     setLoading(true);
     setError("");
     const query = draftQuery.trim();
-    router.replace(fileStorageLocation("storage", { category: draftCategory, query }));
+    router.push(
+      inheritWorkspaceHref(
+        fileStorageLocation("storage", { category: draftCategory, query }),
+        scope,
+      ),
+    );
   }
 
   function refreshInventory(): void {

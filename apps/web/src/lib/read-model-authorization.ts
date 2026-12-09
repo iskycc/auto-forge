@@ -1,10 +1,28 @@
 import type { ReadModelQuery } from "@autoforge/contracts";
+import type { CaseSuiteService } from "@autoforge/application";
 import {
   AuthorizationDeniedError,
   hasPermission,
   type AuthenticatedIdentity,
   type Permission,
 } from "@autoforge/domain";
+
+export async function authorizeStoredReadModel(
+  identity: AuthenticatedIdentity,
+  query: ReadModelQuery,
+  caseSuites: Pick<CaseSuiteService, "getAuthorizedSummary">,
+): Promise<void> {
+  if (
+    query.kind === "suite_directory" &&
+    !hasPermission(identity, "case_suite.read", query.projectId)
+  ) {
+    const suite = await caseSuites.getAuthorizedSummary(query.suiteId, identity, "case_suite.read");
+    if (suite.projectId !== query.projectId)
+      throw new AuthorizationDeniedError(identity, "case_suite.read", query.projectId);
+    return;
+  }
+  authorizeReadModelQuery(identity, query);
+}
 
 /** Cache namespaces are not necessarily project scopes; authorize the query's actual sources. */
 export function authorizeReadModelQuery(

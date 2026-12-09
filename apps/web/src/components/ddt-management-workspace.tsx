@@ -94,6 +94,9 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { updateDirectoryLocation } from "@/lib/directory-location";
+import { inheritWorkspaceHref } from "@/lib/workspace-location";
+import { useWorkspaceScope } from "./workspace-navigation";
 import type { ReactNode } from "react";
 
 import { Button, Input, OperationProgress, Select, Textarea } from "@/components/ui";
@@ -227,6 +230,7 @@ export function DdtManagementWorkspace({
   const showConcurrentModification = useConcurrentModificationFeedback();
   const toast = useToast();
   const router = useRouter();
+  const workspaceScope = useWorkspaceScope();
   const searchParameters = useSearchParams();
   const requestedTab = workspaceTab(searchParameters.get("ddtView"));
   const [tab, setActiveTab] = useState<WorkspaceTab>(requestedTab);
@@ -253,10 +257,17 @@ export function DdtManagementWorkspace({
   const advancedField = searchParameters.get("ddtField") ?? "";
   const advancedOperator = searchParameters.get("ddtOperator") ?? "contains";
   const advancedValue = searchParameters.get("ddtValue") ?? "";
+  const linkedCaseId = searchParameters.get("ddtCaseId") ?? "";
+  const requestedCaseId = linkedCaseId.length <= 512 ? linkedCaseId : "";
+  const requestedPanel = searchParameters.get("ddtPanel");
+  const requestedExecutionPreview =
+    requestedPanel === "execution" || requestedPanel === "definition";
   const updateFilterUrl = (key: string, value: string) => {
     const url = new URL(window.location.href);
     url.searchParams.set("tab", "ddt");
     url.searchParams.set("ddtView", "cases");
+    url.searchParams.delete("ddtCaseId");
+    url.searchParams.delete("ddtPanel");
     if (value) url.searchParams.set(key, value);
     else url.searchParams.delete(key);
     window.history.pushState(null, "", url);
@@ -553,12 +564,6 @@ export function DdtManagementWorkspace({
     void openCase(activeCaseId);
   }, [tab, busy, refreshing, detail, activeCaseId, editorMode, caseContentEpoch, openCase]);
 
-  useEffect(() => {
-    if (tab !== "cases" || busy || refreshing || activeCaseId || !cases[0]) return;
-    const timer = window.setTimeout(() => void openCase(cases[0]!.caseId), 0);
-    return () => window.clearTimeout(timer);
-  }, [tab, busy, refreshing, activeCaseId, cases, openCase]);
-
   const leaveEditor = useCallback(async (): Promise<boolean> => {
     if (editorStatus.current === "saving") return false;
     if (editorStatus.current === "editing") {
@@ -588,18 +593,72 @@ export function DdtManagementWorkspace({
       window.clearTimeout(timer);
     };
   }, [leaveEditor, requestedTab, tab]);
+
+  const showCase = useCallback(
+    (caseId: string, execution: boolean) => {
+      setSelected(new Set());
+      if (execution) {
+        detailRequest.current?.abort();
+        setActiveCaseId(caseId);
+        setExecutionPreviewCaseId(caseId);
+      } else {
+        setExecutionPreviewCaseId(undefined);
+        void openCase(caseId);
+      }
+    },
+    [openCase, setActiveCaseId, setExecutionPreviewCaseId, setSelected],
+  );
+
+  useEffect(() => {
+    if (tab !== "cases" || busy || refreshing || appliedFilters.current?.key !== filterKey) return;
+    const caseId = requestedCaseId || cases[0]?.caseId;
+    const inspect = Boolean(requestedCaseId && requestedExecutionPreview);
+    if (!caseId) return;
+    if (caseId === activeCaseId && inspect === Boolean(executionPreviewCaseId)) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const allowed = await leaveEditor();
+      if (cancelled) return;
+      if (!allowed) {
+        updateDirectoryLocation({
+          ddtCaseId: activeCaseId,
+          ddtPanel: executionPreviewCaseId ? "execution" : undefined,
+        });
+        return;
+      }
+      if (!requestedCaseId) updateDirectoryLocation({ ddtCaseId: caseId, ddtPanel: undefined });
+      showCase(caseId, inspect);
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeCaseId,
+    busy,
+    cases,
+    executionPreviewCaseId,
+    filterKey,
+    leaveEditor,
+    refreshing,
+    requestedCaseId,
+    requestedExecutionPreview,
+    showCase,
+    tab,
+  ]);
+
+  useEffect(() => {
+    if (appliedFilters.current?.key === filterKey && requestedCaseId === activeCaseId)
+      appliedFilters.current.url = window.location.pathname + window.location.search;
+  }, [activeCaseId, filterKey, requestedCaseId, requestedExecutionPreview]);
+
   const navigateCase = async (caseId: string) => {
     if (!(await leaveEditor())) return;
-    setExecutionPreviewCaseId(undefined);
-    setSelected(new Set());
-    await openCase(caseId);
+    updateDirectoryLocation({ ddtCaseId: caseId, ddtPanel: undefined }, "push");
   };
   const previewCase = async (caseId: string) => {
     if (!(await leaveEditor())) return;
-    detailRequest.current?.abort();
-    setSelected(new Set());
-    setActiveCaseId(caseId);
-    setExecutionPreviewCaseId(caseId);
+    updateDirectoryLocation({ ddtCaseId: caseId, ddtPanel: "execution" }, "push");
   };
   const changeFilter = async (change: () => void) => {
     if (!(await leaveEditor())) return;
@@ -616,6 +675,7 @@ export function DdtManagementWorkspace({
   const savedCase = async (next: DdtCase) => {
     toast.success(`已保存 ${next.caseId}`);
     setActiveCaseId(next.caseId);
+    updateDirectoryLocation({ ddtCaseId: next.caseId, ddtPanel: undefined });
     setDetail(next);
     detailContentEpoch.current = caseContentEpoch;
     await load();
@@ -731,6 +791,7 @@ export function DdtManagementWorkspace({
       setSelected(new Set());
       if (caseIds.includes(activeCaseId)) {
         detailRequest.current?.abort();
+        updateDirectoryLocation({ ddtCaseId: undefined, ddtPanel: undefined });
         setActiveCaseId("");
         setDetail(undefined);
       }
@@ -904,7 +965,8 @@ export function DdtManagementWorkspace({
             type="button"
             disabled={savingCase}
             onClick={async () => {
-              if (await leaveEditor()) router.push("/cases/ddt-associations");
+              if (await leaveEditor())
+                router.push(inheritWorkspaceHref("/cases/ddt-associations", workspaceScope));
             }}
           >
             <Code2 size={15} /> SR 测试类关联
@@ -1182,6 +1244,8 @@ export function DdtManagementWorkspace({
                         onChange={(ids) =>
                           void changeFilter(() => {
                             const url = new URL(window.location.href);
+                            url.searchParams.delete("ddtCaseId");
+                            url.searchParams.delete("ddtPanel");
                             url.searchParams.delete("ddtCategory");
                             for (const id of ids) url.searchParams.append("ddtCategory", id);
                             window.history.pushState(null, "", url);
@@ -1509,6 +1573,7 @@ export function DdtManagementWorkspace({
           onChanged={async () => {
             detailRequest.current?.abort();
             clearBrowserSnapshots();
+            updateDirectoryLocation({ ddtCaseId: undefined, ddtPanel: undefined });
             setActiveCaseId("");
             setDetail(undefined);
             setHistory([]);

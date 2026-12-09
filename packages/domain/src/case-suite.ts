@@ -2,6 +2,7 @@ import type { CaseDefinitionWithMethods } from "./case-definition";
 import type { DdtCase } from "./ddt";
 import type { RetryStopRule } from "./retry-completion";
 import { DomainError } from "./errors";
+import { hasPermission, type AuthenticatedIdentity } from "./identity";
 
 export function assertCaseSuiteCanArchive(activeBatch: { id: string } | undefined): void {
   if (activeBatch)
@@ -14,8 +15,35 @@ export function assertCaseSuiteCanArchive(activeBatch: { id: string } | undefine
     );
 }
 
-type CaseSuiteLockState = { lockedBy?: string | null };
+type CaseSuiteLockState = { lockedBy?: string | null; lockEditorIds?: readonly string[] };
 type CaseSuiteWriteState = Pick<CaseSuite, "status"> & CaseSuiteLockState;
+
+export function canManageCaseSuiteLock(suite: CaseSuiteLockState, actorId?: string): boolean {
+  return !suite.lockedBy || suite.lockedBy === actorId;
+}
+
+export function hasCaseSuiteEditorGrant(suite: CaseSuiteLockState, actorId: string): boolean {
+  return Boolean(suite.lockedBy && suite.lockEditorIds?.includes(actorId));
+}
+
+export function canEditCaseSuiteLock(suite: CaseSuiteLockState, actorId?: string): boolean {
+  return (
+    canManageCaseSuiteLock(suite, actorId) ||
+    Boolean(actorId && hasCaseSuiteEditorGrant(suite, actorId))
+  );
+}
+
+export function hasCaseSuitePermission(
+  identity: AuthenticatedIdentity,
+  suite: CaseSuiteLockState & { projectId: string },
+  permission: "case_suite.read" | "case_suite.manage",
+): boolean {
+  return (
+    hasPermission(identity, permission, suite.projectId) ||
+    (!identity.sessionId.startsWith("api-token:") &&
+      hasCaseSuiteEditorGrant(suite, identity.user.id))
+  );
+}
 
 /** A task lock has no administrator bypass or expiry; only its recorded owner can change it. */
 export function assertCaseSuiteLockOwner(
@@ -23,20 +51,32 @@ export function assertCaseSuiteLockOwner(
   actorId?: string,
 ): void {
   if (!suite) throw new DomainError("CASE_SUITE_NOT_FOUND", "指定的用例任务不存在。");
-  if (suite.lockedBy && suite.lockedBy !== actorId)
-    throw new DomainError(
-      "CASE_SUITE_LOCKED",
-      "任务已被锁定，仅锁定人可修改、删除、归档或解除锁定。",
-    );
+  if (!canManageCaseSuiteLock(suite, actorId))
+    throw new DomainError("CASE_SUITE_LOCKED", "任务已被锁定，此操作仅限锁定人。");
+}
+
+export function assertCaseSuiteEditorListOwner(
+  suite: CaseSuiteLockState | undefined,
+  actorId: string,
+): asserts suite is CaseSuiteLockState {
+  assertCaseSuiteLockOwner(suite, actorId);
+  if (!suite?.lockedBy)
+    throw new DomainError("CASE_SUITE_LOCK_REQUIRED", "请先锁定任务，再管理可编辑人。");
 }
 
 export function assertCaseSuiteEditable(
   suite: CaseSuiteWriteState | undefined,
   actorId?: string,
+  { requireEditorGrant }: CaseSuiteEditOptions = {},
 ): void {
-  assertCaseSuiteLockOwner(suite, actorId);
   assertCaseSuiteActive(suite);
+  if (requireEditorGrant && (!suite || !actorId || !hasCaseSuiteEditorGrant(suite, actorId)))
+    throw new DomainError("CASE_SUITE_LOCKED", "当前任务没有授予您编辑权限。");
+  if (suite && !canEditCaseSuiteLock(suite, actorId))
+    throw new DomainError("CASE_SUITE_LOCKED", "任务已被锁定，仅锁定人和可编辑人可以修改任务。");
 }
+
+export type CaseSuiteEditOptions = { requireEditorGrant?: boolean };
 
 export function assertCaseSuiteActive(suite: Pick<CaseSuite, "status"> | undefined): void {
   if (!suite) throw new DomainError("CASE_SUITE_NOT_FOUND", "指定的用例任务不存在。");
@@ -47,7 +87,7 @@ export function assertCaseSuiteActive(suite: Pick<CaseSuite, "status"> | undefin
 /** Restoring is a separate lifecycle action and cannot carry configuration edits. */
 export function assertCaseSuiteUpdateAllowed(
   suite: CaseSuiteWriteState | undefined,
-  changes: {
+  changes: CaseSuiteEditOptions & {
     archived?: boolean | undefined;
     name?: string | undefined;
     description?: string | null | undefined;
@@ -57,7 +97,9 @@ export function assertCaseSuiteUpdateAllowed(
   },
   actorId?: string,
 ): void {
-  assertCaseSuiteLockOwner(suite, actorId);
+  if (changes.archived === true || suite?.status === "archived") {
+    assertCaseSuiteLockOwner(suite, actorId);
+  }
   if (
     suite?.status === "archived" &&
     changes.archived === false &&
@@ -68,7 +110,7 @@ export function assertCaseSuiteUpdateAllowed(
     changes.roundRecoveryCredentialUpserts === undefined
   )
     return;
-  assertCaseSuiteEditable(suite, actorId);
+  assertCaseSuiteEditable(suite, actorId, changes);
 }
 
 export function assertCaseSuiteRevision(
@@ -89,6 +131,7 @@ export type CaseSuite = {
   lockedBy?: string;
   lockedByName?: string;
   lockedAt?: string;
+  lockEditorIds?: readonly string[];
   projectId: string;
   name: string;
   description?: string;

@@ -5,7 +5,8 @@ import { DdtDebugChangeActions } from "./ddt-change-review";
 import { Divider, Empty, Flex, Tag, Typography } from "antd";
 import { Bug, Play, Terminal } from "lucide-react";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
+import { updateDirectoryLocation } from "@/lib/directory-location";
 import type { DdtScope, Runner, RunnerGroup, RunBatch } from "@autoforge/domain";
 import { Button, Input, Select } from "./ui";
 import { Card } from "./ui/card";
@@ -33,8 +34,6 @@ export type CaseDebugWorkspaceProps = {
 
 export function CaseDebugWorkspace(props: CaseDebugWorkspaceProps) {
   const parameters = useSearchParams();
-  const router = useRouter();
-  const pathname = usePathname();
   const active = parameters.get("tab") === "ddt" ? "ddt" : "testng";
   const [visited, setVisited] = useState<Set<string>>(new Set([active]));
   const visible = new Set([...visited, active]);
@@ -63,9 +62,7 @@ export function CaseDebugWorkspace(props: CaseDebugWorkspaceProps) {
         ]}
         onChange={(next) => {
           setVisited(visible);
-          const query = new URLSearchParams(parameters);
-          query.set("tab", next);
-          router.replace(`${pathname}?${query}`, { scroll: false });
+          updateDirectoryLocation({ tab: next }, "push");
         }}
       />
       {(["testng", "ddt"] as const)

@@ -26,19 +26,26 @@ const RESOURCE_TITLES: Readonly<Record<string, string>> = {
  * 乐观锁冲突不能降级为易被忽略的内联错误。弹窗会保留用户当前输入，只有用户
  * 明确选择后才重新加载权威数据；硬刷新用于确保非受控表单和本地列表状态一起重建。
  */
-export function useConcurrentModificationFeedback(): (error: unknown) => Promise<boolean> {
+export function useConcurrentModificationFeedback(): (
+  error: unknown,
+  reloadContent?: () => void,
+) => Promise<boolean> {
   const confirmAction = useConfirm();
   return useCallback(
-    async (error: unknown): Promise<boolean> => {
+    async (error: unknown, reloadContent?: () => void): Promise<boolean> => {
       if (!isConcurrentModificationError(error)) return false;
+      const unsavedScope = reloadContent ? "当前弹窗" : "当前页面";
       const reload = await confirmAction({
         title: concurrentModificationTitle(error),
-        description: `${error.message} 为避免覆盖其他人的修改，请重新加载最新内容后再编辑。重新加载会放弃当前页面尚未保存的输入。`,
+        description: `${error.message} 为避免覆盖其他人的修改，请重新加载最新内容后再编辑。重新加载会放弃${unsavedScope}尚未保存的输入。`,
         confirmLabel: "重新加载最新内容",
         cancelLabel: "暂不重新加载",
         tone: "warning",
       });
-      if (reload) window.location.reload();
+      if (reload) {
+        if (reloadContent) reloadContent();
+        else window.location.reload();
+      }
       return true;
     },
     [confirmAction],

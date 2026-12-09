@@ -1,3 +1,4 @@
+import { WorkspaceFilterFields } from "@/components/workspace-navigation";
 import { DeletedRunnerContacts } from "@/components/deleted-runner-contacts";
 import { DEFAULT_PROJECT_ID } from "@autoforge/domain";
 import { PagePagination } from "@/components/ui/page-pagination";
@@ -87,10 +88,11 @@ export default async function RunnersPage({
   let recentBatches: Awaited<ReturnType<typeof services.runBatches.listMetadataPage>>["items"] = [];
   try {
     const projects = await services.identities.listProjects(selectableProjectIds(identity));
-    const projectId = await selectedProjectId(identity, projects, "run.read");
+    const projectId = await selectedProjectId(identity, projects, undefined, { strict: false });
     if (projectId && hasPermission(identity, "run.read", projectId)) {
       const hierarchy = await selectedProjectHierarchy(
         await services.projectStructures.list(projectId),
+        { strict: false },
       );
       recentBatches = hierarchy.projectVersionId
         ? (
@@ -247,6 +249,7 @@ export default async function RunnersPage({
           className={cn("runner-list-filter", pageStyles["runner-list-filter"])}
           method="get"
         >
+          <WorkspaceFilterFields />
           <label>
             搜索执行机
             <Input

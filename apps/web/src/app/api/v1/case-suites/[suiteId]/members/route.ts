@@ -9,9 +9,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ suit
     const identity = await authenticateRequest(request);
     const services = await getPlatformServices();
     const { suiteId } = await params;
-    const suite = await services.caseSuites.getSummary(
+    const suite = await services.caseSuites.getAuthorizedSummary(
       suiteId,
-      services.identityAccess.projectScope(identity, "case_suite.read"),
+      identity,
+      "case_suite.read",
     );
     return await readDirectoryApiPage({
       request,

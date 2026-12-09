@@ -41,7 +41,7 @@ export function CaseSuiteLockButton({
       const saved = (await response.json()) as CaseSuite;
       onChanged?.(saved);
       setOpen(false);
-      toast.success(locked ? "任务已解除锁定。" : "任务已锁定，仅您可以修改任务。");
+      toast.success(locked ? "任务已解除锁定。" : "任务已锁定，可在「可编辑人」中授权其他账号。");
       router.refresh();
     } catch (cause) {
       if (isConcurrentModificationError(cause)) {
@@ -76,8 +76,8 @@ export function CaseSuiteLockButton({
         closeDisabled={busy}
         description={
           locked
-            ? "解除后，其他具有任务管理权限的用户可继续修改任务。"
-            : "锁定后，仅您可以编辑配置、增删成员、删除、归档和解除锁定。"
+            ? "解除后，本次锁定的可编辑人授权会清空。其他具有任务管理权限的用户可继续修改任务。"
+            : "锁定后，您可以通过「可编辑人」授权其他账号编辑任务。名单、归档、删除和解锁由您管理。"
         }
         footer={
           <>

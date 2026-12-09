@@ -37,7 +37,7 @@ import {
   ScanSearch,
   UploadCloud,
 } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceLink as Link } from "@/components/workspace-navigation";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useClientReadiness } from "./ui/use-client-readiness";

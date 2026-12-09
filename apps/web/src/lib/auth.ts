@@ -113,7 +113,7 @@ export async function currentIdentity(): Promise<AuthenticatedIdentity | null> {
   }
 }
 
-async function currentPageDestination(): Promise<string> {
+export async function currentPageDestination(): Promise<string> {
   const path = (await headers()).get(AUTHENTICATION_PAGE_PATH_HEADER) ?? "/";
   return authenticationDestination(new URL(path, "http://autoforge.local"));
 }
@@ -146,17 +146,23 @@ export async function requirePageProjectScope(permission: Permission): Promise<{
   projectIds: string[] | undefined;
 }> {
   const services = await getPlatformServices();
-  const identity = await currentIdentity();
-  if (!identity) {
-    redirect((await services.identityAccess.setupRequired()) ? "/setup" : await pageLoginPath());
-  }
-  if (identity.user.forcePasswordChange)
-    redirect(passwordChangePath(await currentPageDestination()));
+  const identity = await requirePageIdentity();
   try {
     return { identity, projectIds: services.identityAccess.projectScope(identity, permission) };
   } catch {
     redirect("/forbidden");
   }
+}
+
+export async function requirePageIdentity(): Promise<AuthenticatedIdentity> {
+  const identity = await currentIdentity();
+  if (!identity) {
+    const services = await getPlatformServices();
+    redirect((await services.identityAccess.setupRequired()) ? "/setup" : await pageLoginPath());
+  }
+  if (identity.user.forcePasswordChange)
+    redirect(passwordChangePath(await currentPageDestination()));
+  return identity;
 }
 
 export async function requirePageAnyPermission(

@@ -51,14 +51,15 @@ describe("public task execution environment", () => {
       delaySeconds: 0,
     });
   });
-  it("accepts an ordered bounded list of IPv4 and IPv6 addresses for delayed execution", () => {
+  it("accepts environment addresses and one-time concurrency for delayed execution", () => {
     expect(
       startPublicSuiteExecutionSchema.parse({
         requestKey,
         delaySeconds: 60,
         environmentAddresses: [" 10.0.0.1 ", "2001:db8::1"],
+        concurrency: 40,
       }),
-    ).toMatchObject({ environmentAddresses: ["10.0.0.1", "2001:db8::1"] });
+    ).toMatchObject({ environmentAddresses: ["10.0.0.1", "2001:db8::1"], concurrency: 40 });
   });
   it.for([
     [],
@@ -73,7 +74,7 @@ describe("public task execution environment", () => {
     ).toBe(false);
   });
   it("continues rejecting unrelated policy overrides", () => {
-    expect(startPublicSuiteExecutionSchema.safeParse({ requestKey, concurrency: 40 }).success).toBe(
+    expect(startPublicSuiteExecutionSchema.safeParse({ requestKey, retryLimit: 2 }).success).toBe(
       false,
     );
   });

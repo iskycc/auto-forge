@@ -1,4 +1,5 @@
 import { unreservedArchiveBatch } from "./log-archive-retention-guard";
+import { caseSuiteWriteState, type StoredCaseSuiteWriteState } from "./case-suite-lock-editors";
 import {
   retrySqliteWriteTransaction,
   isSqliteLockContentionError,
@@ -343,10 +344,9 @@ export class SqlitePlatformOperationsRepository implements PlatformOperationsRep
   async upsertSchedule(record: CaseSuiteSchedule, expectedRevision?: number, actorId?: string) {
     return retrySqliteWriteTransaction(this.handle, () => {
       const suite = this.handle.client
-        .prepare("SELECT status, locked_by FROM case_suites WHERE id = ?")
-        .get(record.suiteId) as
-        { status: "active" | "archived"; locked_by: string | null } | undefined;
-      assertCaseSuiteEditable(suite && { ...suite, lockedBy: suite.locked_by }, actorId);
+        .prepare("SELECT status, locked_by, lock_editors_json FROM case_suites WHERE id = ?")
+        .get(record.suiteId) as StoredCaseSuiteWriteState | undefined;
+      assertCaseSuiteEditable(caseSuiteWriteState(suite), actorId);
       const current = this.handle.client
         .prepare("SELECT * FROM case_suite_schedules WHERE suite_id = ?")
         .get(record.suiteId) as ScheduleRow | undefined;
@@ -409,11 +409,11 @@ export class SqlitePlatformOperationsRepository implements PlatformOperationsRep
     await retrySqliteWriteTransaction(this.handle, () => {
       const suite = this.handle.client
         .prepare(
-          "SELECT s.status, s.locked_by FROM case_suites s JOIN case_suite_schedules p ON p.suite_id=s.id WHERE p.id=?",
+          "SELECT s.status, s.locked_by, s.lock_editors_json FROM case_suites s JOIN case_suite_schedules p ON p.suite_id=s.id WHERE p.id=?",
         )
-        .get(scheduleId) as { status: "active" | "archived"; locked_by: string | null } | undefined;
+        .get(scheduleId) as StoredCaseSuiteWriteState | undefined;
       if (!suite) versionConflict();
-      assertCaseSuiteEditable(suite && { ...suite, lockedBy: suite.locked_by }, actorId);
+      assertCaseSuiteEditable(caseSuiteWriteState(suite), actorId);
       const result = this.handle.client
         .prepare("DELETE FROM case_suite_schedules WHERE id = ? AND revision = ?")
         .run(scheduleId, expectedRevision);

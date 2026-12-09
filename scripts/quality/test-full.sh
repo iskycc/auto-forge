@@ -569,6 +569,7 @@ run_full_browser_flow() {
     assets)
       browser_specs=(
         tests/e2e/case-suite-lifecycle.spec.ts
+        tests/e2e/case-suite-lock-editors.spec.ts
         tests/e2e/jar-import.spec.ts
         tests/e2e/project-isolation.spec.ts
       )
@@ -595,6 +596,7 @@ run_full_browser_flow() {
         tests/e2e/log-databases.spec.ts
         tests/e2e/log-archives.spec.ts
         tests/e2e/case-suite-lifecycle.spec.ts
+        tests/e2e/case-suite-lock-editors.spec.ts
         tests/e2e/execution-recovery.spec.ts
         tests/e2e/identity-rbac.spec.ts
         tests/e2e/jar-import.spec.ts

@@ -25,6 +25,7 @@ export * from "./runner-case-processes";
 export * from "./case-suite-activity";
 export * from "./case-suite-membership";
 export * from "./case-suite-pins";
+export * from "./case-suite-lock";
 export * from "./execution-exceptions";
 export * from "./concurrency-diagnostics";
 export * from "./export-validation";

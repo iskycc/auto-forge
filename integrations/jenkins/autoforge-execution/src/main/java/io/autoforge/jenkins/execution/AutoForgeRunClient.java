@@ -89,16 +89,17 @@ final class AutoForgeRunClient {
     }
 
     Map<String, Object> runToCompletion(String suiteId) throws IOException, InterruptedException {
-        return runToCompletion(suiteId, null);
+        return runToCompletion(suiteId, null, null);
     }
 
-    Map<String, Object> runToCompletion(String suiteId, List<String> environmentAddresses)
+    Map<String, Object> runToCompletion(String suiteId, List<String> environmentAddresses, Integer concurrency)
             throws IOException, InterruptedException {
         if (cancellation.isRequested()) throw new InterruptedException("Pipeline stopped before batch creation");
         AutoForgeRunLog executionLog = new AutoForgeRunLog(console, nanoTime);
         JSONObject request = new JSONObject();
         request.put("suiteId", suiteId);
         if (environmentAddresses != null) request.put("environmentAddresses", environmentAddresses);
+        if (concurrency != null) request.put("concurrency", concurrency);
         JSONObject started;
         try {
             started = post("api/v1/jenkins/runs", request);

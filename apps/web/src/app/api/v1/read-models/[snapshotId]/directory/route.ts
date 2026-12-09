@@ -1,4 +1,4 @@
-import { authorizeReadModelQuery } from "@/lib/read-model-authorization";
+import { authorizeStoredReadModel } from "@/lib/read-model-authorization";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { caseDirectoryFilterSchema, DIRECTORY_CHUNK_SIZE } from "@autoforge/contracts";
@@ -29,7 +29,7 @@ export async function GET(
       throw new DomainError("READ_MODEL_NOT_FOUND", "目录已过期，请刷新页面。");
     }
     const query = original.query;
-    authorizeReadModelQuery(identity, query);
+    await authorizeStoredReadModel(identity, query, services.caseSuites);
     if (filter.missingSuiteId) {
       services.identityAccess.authorize(identity, "case_suite.read", query.projectId);
       await services.caseSuites.getSummary(filter.missingSuiteId, [query.projectId]);

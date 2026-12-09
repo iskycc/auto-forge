@@ -31,6 +31,7 @@ import { uiPatterns } from "@/components/ui/patterns";
 
 import { loadExecutionCasePage } from "@/lib/execution-case-page-client";
 import { executionRoundSelection } from "@/lib/execution-round-selection";
+import { updateDirectoryLocation } from "@/lib/directory-location";
 import { executionShareQuery } from "@/lib/execution-share-query";
 
 import type { AttemptEventPage } from "@autoforge/contracts";
@@ -93,6 +94,26 @@ const DEFAULT_CASE_PAGE_SIZE = 50;
 const EMPTY_CASE_ROWS: RoundCaseRowModel[] = [];
 // 用户可选的每页用例数；500 为需求上限。
 const CASE_PAGE_SIZE_OPTIONS = [20, 50, 100, 200, 500] as const;
+const CASE_STATUS_OPTIONS = [
+  "all",
+  "assigned",
+  "running",
+  "succeeded",
+  "failed",
+  "timed_out",
+  "cancelled",
+  "pending",
+] as const;
+const CASE_SORT_KEYS = ["name", "status", "runner", "duration"] as const;
+const CASE_TABLE_DEFAULTS = {
+  detailTab: undefined,
+  detailStatus: undefined,
+  detailQuery: undefined,
+  detailSort: undefined,
+  detailDirection: undefined,
+  detailPage: undefined,
+  detailPageSize: undefined,
+} as const;
 // Text stays in bounded previews; filtering or polling must not resize the columns.
 const CASE_PREVIEW_COLUMN_WIDTHS = { case: 40, status: 24, runner: 18 } as const;
 const SHARED_CASE_PREVIEW_COLUMN_WIDTHS = { case: 44, status: 18, runner: 13 } as const;
@@ -117,8 +138,6 @@ export type RunnerDirectoryEntry = {
   resourceSnapshot?: RunnerResourceSnapshot;
   canReadTelemetry?: boolean;
 };
-
-type CaseStatusFilter = "all" | "pending" | RunAttempt["status"];
 
 type RecoveryGroup = {
   afterRound: number;
@@ -343,11 +362,8 @@ export function RunBatchRounds({
         : roundLabel(batch.retryMode, selectedRound);
   const allRoundsStats = batch.allRoundsSummary;
   const finalStats = batch.finalSummary;
-  const [activeTab, setActiveTab] = useState<"cases" | "runners">("cases");
-  const [detailScope, setDetailScope] = useState<string | null>(null);
+  const activeTab = searchParams.get("detailTab") === "runners" ? "runners" : "cases";
   const detailsTrigger = useRef<HTMLButtonElement>(null);
-  const detailRecovery = recoveries.find((entry) => `recovery-${entry.afterRound}` === detailScope);
-  const detailSummary = summaries.find((entry) => String(entry.round) === detailScope);
   const detailScopes = [
     { value: "summary", label: "总结 · 最终结果" },
     { value: "all", label: "全部轮次 · 逐条记录" },
@@ -360,6 +376,22 @@ export function RunBatchRounds({
       label: `环境恢复 · 第 ${entry.afterRound} 轮后`,
     })),
   ];
+  const detailScope = detailScopes.find(
+    ({ value }) => value === searchParams.get("details"),
+  )?.value;
+  const detailsOpen = detailScope !== undefined;
+  const detailsWereOpen = useRef(false);
+  useEffect(() => {
+    const restoreFocus = detailsWereOpen.current && !detailsOpen;
+    detailsWereOpen.current = detailsOpen;
+    if (!restoreFocus) return;
+    const frame = window.requestAnimationFrame(() =>
+      detailsTrigger.current?.focus({ preventScroll: true }),
+    );
+    return () => window.cancelAnimationFrame(frame);
+  }, [detailsOpen]);
+  const detailRecovery = recoveries.find((entry) => `recovery-${entry.afterRound}` === detailScope);
+  const detailSummary = summaries.find((entry) => String(entry.round) === detailScope);
   const [logAttempt, setLogAttempt] = useState<RunAttempt | undefined>();
   const [schedulingViewer, setSchedulingViewer] = useState<
     { runnerId?: string; title: string } | undefined
@@ -379,12 +411,10 @@ export function RunBatchRounds({
   }, []);
 
   function selectRound(round: number | "all" | "summary" | `recovery-${number}`): void {
-    const parameters = new URLSearchParams(searchParams.toString());
-    parameters.set("round", String(round));
     // 轮次详情的数据由当前客户端组件按页读取，切换轮次不需要重新执行整棵
     // Server Component。原先 router.replace 会重复查询批次概要并造成明显卡顿；
     // 原生 history API 仍会同步 Next.js 的 useSearchParams，同时保留可刷新 URL。
-    window.history.replaceState(null, "", `${window.location.pathname}?${parameters.toString()}`);
+    updateDirectoryLocation({ round: String(round) }, "push");
   }
 
   async function cancelRun(runId: string): Promise<void> {
@@ -417,7 +447,7 @@ export function RunBatchRounds({
     }
   }
 
-  if (batch.statistics && !batch.statistics.generation && detailScope === null)
+  if (batch.statistics && !batch.statistics.generation && !detailScope)
     return (
       <Card
         as="section"
@@ -611,7 +641,7 @@ export function RunBatchRounds({
                               ? `动态规则 ${roundConcurrency.ruleId ?? ""}：${roundConcurrency.previousConcurrency ?? "—"} → ${roundConcurrency.concurrency}`
                               : roundConcurrency.source === "inherited_rule"
                                 ? `沿用动态规则 ${roundConcurrency.ruleId ?? ""}`
-                                : "任务基础并发"
+                                : "批次基础并发"
                           }
                         >
                           {roundConcurrency.concurrency}
@@ -738,15 +768,9 @@ export function RunBatchRounds({
           ref={detailsTrigger}
           type="button"
           onClick={() => {
-            setActiveTab("cases");
-            setDetailScope(
-              selectedRecovery
-                ? `recovery-${selectedRecovery.afterRound}`
-                : summarySelected
-                  ? "summary"
-                  : allRoundsSelected
-                    ? "all"
-                    : String(selectedRound),
+            updateDirectoryLocation(
+              { ...CASE_TABLE_DEFAULTS, details: requestedRoundParam },
+              "push",
             );
           }}
         >
@@ -754,23 +778,18 @@ export function RunBatchRounds({
           查看用例明细
         </Button>
       </Card>
-      {detailScope !== null ? (
+      {detailScope ? (
         <ExecutionCaseDetailsDialog
           scope={detailScope}
           scopes={detailScopes}
           onScopeChange={(scope) => {
-            if (detailScopes.some((entry) => entry.value === scope)) {
-              setActiveTab("cases");
-              setDetailScope(scope);
-            }
+            if (detailScopes.some((entry) => entry.value === scope))
+              updateDirectoryLocation({ ...CASE_TABLE_DEFAULTS, details: scope }, "push");
           }}
           onClose={() => {
-            setDetailScope(null);
+            updateDirectoryLocation({ ...CASE_TABLE_DEFAULTS, details: undefined }, "push");
             setLogAttempt(undefined);
             setSchedulingViewer(undefined);
-            window.requestAnimationFrame(() =>
-              detailsTrigger.current?.focus({ preventScroll: true }),
-            );
           }}
         >
           {detailRecovery ? (
@@ -810,7 +829,9 @@ export function RunBatchRounds({
               batch={batch}
               summary={detailSummary}
               activeTab={activeTab}
-              onTabChange={setActiveTab}
+              onTabChange={(tab) =>
+                updateDirectoryLocation({ detailTab: tab === "runners" ? tab : undefined }, "push")
+              }
               canCancelRuns={canCancelRuns}
               canReadLogs={canReadLogs}
               canReadAttemptEvents={canReadAttemptEvents}
@@ -1444,7 +1465,7 @@ function RoundDetailPanel({
   );
 }
 
-type CaseSortKey = "name" | "status" | "runner" | "duration";
+type CaseSortKey = (typeof CASE_SORT_KEYS)[number];
 
 type CaseSortSpec = {
   key: CaseSortKey | "none";
@@ -1478,19 +1499,45 @@ function RoundCasesTable({
   onOpenLogs: (attempt: RunAttempt) => void;
 }) {
   const showRoundColumn = round === "all";
-  const [statusFilter, setStatusFilter] = useState<CaseStatusFilter>("all");
-  const [nameQuery, setNameQuery] = useState("");
-  const [debouncedNameQuery, setDebouncedNameQuery] = useState("");
-  const [pageSize, setPageSize] = useState<number>(DEFAULT_CASE_PAGE_SIZE);
-  const [page, setPage] = useState(1);
+  const parameters = useSearchParams();
+  const statusFilter =
+    CASE_STATUS_OPTIONS.find((status) => status === parameters.get("detailStatus")) ?? "all";
+  const requestedName = parameters.get("detailQuery")?.slice(0, 240) ?? "";
+  const [nameQuery, setNameQuery] = useState(requestedName);
+  const [debouncedNameQuery, setDebouncedNameQuery] = useState(requestedName.trim());
+  const composingName = useRef(false);
+  const pageSize =
+    CASE_PAGE_SIZE_OPTIONS.find((size) => String(size) === parameters.get("detailPageSize")) ??
+    DEFAULT_CASE_PAGE_SIZE;
+  const requestedPage = Number(parameters.get("detailPage"));
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   // 不再自动展开行内详情：无论单用例还是多用例，都需用户主动点击详情。
   const [expandedAttemptId, setExpandedAttemptId] = useState<string | undefined>();
-  const [sortSpec, setSortSpec] = useState<CaseSortSpec>({ key: "none", direction: "asc" });
+  const sortKey = CASE_SORT_KEYS.find((key) => key === parameters.get("detailSort")) ?? "none";
+  const sortDirection =
+    sortKey !== "none" && parameters.get("detailDirection") === "desc" ? "desc" : "asc";
+  const sortSpec: CaseSortSpec = { key: sortKey, direction: sortDirection };
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedNameQuery(nameQuery.trim()), 250);
-    return () => window.clearTimeout(timer);
-  }, [nameQuery]);
+    const frame = window.requestAnimationFrame(() => {
+      if (!composingName.current) {
+        const query = new URLSearchParams(window.location.search).get("detailQuery");
+        setNameQuery(query?.slice(0, 240) ?? "");
+      }
+    });
+    const timer = window.setTimeout(() => setDebouncedNameQuery(requestedName.trim()), 250);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [requestedName]);
+
+  function commitNameQuery(query: string) {
+    setNameQuery(query);
+    const current = new URLSearchParams(window.location.search);
+    if ((current.get("detailQuery") ?? "") !== query)
+      updateDirectoryLocation({ detailQuery: query, detailPage: undefined });
+  }
 
   const casePageUrl = useMemo(() => {
     const parameters = new URLSearchParams({
@@ -1573,12 +1620,14 @@ function RoundCasesTable({
   const currentPage = Math.min(page, pageCount);
 
   function toggleSort(key: CaseSortKey): void {
-    setSortSpec((current) => {
-      if (current.key !== key) return { key, direction: "asc" };
-      if (current.direction === "asc") return { key, direction: "desc" };
-      // 第三次点击同一列恢复默认顺序。
-      return { key: "none", direction: "asc" };
-    });
+    const reset = sortKey === key && sortDirection === "desc";
+    updateDirectoryLocation(
+      {
+        detailSort: reset ? undefined : key,
+        detailDirection: sortKey === key && !reset ? "desc" : undefined,
+      },
+      "push",
+    );
   }
 
   return (
@@ -1588,8 +1637,13 @@ function RoundCasesTable({
           aria-label="按状态筛选"
           value={statusFilter}
           onChange={(event) => {
-            setStatusFilter(event.target.value as CaseStatusFilter);
-            setPage(1);
+            updateDirectoryLocation(
+              {
+                detailStatus: event.target.value === "all" ? undefined : event.target.value,
+                detailPage: undefined,
+              },
+              "push",
+            );
           }}
         >
           <option value="all">全部状态</option>
@@ -1607,9 +1661,17 @@ function RoundCasesTable({
             aria-label="按名称搜索用例"
             placeholder="搜索用例或类名"
             value={nameQuery}
+            maxLength={240}
             onChange={(event) => {
-              setNameQuery(event.target.value);
-              setPage(1);
+              if (composingName.current) setNameQuery(event.target.value);
+              else commitNameQuery(event.target.value);
+            }}
+            onCompositionStart={() => {
+              composingName.current = true;
+            }}
+            onCompositionEnd={(event) => {
+              composingName.current = false;
+              commitNameQuery(event.currentTarget.value);
             }}
           />
         </span>
@@ -1736,8 +1798,10 @@ function RoundCasesTable({
             aria-label="每页显示用例数"
             value={pageSize}
             onChange={(event) => {
-              setPageSize(Number(event.target.value));
-              setPage(1);
+              updateDirectoryLocation(
+                { detailPageSize: event.target.value, detailPage: undefined },
+                "push",
+              );
             }}
           >
             {CASE_PAGE_SIZE_OPTIONS.map((size) => (
@@ -1756,7 +1820,7 @@ function RoundCasesTable({
             uiPatterns["compact-button"],
           )}
           disabled={currentPage <= 1}
-          onClick={() => setPage(currentPage - 1)}
+          onClick={() => updateDirectoryLocation({ detailPage: String(currentPage - 1) }, "push")}
           type="button"
         >
           <ChevronLeft size={15} /> 上一页
@@ -1772,7 +1836,7 @@ function RoundCasesTable({
             uiPatterns["compact-button"],
           )}
           disabled={currentPage >= pageCount}
-          onClick={() => setPage(currentPage + 1)}
+          onClick={() => updateDirectoryLocation({ detailPage: String(currentPage + 1) }, "push")}
           type="button"
         >
           下一页 <ChevronRight size={15} />

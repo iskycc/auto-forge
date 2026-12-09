@@ -2,7 +2,7 @@ import {
   addCaseSuiteDdtItemsInputSchema,
   removeCaseSuiteDdtItemsInputSchema,
 } from "@autoforge/contracts";
-import type { CaseSuite } from "@autoforge/domain";
+import { hasPermission, type CaseSuite } from "@autoforge/domain";
 import { NextResponse } from "next/server";
 
 import { apiErrorResponse, readJsonBody } from "@/lib/api-response";
@@ -31,7 +31,14 @@ async function updateDdtItems(
     const body = await readJsonBody(request, 16 * 1_024 * 1_024);
     const { suiteId } = await context.params;
     const services = await getPlatformServices();
-    const projectIds = services.identityAccess.projectScope(identity, "case_suite.manage");
+    const target = await services.caseSuites.getAuthorizedSummary(
+      suiteId,
+      identity,
+      "case_suite.manage",
+    );
+    const editOptions = {
+      requireEditorGrant: !hasPermission(identity, "case_suite.manage", target.projectId),
+    };
     let suite: CaseSuite;
     let caseCount: number;
     let testStageId: string | undefined;
@@ -42,8 +49,9 @@ async function updateDdtItems(
         input.testStageId,
         input.caseIds,
         identity.user.id,
-        projectIds,
+        [target.projectId],
         input.remark,
+        editOptions,
       );
       caseCount = input.caseIds.length;
       testStageId = input.testStageId;
@@ -53,8 +61,9 @@ async function updateDdtItems(
         suiteId,
         input.ddtCaseIds,
         identity.user.id,
-        projectIds,
+        [target.projectId],
         input.remark,
+        editOptions,
       );
       caseCount = input.ddtCaseIds.length;
     }

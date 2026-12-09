@@ -326,7 +326,7 @@ export const platformGuides: readonly DocumentationArticle[] = [
         { title: "准备凭据", detail: "服务账号与 API 密钥" },
         { title: "流水线构建", detail: "生成本地运行文件" },
         { title: "直接上传", detail: "插件计算摘要与大小" },
-        { title: "拉起执行", detail: "可传多 IP · 显示服务账号名称" },
+        { title: "拉起执行", detail: "可传多 IP 与本次并发" },
       ],
     },
     sections: [
@@ -350,7 +350,7 @@ export const platformGuides: readonly DocumentationArticle[] = [
           {
             title: "按指导配置",
             detail:
-              "在 Jenkins 配置平台地址与凭据，使用 autoforgeRun 启动目标任务。可选填 environmentAddresses 列表，逐项传入 1 至 128 个不重复的 IPv4／IPv6，只用于本次执行。省略时使用任务默认 IP。",
+              "在 Jenkins 配置平台地址与凭据，使用 autoforgeRun 启动目标任务。environmentAddresses 接受 1 至 128 个不重复的 IPv4／IPv6，concurrency 接受 1～10,000 的整数，例如 concurrency: 24。两个参数都仅用于本次执行。留空或使用旧版插件时，平台按未传入的字段读取任务配置。",
           },
           {
             title: "核对执行结果",

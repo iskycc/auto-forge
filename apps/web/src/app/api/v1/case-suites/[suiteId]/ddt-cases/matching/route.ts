@@ -16,11 +16,12 @@ export async function POST(request: Request, context: { params: Promise<{ suiteI
     const input = matchCaseSuiteDdtItemsInputSchema.parse(await readJsonBody(request, 512 * 1_024));
     const { suiteId } = await context.params;
     const services = await getPlatformServices();
-    const result = await services.caseSuites.matchDdtCases(
+    const suite = await services.caseSuites.getAuthorizedSummary(
       suiteId,
-      input,
-      services.identityAccess.projectScope(identity, "case_suite.manage"),
+      identity,
+      "case_suite.manage",
     );
+    const result = await services.caseSuites.matchDdtCases(suiteId, input, [suite.projectId]);
     return NextResponse.json(caseSuiteDdtSelectionSchema.parse(result), {
       headers: { "Cache-Control": "private, no-store" },
     });

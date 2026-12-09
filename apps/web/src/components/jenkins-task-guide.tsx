@@ -87,13 +87,21 @@ export function JenkinsTaskGuide({
                               </pre>
                             </CopyableText>
                           </div>
-                          <p className="mb-0 mt-3">
-                            可选填{" "}
-                            <Typography.Text code className="[&>code]:!text-xs">
-                              {"environmentAddresses: ['192.0.2.10', '2001:db8::10']"}
-                            </Typography.Text>
-                            。支持填写一个或多个 IPv4／IPv6，只覆盖本次执行。省略时使用任务默认 IP。
-                          </p>
+                          <ul className="mb-0 mt-3 grid list-disc gap-1 pl-5">
+                            <li>
+                              <Typography.Text code className="[&>code]:!text-xs">
+                                {"environmentAddresses: ['192.0.2.10', '2001:db8::10']"}
+                              </Typography.Text>{" "}
+                              可传本次执行使用的 IPv4／IPv6 地址列表，省略时使用任务默认 IP。
+                            </li>
+                            <li>
+                              <Typography.Text code className="[&>code]:!text-xs">
+                                concurrency: 24
+                              </Typography.Text>{" "}
+                              本次基础并发，填 1～10,000
+                              的整数。省略或使用旧版插件时沿用任务默认值。
+                            </li>
+                          </ul>
                         </div>
                       ),
                     },

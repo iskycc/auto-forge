@@ -3,6 +3,8 @@
 import { Pagination } from "antd";
 import { useRouter } from "next/navigation";
 import { useClientReadiness } from "./use-client-readiness";
+import { inheritWorkspaceHref } from "@/lib/workspace-location";
+import { useWorkspaceScope } from "../workspace-navigation";
 
 /** Numbered navigation for lists with a known total; URL filters remain intact. */
 export function PagePagination({
@@ -21,6 +23,7 @@ export function PagePagination({
   label: string;
 }) {
   const router = useRouter();
+  const scope = useWorkspaceScope();
   const clientReady = useClientReadiness();
   return (
     <Pagination
@@ -36,7 +39,7 @@ export function PagePagination({
       onChange={(page) => {
         const url = new URL(href, window.location.origin);
         url.searchParams.set(parameter, String(page));
-        router.push(url.pathname + url.search);
+        router.push(inheritWorkspaceHref(url.pathname + url.search, scope));
       }}
     />
   );

@@ -573,6 +573,13 @@ test("public task links execute with login only, share live status, record actor
     await expect(visitor).toHaveURL(url);
     const execute = visitor.getByRole("button", { name: "执行任务", exact: true });
     await expect(execute).toBeEnabled();
+    const concurrencyField = visitor.getByRole("textbox", { name: "本次执行并发", exact: true });
+    await expect(concurrencyField).toHaveAttribute("placeholder", "任务默认 1");
+    await concurrencyField.fill("0");
+    await expect(execute).toBeDisabled();
+    await expect(concurrencyField).toHaveAttribute("aria-invalid", "true");
+    await concurrencyField.fill("2");
+    await expect(execute).toBeEnabled();
     expect(await visitor.evaluate(() => typeof globalThis.crypto.randomUUID)).toBe("undefined");
     expect(
       (
@@ -643,6 +650,7 @@ test("public task links execute with login only, share live status, record actor
     await expect(environment).toContainText("链接共享配置");
     await expect(environment.getByLabel("环境 IP 修改记录")).toContainText(username);
     await visitor.reload();
+    await expect(concurrencyField).toHaveValue("");
     for (const address of overrideAddresses) await expect(environment).toContainText(address);
     await expect(environment.getByLabel("环境 IP 修改记录")).toContainText(username);
     // The same link shares the IP through the database, including across Web replicas.
@@ -710,6 +718,7 @@ test("public task links execute with login only, share live status, record actor
       await visitor.getByRole("button", { name: "切换到浅色模式" }).click();
       await expectUiIntegrity(visitor);
     }
+    await concurrencyField.fill("2");
     await visitor.evaluate(() => {
       const original = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
       globalThis.crypto.getRandomValues = () => {
@@ -720,6 +729,7 @@ test("public task links execute with login only, share live status, record actor
     await execute.click();
     await expect(visitor.getByText("验证请求标识失败后的恢复", { exact: true })).toBeVisible();
     await expect(execute).toBeEnabled();
+    await expect(concurrencyField).toHaveValue("2");
     const startResponse = visitor.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
@@ -734,7 +744,10 @@ test("public task links execute with login only, share live status, record actor
     const originalRequest = created.request().postDataJSON() as {
       requestKey: string;
       delaySeconds: number;
+      concurrency?: number;
     };
+    expect(originalRequest.concurrency).toBe(2);
+    await expect(concurrencyField).toHaveValue("");
     expect(
       (await browserJson(visitor, startPath, { method: "POST", body: originalRequest })).body,
     ).toMatchObject({ batchId: first.batchId });
@@ -957,6 +970,7 @@ test("public task links execute with login only, share live status, record actor
     );
     expect(firstSummary.body).toMatchObject({
       environmentAddresses: overrideAddresses,
+      policy: { concurrency: 2 },
       publicExecution: {
         publisher: { id: publisherId, username: E2E_ADMIN_USERNAME },
         initiator: { username },
@@ -1004,6 +1018,7 @@ test("public task links execute with login only, share live status, record actor
       lockedBy: publisherId,
       revision: lockedSuite.body.revision,
       caseCount: 1,
+      policy: { concurrency: 1 },
     });
     await environment.getByRole("button", { name: "修改环境 IP", exact: true }).click();
     await fillEnvironmentAddressList(environmentDialog, overrideAddresses);
@@ -1011,6 +1026,7 @@ test("public task links execute with login only, share live status, record actor
     await visitor.getByLabel("启动方式", { exact: true }).click();
     await visitor.getByRole("option", { name: "倒计时执行", exact: true }).click();
     await visitor.getByRole("spinbutton", { name: "倒计时秒数" }).fill("3");
+    await concurrencyField.fill("3");
     const delayedResponse = visitor.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
@@ -1029,6 +1045,7 @@ test("public task links execute with login only, share live status, record actor
     expect(
       Date.parse(delayedSummary.body.scheduledFor) - Date.parse(delayedSummary.body.createdAt),
     ).toBe(3000);
+    expect(delayedSummary.body).toMatchObject({ policy: { concurrency: 3 } });
     expect(
       (delayed.request().postDataJSON() as { environmentRevision: number }).environmentRevision,
     ).toBeGreaterThan(0);
@@ -1104,6 +1121,7 @@ test("public task links execute with login only, share live status, record actor
       `/api/v1/run-batches/${defaultRun.body.batchId}?view=summary`,
     );
     expect(defaultSummary.body.environmentAddresses).toEqual(originalAddresses);
+    expect(defaultSummary.body).toMatchObject({ policy: { concurrency: 1 } });
     expect(
       (
         await browserJson(
@@ -1403,7 +1421,7 @@ test("locked tasks allow one-execution environment editing from task pages and t
     await expect(card).toContainText("下次使用自定义 IP");
     await captureUi(other, "next-task-ip-list-1536");
     await card.locator("a").first().click();
-    await expect(other).toHaveURL(new RegExp(`/case-suites/${suite.id}$`));
+    await expect(other).toHaveURL((url) => url.pathname === `/case-suites/${suite.id}`);
     const environment = other
       .getByRole("main")
       .getByRole("region", { name: "下次执行环境", exact: true });
@@ -1542,13 +1560,13 @@ test("locked tasks allow one-execution environment editing from task pages and t
         ...(execution < 2 ? { environmentAddresses: expected } : {}),
       });
       const batch = (await accepted.json()) as { id: string };
-      await expect(other).toHaveURL(new RegExp(`/run-batches/${batch.id}$`));
+      await expect(other).toHaveURL((url) => url.pathname === `/run-batches/${batch.id}`);
       const claim = await claimDeletionAttempt(other, runner);
       expect(claim.assignment.executionSpec.adapter?.environmentAddress).toBe(expected[0]);
       await uploadDeletionLog(other, runner, claim, "Next environment verified.\n");
       await completeDeletionAttempt(other, runner, claim, "succeeded");
       await other.goBack();
-      await expect(other).toHaveURL(new RegExp(`/case-suites/${suite.id}$`));
+      await expect(other).toHaveURL((url) => url.pathname === `/case-suites/${suite.id}`);
       await expect(environment).toContainText(defaults[0]!);
       await expect(environment).not.toContainText("仅下次执行");
     }
@@ -1611,20 +1629,35 @@ test("locked tasks allow one-execution environment editing from task pages and t
   }
 });
 
-test("task list and detail execution shortcuts submit the selected task through preflight", async ({
+test("task list and detail execution shortcuts submit the selected task through preflight with per-run concurrency", async ({
   page,
 }, testInfo) => {
   await ensureAdministrator(page);
   const suffix = uniqueName("task-execution-shortcut");
   const project = await createProject(page, suffix);
   const className = `example.ExecutionShortcut${Date.now()}Test`;
-  await importJar(page, project, `${suffix}.jar`, className, ["verify"]);
+  const secondClassName = className.replace(/Test$/u, "SecondTest");
+  await importJar(
+    page,
+    project,
+    `${suffix}.jar`,
+    className,
+    ["verify"],
+    [{ className: secondClassName, methodNames: ["verify"] }],
+  );
   const definition = await findVersionCase(
     page,
     project.id,
     project.versionId,
     project.stageId,
     className,
+  );
+  const secondDefinition = await findVersionCase(
+    page,
+    project.id,
+    project.versionId,
+    project.stageId,
+    secondClassName,
   );
   const runner = await registerRunner(page, suffix);
   const suites: Array<{ id: string; name: string }> = [];
@@ -1636,8 +1669,16 @@ test("task list and detail execution shortcuts submit the selected task through 
       name,
       definition.id,
     );
+    expect(
+      (
+        await browserJson(page, `/api/v1/case-suites/${suite.id}/cases`, {
+          method: "POST",
+          body: { caseDefinitionIds: [secondDefinition.id], remark: "验证两例的并发派发" },
+        })
+      ).status,
+    ).toBe(200);
     await configureTaskExecution(page, suite.id, runner.id, {
-      concurrency: 1,
+      concurrency: 2,
       retryLimit: 0,
       adapter: { enabled: false, suiteName: "", testName: "", environmentAddresses: [] },
     });
@@ -1657,6 +1698,29 @@ test("task list and detail execution shortcuts submit the selected task through 
     const dialog = page.getByRole("dialog", { name: "开始执行", exact: true });
     await expect(dialog.locator('select[aria-label="执行用例任务"]')).toHaveValue(suite.id);
     await expect(dialog.locator(".execution-config-summary")).toContainText(runner.name);
+    const concurrencyField = dialog.getByRole("textbox", { name: "本次执行并发", exact: true });
+    const confirm = dialog.getByRole("button", { name: "确认并开始执行", exact: true });
+    await expect(concurrencyField).toHaveValue("");
+    await expect(concurrencyField).toHaveAttribute("placeholder", "任务默认 2");
+    const override = suite.id === listSuite!.id;
+    if (override) {
+      await concurrencyField.fill("1.5");
+      await expect(confirm).toBeDisabled();
+      await expect(concurrencyField).toHaveAttribute("aria-invalid", "true");
+      await concurrencyField.fill("1");
+      for (const width of [1024, 1536]) {
+        await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+        await concurrencyField.scrollIntoViewIfNeeded();
+        await expectHorizontalIntegrity(dialog);
+        await expectUiIntegrity(page);
+        await captureUi(page, `task-run-concurrency-${width}`);
+      }
+    }
+    const requestBody = {
+      suiteId: suite.id,
+      delaySeconds: 0,
+      ...(override ? { concurrency: 1 } : {}),
+    };
     const preflightResponse = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
@@ -1667,38 +1731,36 @@ test("task list and detail execution shortcuts submit the selected task through 
         response.request().method() === "POST" &&
         new URL(response.url()).pathname === "/api/v1/run-batches",
     );
-    await dialog.getByRole("button", { name: "确认并开始执行" }).click();
+    await refreshRunnerHeartbeat(page, runner);
+    await confirm.click();
     const preflight = await preflightResponse;
     expect(preflight.status()).toBe(200);
-    expect(preflight.request().postDataJSON()).toEqual({ suiteId: suite.id, delaySeconds: 0 });
+    expect(preflight.request().postDataJSON()).toEqual(requestBody);
     const created = await createdResponse;
     expect(created.status()).toBe(201);
-    expect(created.request().postDataJSON()).toEqual({ suiteId: suite.id, delaySeconds: 0 });
+    expect(created.request().postDataJSON()).toEqual(requestBody);
     const batch = (await created.json()) as { id: string; status: string };
     expect(batch.status).toBe("queued");
-    await expect(page).toHaveURL(new RegExp(`/run-batches/${batch.id}$`));
+    await expect(page).toHaveURL((url) => url.pathname === `/run-batches/${batch.id}`);
     // A durable worker must dispatch after acknowledgement, without another submit
     // or a connected Runner heartbeat triggering scheduling.
+    const expectedConcurrency = override ? 1 : 2;
     await expect
-      .poll(
-        async () => {
-          const overview = await browserJson<{ status: string }>(
-            page,
-            `/api/v1/run-batches/${batch.id}/overview`,
-          );
-          return overview.body.status;
-        },
-        { timeout: 30_000 },
-      )
-      .toBe("scheduled");
-    const summary = await browserJson(page, `/api/v1/run-batches/${batch.id}?view=summary`);
-    expect(summary.body).toMatchObject({
-      suiteId: suite.id,
-      suiteName: suite.name,
-      totalRuns: 1,
-      selectedRunnerIds: [runner.id],
-      policy: { projectVersionId: project.versionId, concurrency: 1 },
-    });
+      .poll(async () => (await browserJson(page, `/api/v1/run-batches/${batch.id}`)).body, {
+        timeout: 30_000,
+      })
+      .toMatchObject({
+        suiteId: suite.id,
+        suiteName: suite.name,
+        totalRuns: 2,
+        assignedRuns: expectedConcurrency,
+        queuedRuns: 2 - expectedConcurrency,
+        selectedRunnerIds: [runner.id],
+        policy: { projectVersionId: project.versionId, concurrency: expectedConcurrency },
+      });
+    expect(
+      (await browserJson(page, `/api/v1/case-suites/${suite.id}?view=summary`)).body,
+    ).toMatchObject({ policy: { concurrency: 2 } });
     const executions = await browserJson<{ items: Array<{ id: string }> }>(
       page,
       `/api/v1/run-batches?suiteId=${encodeURIComponent(suite.id)}`,
@@ -1722,6 +1784,51 @@ test("task list and detail execution shortcuts submit the selected task through 
       ).status,
     ).toBe(200);
   }
+
+  await test.step("Jenkins accepts the optional override and preserves legacy requests", async () => {
+    const account = await browserJson<{ id: string }>(page, "/api/v1/service-accounts", {
+      method: "POST",
+      body: {
+        name: `${suffix} Jenkins`,
+        projectPermissions: { [project.id]: ["run.create"] },
+      },
+    });
+    expect(account.status).toBe(201);
+    const token = await browserJson<{ token: string }>(
+      page,
+      `/api/v1/service-accounts/${account.body.id}/tokens`,
+      {
+        method: "POST",
+        body: {
+          name: "concurrency-override",
+          scopes: ["run.create"],
+          expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+        },
+      },
+    );
+    expect(token.status).toBe(201);
+    const startJenkins = (concurrency?: number) =>
+      page.request.post("/api/v1/jenkins/runs", {
+        headers: { authorization: `Bearer ${token.body.token}` },
+        data: { suiteId: listSuite!.id, delaySeconds: 3600, concurrency },
+      });
+    expect((await startJenkins(0)).status()).toBe(400);
+    for (const concurrency of [4, undefined]) {
+      const response = await startJenkins(concurrency);
+      expect(response.status()).toBe(201);
+      const { batchId } = (await response.json()) as { batchId: string };
+      const summary = await browserJson(page, `/api/v1/run-batches/${batchId}?view=summary`);
+      expect(summary.body).toMatchObject({ policy: { concurrency: concurrency ?? 2 } });
+      expect(
+        (
+          await browserJson(page, `/api/v1/run-batches/${batchId}/terminate`, {
+            method: "POST",
+            body: { reason: "Jenkins concurrency fixture cleanup" },
+          })
+        ).status,
+      ).toBe(200);
+    }
+  });
 });
 
 test("case detail and preview retain the last executed round of interrupted tasks with pagination and empty states", async ({
@@ -2119,7 +2226,7 @@ test("task deletion preserves history, public logs, analysis and in-flight execu
     policy: { concurrency: number };
   };
   expect(recreated).toMatchObject({ caseCount: 1, policy: { concurrency: 1 } });
-  await expect(page).toHaveURL(new RegExp(`/case-suites/${recreated.id}$`));
+  await expect(page).toHaveURL((url) => url.pathname === `/case-suites/${recreated.id}`);
   await page.goto(`/case-suites/${suite.id}`);
   await expect(page.getByRole("heading", { name: "页面不存在", exact: true })).toBeVisible();
 
@@ -2149,7 +2256,7 @@ test("task deletion preserves history, public logs, analysis and in-flight execu
   }
   await page.getByRole("button", { name: `删除任务 ${emptyName}`, exact: true }).click();
   await dialog.getByRole("button", { name: "确认删除", exact: true }).click();
-  await expect(page).toHaveURL(/\/case-suites$/u);
+  await expect(page).toHaveURL((url) => url.pathname === "/case-suites");
   await expect(page.getByRole("article", { name: `任务 ${emptyName}`, exact: true })).toHaveCount(
     0,
   );
@@ -2395,7 +2502,7 @@ test("personal task pins persist across browsers, sort naturally and recover aft
     ).not.toBeChecked();
     await expect(readerPage.getByRole("button", { name: "立即执行", exact: true })).toHaveCount(0);
     await readerPage.getByRole("link", { name: /任务 10/u }).click();
-    await expect(readerPage).toHaveURL(/\/case-suites\/[^/?]+$/u);
+    await expect(readerPage).toHaveURL((url) => /^\/case-suites\/[^/]+$/u.test(url.pathname));
     await expect(readerPage.getByRole("button", { name: "立即执行", exact: true })).toHaveCount(0);
   } finally {
     await readerContext.close();
@@ -2809,7 +2916,7 @@ test("tasks and execution history follow the selected project version", async ({
     await captureUi(page, `version-scoped-case-suites-${viewport.width}`);
   }
   await recentExecutions.locator(".suite-history-record").first().click();
-  await expect(page).toHaveURL(new RegExp(`/run-batches/${firstBatch.id}$`));
+  await expect(page).toHaveURL((url) => url.pathname === `/run-batches/${firstBatch.id}`);
   await page.goBack();
   await expect(suiteCard.getByRole("button", { name: "最近执行", exact: true })).toBeVisible();
   await page.goto(`/case-suites/${encodeURIComponent(firstSuite.id)}`);
@@ -2848,7 +2955,7 @@ test("tasks and execution history follow the selected project version", async ({
   };
   expect(Date.parse(delayedBatch.scheduledFor) - Date.parse(delayedBatch.createdAt)).toBe(30_000);
   expect(delayedBatch.assignedRuns).toBe(0);
-  await expect(page).toHaveURL(new RegExp(`/run-batches/${delayedBatch.id}$`));
+  await expect(page).toHaveURL((url) => url.pathname === `/run-batches/${delayedBatch.id}`);
   await expect(page.locator(".batch-metrics-band")).toContainText("倒计时");
   await expect(page.locator(".batch-metrics-band")).toContainText("距离开始");
   await page.goto(`/run-batches/${encodeURIComponent(firstBatch.id)}`);
@@ -3188,7 +3295,7 @@ test("a terminal task with no failures copies its unexecuted members into a new 
   expect(response.status()).toBe(201);
   const copy = (await response.json()) as { id: string; caseCount: number };
   expect(copy.caseCount).toBe(2);
-  await expect(page).toHaveURL(new RegExp(`/case-suites/${copy.id}$`));
+  await expect(page).toHaveURL((url) => url.pathname === `/case-suites/${copy.id}`);
   const members = await browserJson<{ items: Array<{ caseDefinition: { id: string } }> }>(
     page,
     `/api/v1/case-suites/${copy.id}/members?limit=100`,
@@ -3440,7 +3547,7 @@ test("terminal execution failures create a reusable task with the execution conf
     caseCount: number;
   };
   expect(defaultCopy).toMatchObject({ name: `${defaultName}01`, caseCount: 2 });
-  await expect(page).toHaveURL(new RegExp(`/case-suites/${defaultCopy.id}$`));
+  await expect(page).toHaveURL((url) => url.pathname === `/case-suites/${defaultCopy.id}`);
   await page.goto(`/run-batches/${batch.id}`);
   let releaseSuggestion!: () => void;
   const delayedSuggestion = new Promise<void>((resolve) => {
@@ -3482,7 +3589,7 @@ test("terminal execution failures create a reusable task with the execution conf
     policy: { concurrency: 2, aiAnalysisAfterCompletion: true },
   });
   expect(copied.policy).not.toHaveProperty("aiAnalysisExecutionId");
-  await expect(page).toHaveURL(new RegExp(`/case-suites/${copied.id}$`));
+  await expect(page).toHaveURL((url) => url.pathname === `/case-suites/${copied.id}`);
   const members = await browserJson<{ items: Array<{ caseDefinition: { id: string } }> }>(
     page,
     `/api/v1/case-suites/${copied.id}/members?limit=100`,
@@ -3510,7 +3617,7 @@ test("terminal execution failures create a reusable task with the execution conf
   await expect(dialog.getByRole("alert")).toContainText("名称服务暂不可用");
   await dialog.getByLabel("任务名称", { exact: true }).fill(`手动命名恢复 ${suffix}`);
   await dialog.getByRole("button", { name: "创建任务", exact: true }).click();
-  await expect(page).toHaveURL(/\/case-suites\/[^/]+$/u);
+  await expect(page).toHaveURL((url) => /^\/case-suites\/[^/]+$/u.test(url.pathname));
   await page.unroute(nameRoute);
 
   const username = uniqueName("failure-task-manager");
@@ -3565,7 +3672,7 @@ test("terminal execution failures create a reusable task with the execution conf
     ).toBe(403);
     await restrictedDialog.getByLabel("任务名称", { exact: true }).fill(`仅创建任务 ${suffix}`);
     await restrictedDialog.getByRole("button", { name: "创建任务", exact: true }).click();
-    await expect(restrictedPage).toHaveURL(/\/case-suites\/[^/]+$/u);
+    await expect(restrictedPage).toHaveURL((url) => /^\/case-suites\/[^/]+$/u.test(url.pathname));
   } finally {
     await restrictedContext.close();
   }
@@ -3637,7 +3744,7 @@ test("terminal execution failures create a reusable task with the execution conf
     },
   });
   expect(creations).toBe(1);
-  await expect(page).toHaveURL(new RegExp(`/run-batches/${immediateBatch.id}$`));
+  await expect(page).toHaveURL((url) => url.pathname === `/run-batches/${immediateBatch.id}`);
   await expectUiIntegrity(page);
   await captureUi(page, "failure-task-executed-1536");
 });

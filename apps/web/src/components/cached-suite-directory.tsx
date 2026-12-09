@@ -24,11 +24,13 @@ export function CachedSuiteDirectory({
   suite,
   snapshot,
   canManage,
+  canReadSrTags,
 }: {
   suite: CaseSuite;
   snapshot: ReadModelStatus;
   manifest: SuiteDirectoryManifest | null;
   canManage: boolean;
+  canReadSrTags: boolean;
 }) {
   const parameters = useSearchParams();
   const search = parameters.get("memberQuery") ?? "";
@@ -70,6 +72,7 @@ export function CachedSuiteDirectory({
         source={source}
         search={search}
         canManage={canManage}
+        canReadSrTags={canReadSrTags}
         membersRevision={manifest?.revision ?? suite.revision}
         loading={result.loading}
         onQuery={(query) => updateDirectoryLocation({ memberQuery: query })}
@@ -83,6 +86,7 @@ function SuiteTree({
   source,
   search,
   canManage,
+  canReadSrTags,
   membersRevision,
   loading,
   onQuery,
@@ -91,6 +95,7 @@ function SuiteTree({
   source: Parameters<typeof useDirectoryBranch>[0];
   search: string;
   canManage: boolean;
+  canReadSrTags: boolean;
   membersRevision: number;
   loading: boolean;
   onQuery(query: string): void;
@@ -106,6 +111,7 @@ function SuiteTree({
     <>
       <CaseSuiteDetailsView
         canManage={canManage}
+        canReadSrTags={canReadSrTags}
         initialSuite={{ ...suite, items: [], ddtItems: [] }}
         directoryTree={{
           source,

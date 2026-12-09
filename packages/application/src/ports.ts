@@ -1,5 +1,6 @@
 import type {
   CaseSuiteChangedMember,
+  CaseSuiteLockEditorAccount,
   CaseSuiteMarkerEdit,
   CaseSuiteMarkerMember,
   CaseSuiteMemberChange,
@@ -66,6 +67,7 @@ import type {
   CaseSourceSnapshotEntry,
   CaseSuite,
   CaseSuiteDetails,
+  CaseSuiteEditOptions,
   CaseSuiteExecutionPolicy,
   CaseVersion,
   CleanupJob,
@@ -1336,6 +1338,14 @@ export type SetCaseSuiteLockRecord = {
   updatedAt: string;
 };
 
+export type SetCaseSuiteLockEditorsRecord = {
+  suiteId: string;
+  actorId: string;
+  userIds: readonly string[];
+  expectedRevision: number;
+  updatedAt: string;
+};
+
 export type CaseSuiteMarkerWrite = {
   suiteId: string;
   edits: readonly CaseSuiteMarkerEdit[];
@@ -1367,6 +1377,16 @@ export interface CaseSuiteRepository {
   ): Promise<CaseSuiteMembershipPage<CaseSuiteMarkerMember>>;
   updateMemberMarkers(input: CaseSuiteMarkerWrite): Promise<CaseSuite>;
   setLock(input: SetCaseSuiteLockRecord): Promise<CaseSuite>;
+  setLockEditors(input: SetCaseSuiteLockEditorsRecord): Promise<{
+    revision: number;
+    items: CaseSuiteLockEditorAccount[];
+  }>;
+  listLockEditorAccounts(userIds: readonly string[]): Promise<CaseSuiteLockEditorAccount[]>;
+  searchLockEditorAccounts(
+    ownerId: string,
+    query: string,
+    limit: number,
+  ): Promise<CaseSuiteLockEditorAccount[]>;
   archiveReruns(input: {
     projectId: string;
     projectVersionId: string;
@@ -1425,38 +1445,46 @@ export interface CaseSuiteRepository {
     actorId?: string;
   }): Promise<void>;
   copySuite(input: CopyCaseSuiteRecord): Promise<CaseSuite>;
-  addCases(input: {
-    suiteId: string;
-    items: Array<{ id: string; caseDefinitionId: string }>;
-    versionId: string;
-    actorId?: string;
-    remark?: string;
-    updatedAt: string;
-  }): Promise<CaseSuite>;
-  removeCases(input: {
-    suiteId: string;
-    caseDefinitionIds: string[];
-    versionId: string;
-    actorId?: string;
-    remark?: string;
-    updatedAt: string;
-  }): Promise<CaseSuite>;
-  addDdtCases(input: {
-    suiteId: string;
-    items: Array<{ id: string; ddtCaseId: string }>;
-    versionId: string;
-    actorId?: string;
-    remark?: string;
-    updatedAt: string;
-  }): Promise<CaseSuite>;
-  removeDdtCases(input: {
-    suiteId: string;
-    ddtCaseIds: string[];
-    versionId: string;
-    actorId?: string;
-    remark?: string;
-    updatedAt: string;
-  }): Promise<CaseSuite>;
+  addCases(
+    input: CaseSuiteEditOptions & {
+      suiteId: string;
+      items: Array<{ id: string; caseDefinitionId: string }>;
+      versionId: string;
+      actorId?: string;
+      remark?: string;
+      updatedAt: string;
+    },
+  ): Promise<CaseSuite>;
+  removeCases(
+    input: CaseSuiteEditOptions & {
+      suiteId: string;
+      caseDefinitionIds: string[];
+      versionId: string;
+      actorId?: string;
+      remark?: string;
+      updatedAt: string;
+    },
+  ): Promise<CaseSuite>;
+  addDdtCases(
+    input: CaseSuiteEditOptions & {
+      suiteId: string;
+      items: Array<{ id: string; ddtCaseId: string }>;
+      versionId: string;
+      actorId?: string;
+      remark?: string;
+      updatedAt: string;
+    },
+  ): Promise<CaseSuite>;
+  removeDdtCases(
+    input: CaseSuiteEditOptions & {
+      suiteId: string;
+      ddtCaseIds: string[];
+      versionId: string;
+      actorId?: string;
+      remark?: string;
+      updatedAt: string;
+    },
+  ): Promise<CaseSuite>;
   unlinkDdtScopePage(input: import("./clear-ddt-scope").DdtScopeClearWrite): Promise<number>;
 }
 
@@ -1488,7 +1516,7 @@ export type CaseSuiteExportPageQuery = {
   projectIds?: readonly string[];
 };
 
-export type UpdateCaseSuiteRecord = {
+export type UpdateCaseSuiteRecord = CaseSuiteEditOptions & {
   suiteId: string;
   expectedRevision: number;
   // versionId 是新 case_suite_versions 行的 ID，由应用层生成。

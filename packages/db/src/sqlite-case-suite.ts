@@ -1,5 +1,6 @@
 import type {
   CaseSuiteChangedMember,
+  CaseSuiteLockEditorAccount,
   CaseSuiteMemberChange,
   CaseSuiteMemberKind,
 } from "@autoforge/contracts";
@@ -42,6 +43,14 @@ import {
 } from "./ddt-execution-sql";
 import { getTableColumns } from "drizzle-orm";
 import { caseSuitePinPriority } from "./case-suite-pins-query";
+import {
+  caseSuiteLockEditorAccountsById,
+  EMPTY_CASE_SUITE_LOCK_EDITORS,
+  readCaseSuiteLockEditors,
+  searchCaseSuiteLockEditorAccounts,
+  serializeCaseSuiteLockEditors,
+  validateCaseSuiteLockEditorAccounts,
+} from "./case-suite-lock-editors";
 import { roundRecoveryCredentialSourcesQuery } from "./round-recovery-credential-sources-query";
 import type { RoundRecoveryCredentialSource } from "@autoforge/contracts";
 import type {
@@ -61,6 +70,7 @@ import {
   DomainError,
   assertCaseSuiteActive,
   assertCaseSuiteEditable,
+  assertCaseSuiteEditorListOwner,
   assertCaseSuiteLockOwner,
   assertCaseSuiteRevision,
   assertCaseSuiteCanArchive,
@@ -167,6 +177,7 @@ function toSuite(row: typeof caseSuites.$inferSelect, caseCount: number): CaseSu
     ...(row.lockedBy ? { lockedBy: row.lockedBy } : {}),
     ...(row.lockedByName ? { lockedByName: row.lockedByName } : {}),
     ...(row.lockedAt ? { lockedAt: row.lockedAt } : {}),
+    ...readCaseSuiteLockEditors(row.lockedBy, row.lockEditorsJson),
     isRerun: row.isRerun,
     projectId: row.projectId,
     name: row.name,
@@ -853,16 +864,9 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
     return suite;
   }
 
-  async addCases(input: {
-    suiteId: string;
-    items: Array<{ id: string; caseDefinitionId: string }>;
-    versionId: string;
-    actorId?: string;
-    remark?: string;
-    updatedAt: string;
-  }): Promise<CaseSuite> {
+  async addCases(input: Parameters<CaseSuiteRepository["addCases"]>[0]): Promise<CaseSuite> {
     await retrySqliteWriteTransaction(this.handle, () => {
-      assertCaseSuiteEditable(this.suiteMutationState(input.suiteId), input.actorId);
+      assertCaseSuiteEditable(this.suiteMutationState(input.suiteId), input.actorId, input);
       const added: string[] = [];
       for (const item of input.items) {
         const result = this.handle.db
@@ -898,16 +902,9 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
     return suite;
   }
 
-  async removeCases(input: {
-    suiteId: string;
-    caseDefinitionIds: string[];
-    versionId: string;
-    actorId?: string;
-    remark?: string;
-    updatedAt: string;
-  }): Promise<CaseSuite> {
+  async removeCases(input: Parameters<CaseSuiteRepository["removeCases"]>[0]): Promise<CaseSuite> {
     await retrySqliteWriteTransaction(this.handle, () => {
-      assertCaseSuiteEditable(this.suiteMutationState(input.suiteId), input.actorId);
+      assertCaseSuiteEditable(this.suiteMutationState(input.suiteId), input.actorId, input);
       const removed: string[] = [];
       for (const ids of batchesOf(input.caseDefinitionIds, RELATIONAL_WRITE_BATCH_SIZE)) {
         const deleted = this.handle.db
@@ -948,16 +945,9 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
     return suite;
   }
 
-  async addDdtCases(input: {
-    suiteId: string;
-    items: Array<{ id: string; ddtCaseId: string }>;
-    versionId: string;
-    actorId?: string;
-    remark?: string;
-    updatedAt: string;
-  }): Promise<CaseSuite> {
+  async addDdtCases(input: Parameters<CaseSuiteRepository["addDdtCases"]>[0]): Promise<CaseSuite> {
     await retrySqliteWriteTransaction(this.handle, () => {
-      assertCaseSuiteEditable(this.suiteMutationState(input.suiteId), input.actorId);
+      assertCaseSuiteEditable(this.suiteMutationState(input.suiteId), input.actorId, input);
       const added: string[] = [];
       for (const item of input.items) {
         const result = this.handle.db
@@ -984,16 +974,11 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
     return suite;
   }
 
-  async removeDdtCases(input: {
-    suiteId: string;
-    ddtCaseIds: string[];
-    versionId: string;
-    actorId?: string;
-    remark?: string;
-    updatedAt: string;
-  }): Promise<CaseSuite> {
+  async removeDdtCases(
+    input: Parameters<CaseSuiteRepository["removeDdtCases"]>[0],
+  ): Promise<CaseSuite> {
     await retrySqliteWriteTransaction(this.handle, () => {
-      assertCaseSuiteEditable(this.suiteMutationState(input.suiteId), input.actorId);
+      assertCaseSuiteEditable(this.suiteMutationState(input.suiteId), input.actorId, input);
       const removed: string[] = [];
       for (const ids of batchesOf(input.ddtCaseIds, RELATIONAL_WRITE_BATCH_SIZE)) {
         const deleted = this.handle.db
@@ -1116,6 +1101,7 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
           lockedBy: input.locked ? input.actorId : null,
           lockedByName: input.locked ? input.actorName : null,
           lockedAt: input.locked ? input.updatedAt : null,
+          ...(!input.locked ? { lockEditorsJson: EMPTY_CASE_SUITE_LOCK_EDITORS } : {}),
           revision: sql`${caseSuites.revision} + 1`,
           updatedAt: input.updatedAt,
         })
@@ -1126,6 +1112,49 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
       if (result.changes !== 1) throwCaseSuiteConflict(this.handle, input.suiteId);
     });
     return (await this.getSummary(input.suiteId))!;
+  }
+
+  async listLockEditorAccounts(userIds: readonly string[]): Promise<CaseSuiteLockEditorAccount[]> {
+    if (!userIds.length) return [];
+    return this.handle.db.all(caseSuiteLockEditorAccountsById(userIds));
+  }
+
+  async searchLockEditorAccounts(ownerId: string, query: string, limit: number) {
+    return this.handle.db.all<CaseSuiteLockEditorAccount>(
+      searchCaseSuiteLockEditorAccounts(ownerId, query, limit),
+    );
+  }
+
+  async setLockEditors(input: Parameters<CaseSuiteRepository["setLockEditors"]>[0]) {
+    return retrySqliteWriteTransaction(this.handle, () => {
+      const suite = this.suiteMutationState(input.suiteId);
+      assertCaseSuiteEditorListOwner(suite, input.actorId);
+      assertCaseSuiteRevision(suite.revision, input.expectedRevision);
+      const accounts = input.userIds.length
+        ? this.handle.db.all<CaseSuiteLockEditorAccount>(
+            caseSuiteLockEditorAccountsById(input.userIds),
+          )
+        : [];
+      validateCaseSuiteLockEditorAccounts(
+        input.userIds,
+        accounts,
+        input.actorId,
+        suite.lockEditorIds ?? [],
+      );
+      const lockEditorsJson = serializeCaseSuiteLockEditors(input.userIds);
+      if (suite.lockEditorsJson === lockEditorsJson)
+        return { revision: suite.revision, items: accounts };
+      this.handle.db
+        .update(caseSuites)
+        .set({
+          lockEditorsJson,
+          revision: sql`${caseSuites.revision} + 1`,
+          updatedAt: input.updatedAt,
+        })
+        .where(eq(caseSuites.id, input.suiteId))
+        .run();
+      return { revision: suite.revision + 1, items: accounts };
+    });
   }
 
   async deleteSuite(input: {
@@ -1284,11 +1313,19 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
   }
 
   private suiteMutationState(suiteId: string) {
-    return this.handle.db
-      .select({ status: caseSuites.status, lockedBy: caseSuites.lockedBy })
+    const suite = this.handle.db
+      .select({
+        status: caseSuites.status,
+        lockedBy: caseSuites.lockedBy,
+        revision: caseSuites.revision,
+        lockEditorsJson: caseSuites.lockEditorsJson,
+      })
       .from(caseSuites)
       .where(eq(caseSuites.id, suiteId))
       .get();
+    return (
+      suite && { ...suite, ...readCaseSuiteLockEditors(suite.lockedBy, suite.lockEditorsJson) }
+    );
   }
 
   private touchSuite(suiteId: string, actorId: string | undefined, updatedAt: string): void {

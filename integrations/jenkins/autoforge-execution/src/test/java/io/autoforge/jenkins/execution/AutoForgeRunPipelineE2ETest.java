@@ -65,13 +65,15 @@ class AutoForgeRunPipelineE2ETest {
         WorkflowJob job = jenkins.createProject(WorkflowJob.class, "autoforge-run-pipeline-e2e");
         job.setDefinition(new CpsFlowDefinition("""
             def result = autoforgeRun(baseUrl: '%s', apiKey: 'af_api_pipeline-e2e',
-              suiteId: 'suite-e2e', timeoutSeconds: 120, environmentAddresses: ['192.0.2.10', '2001:db8::10'])
+              suiteId: 'suite-e2e', timeoutSeconds: 120, concurrency: 24,
+              environmentAddresses: ['192.0.2.10', '2001:db8::10'])
             currentBuild.description = "Passed: " + result.actualPassPercent
             """.formatted(baseUrl), true));
 
         WorkflowRun run = jenkins.buildAndAssertSuccess(job);
         assertEquals("suite-e2e", submitted.get().getString("suiteId"));
         assertEquals(java.util.List.of("192.0.2.10", "2001:db8::10"), submitted.get().getJSONArray("environmentAddresses"));
+        assertEquals(24, submitted.get().getInt("concurrency"));
         assertEquals("Passed: 68", run.getDescription());
         jenkins.assertLogContains("[AutoForge] ── 开始执行", run);
         jenkins.assertLogContains("第 1/不限 轮", run);

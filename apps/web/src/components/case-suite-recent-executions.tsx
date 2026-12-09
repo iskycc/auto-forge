@@ -17,7 +17,7 @@ import {
   type CaseSuiteRecentExecutions as ExecutionPage,
 } from "@autoforge/contracts";
 import { ArrowRight, History, RefreshCw } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceLink as Link } from "@/components/workspace-navigation";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui";

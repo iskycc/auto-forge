@@ -96,7 +96,77 @@ async function seed(f: Fixture, count = 1): Promise<void> {
 }
 
 for (const dialect of ["sqlite", "postgresql"] as const) {
-  describe.skipIf(dialect === "postgresql" && !postgresUrl)(`${dialect} personal task pins`, () => {
+  describe.skipIf(dialect === "postgresql" && !postgresUrl)(`${dialect} task settings`, () => {
+    it("serializes editor changes with unlock and rejects a stale delegated write", async () => {
+      const f = await fixture(dialect);
+      try {
+        await seed(f);
+        const suiteId = "suite-0";
+        const lock = { suiteId, actorId: "user-a", actorName: "Owner", updatedAt: timestamp };
+        const locked = await f.suites.setLock({ ...lock, locked: true, expectedRevision: 1 });
+        const grant = { suiteId, actorId: "user-a", userIds: ["user-b"], updatedAt: timestamp };
+        expect(await f.suites.searchLockEditorAccounts("user-a", "USER", 20)).toMatchObject([
+          { id: "user-b" },
+        ]);
+        expect(await f.suites.searchLockEditorAccounts("user-a", "%", 20)).toEqual([]);
+        await expect(
+          f.suites.setLockEditors({
+            ...grant,
+            userIds: ["missing"],
+            expectedRevision: locked.revision,
+          }),
+        ).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+        const roster = await f.suites.setLockEditors({
+          ...grant,
+          expectedRevision: locked.revision,
+        });
+        expect(roster).toMatchObject({
+          revision: locked.revision + 1,
+          items: [{ id: "user-b" }],
+        });
+        expect(await f.suites.getSummary(suiteId)).toMatchObject({
+          lockedBy: "user-a",
+          lockEditorIds: ["user-b"],
+          version: locked.version,
+        });
+        await expect(
+          f.suites.setLockEditors({ ...grant, expectedRevision: locked.revision }),
+        ).rejects.toMatchObject({ code: "CASE_SUITE_REVISION_CONFLICT" });
+        await expect(
+          f.suites.setLockEditors({
+            ...grant,
+            actorId: "user-b",
+            userIds: [],
+            expectedRevision: roster.revision,
+          }),
+        ).rejects.toMatchObject({ code: "CASE_SUITE_LOCKED" });
+        const edit = {
+          suiteId,
+          actorId: "user-b",
+          requireEditorGrant: true,
+          caseDefinitionIds: ["old"],
+          versionId: "edit",
+          remark: "整理任务范围",
+          updatedAt: timestamp,
+        };
+        expect((await f.suites.removeCases(edit)).revision).toBe(roster.revision);
+        const unlocked = await f.suites.setLock({
+          ...lock,
+          locked: false,
+          expectedRevision: roster.revision,
+        });
+        await expect(f.suites.removeCases(edit)).rejects.toMatchObject({
+          code: "CASE_SUITE_LOCKED",
+        });
+        expect(
+          (await f.suites.setLock({ ...lock, locked: true, expectedRevision: unlocked.revision }))
+            .lockEditorIds,
+        ).toBeUndefined();
+      } finally {
+        await f.close();
+      }
+    });
+
     it("reads legacy task Adapter flags as CoTest without rewriting stored configuration or revision", async () => {
       const f = await fixture(dialect);
       try {
@@ -126,7 +196,12 @@ for (const dialect of ["sqlite", "postgresql"] as const) {
       const f = await fixture(dialect);
       try {
         await seed(f, 205);
-        const input = { userId: "user-a", suiteId: "suite-0", pinned: true, createdAt: timestamp };
+        const input = {
+          userId: "user-a",
+          suiteId: "suite-0",
+          pinned: true,
+          createdAt: timestamp,
+        };
         await f.suites.setPinned(input);
         await f.suites.setPinned(input);
         const page = await f.suites.list(200, [DEFAULT_PROJECT_ID], "version", undefined, "user-a");

@@ -45,10 +45,12 @@ const SUITE_TREE_CASE_PAGE_SIZE = 100;
 
 export function CaseSuiteDetailsView({
   canManage,
+  canReadSrTags,
   initialSuite,
   directoryTree,
 }: {
   canManage: boolean;
+  canReadSrTags: boolean;
   initialSuite: CaseSuiteDetails;
   directoryTree?: {
     query: string;
@@ -113,7 +115,7 @@ export function CaseSuiteDetailsView({
 
   const srTags = useSuiteSrTags(
     suite.id,
-    ddtGroups.slice(0, visibleGroupCount).map(([srNum]) => srNum),
+    canReadSrTags ? ddtGroups.slice(0, visibleGroupCount).map(([srNum]) => srNum) : [],
     revision,
   );
 
@@ -543,7 +545,7 @@ export function CaseSuiteDetailsView({
                   </div>
                 ) : null}
               </div>
-              {canManage && suite.policy.projectVersionId ? (
+              {canManage && canReadSrTags && suite.policy.projectVersionId ? (
                 <SuiteSrTagSelection
                   selectionRef={tagSelection}
                   suiteId={suite.id}

@@ -450,6 +450,9 @@ export const caseSuites = sqliteTable(
     lockedBy: text("locked_by"),
     lockedByName: text("locked_by_name"),
     lockedAt: text("locked_at"),
+    lockEditorsJson: text("lock_editors_json")
+      .notNull()
+      .default('{"schemaVersion":1,"userIds":[]}'),
     name: text("name").notNull(),
     description: text("description"),
     version: integer("version").notNull(),

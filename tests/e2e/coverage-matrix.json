@@ -158,6 +158,7 @@
       "owner": "case-suite-lifecycle",
       "evidence": [
         "tests/e2e/case-suite-lifecycle.spec.ts",
+        "tests/e2e/case-suite-lock-editors.spec.ts",
         "tests/e2e/jar-import.spec.ts",
         "tests/e2e/management-operations.spec.ts"
       ],

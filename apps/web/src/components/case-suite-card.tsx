@@ -25,8 +25,11 @@ import { formatLocalDateTime } from "@/lib/run-batch-presentation";
 import { CaseSuiteRecentExecutions } from "./case-suite-recent-executions";
 import { DeleteCaseSuiteButton } from "./delete-case-suite-button";
 import { CaseSuiteLockButton } from "./case-suite-lock-button";
+import { CaseSuiteLockEditorsButton } from "./case-suite-lock-editors-button";
 import { CaseSuiteArchiveButton } from "./case-suite-archive-button";
 import { OpenRunDialogButton } from "./global-run-dialog";
+import { useWorkspaceScope } from "./workspace-navigation";
+import { workspaceHref } from "@/lib/workspace-location";
 
 const statisticNumber = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
 
@@ -66,6 +69,15 @@ export function CaseSuiteCard({
   const [expanded, setExpanded] = useState(false);
   const historyId = useId();
   const projectVersionId = suite.policy.projectVersionId;
+  const selected = useWorkspaceScope();
+  const taskHref = workspaceHref(`/case-suites/${encodeURIComponent(suite.id)}`, {
+    projectId: suite.projectId,
+    projectVersionId,
+    testStageId:
+      selected?.projectId === suite.projectId && selected?.projectVersionId === projectVersionId
+        ? selected?.testStageId
+        : undefined,
+  });
   const passRate = statistics?.averagePassRate ?? null;
   const averagePassedCases = statistics?.averagePassedCases ?? null;
 
@@ -81,7 +93,7 @@ export function CaseSuiteCard({
     >
       <Link
         className={cn("suite-card-link", caseSuiteCardStyles["suite-card-link"])}
-        href={`/case-suites/${encodeURIComponent(suite.id)}`}
+        href={taskHref}
       >
         <span className={cn("suite-icon", caseSuiteCardStyles["suite-icon"])}>
           <Layers3 size={20} />
@@ -239,6 +251,9 @@ export function CaseSuiteCard({
         />
         {canManage ? (
           <div className="flex shrink-0 items-center gap-2" aria-label="任务维护操作">
+            {suite.lockedBy ? (
+              <CaseSuiteLockEditorsButton suiteId={suite.id} suiteName={suite.name} compact />
+            ) : null}
             <CaseSuiteLockButton suite={suite} onChanged={onLockChanged} />
             {suite.status === "active" ? (
               <CaseSuiteArchiveButton

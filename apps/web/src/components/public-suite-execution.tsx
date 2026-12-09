@@ -20,6 +20,7 @@ import type {
   PublicSuiteBatch,
   PublicSuiteView,
   PublicSuiteTerminationConfirmation,
+  StartPublicSuiteExecution,
 } from "@autoforge/contracts";
 import { CopyableText } from "./ui/copyable-text";
 import {
@@ -37,6 +38,10 @@ import { useConcurrentModificationFeedback } from "./concurrent-modification-fee
 import { usePublicSuite } from "./use-public-suite";
 import { PublicSuiteEnvironment } from "./public-suite-environment";
 import { ExecutionEnvironmentAddresses } from "./execution-environment-addresses";
+import {
+  ExecutionConcurrencyField,
+  parseExecutionConcurrencyOverride,
+} from "./execution-concurrency-field";
 import { usePlatformNow } from "./platform-time";
 import { ApiClientError, throwApiErrorResponse } from "@/lib/client-api";
 import { createClientIdempotencyKey } from "@/lib/client-idempotency-key";
@@ -57,6 +62,7 @@ export function PublicSuiteExecution({
   const showConcurrentModification = useConcurrentModificationFeedback();
   const [mode, setMode] = useState<"immediate" | "delay">("immediate");
   const [delay, setDelay] = useState<number | null>(60);
+  const [concurrency, setConcurrency] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [stop, setStop] = useState<PublicSuiteBatch | null>(null);
@@ -64,13 +70,14 @@ export function PublicSuiteExecution({
   const [savingEnvironment, setSavingEnvironment] = useState(false);
   const environmentSaving = useRef(false);
   const [unconfirmedRequest, setUnconfirmedRequest] = useState(false);
-  const requestKey = useRef<string | null>(null);
+  const startRequest = useRef<StartPublicSuiteExecution | null>(null);
   const submitting = useRef(false);
   const authenticated = session.status === "authenticated";
   const startActionLabel = mode === "delay" ? "开始倒计时" : "执行任务";
   const endpoint = `/api/v1/public/case-suites/${encodeURIComponent(view.suiteId)}`;
   const query = new URLSearchParams({ PublisherId: view.publisher.id });
   const requestedAddresses = view.environment.change?.addresses ?? view.environmentAddresses;
+  const concurrencyOverride = parseExecutionConcurrencyOverride(concurrency);
   const environmentConflict = view.active.find(
     (batch) =>
       requestedAddresses.length === 0 ||
@@ -103,25 +110,27 @@ export function PublicSuiteExecution({
   }
 
   async function start() {
-    if (submitting.current || environmentSaving.current) return;
+    if (submitting.current || environmentSaving.current || !concurrencyOverride.success) return;
     submitting.current = true;
     setPending(true);
     setError("");
     try {
-      requestKey.current ??= createClientIdempotencyKey();
+      startRequest.current ??= {
+        requestKey: createClientIdempotencyKey(),
+        delaySeconds: mode === "delay" ? (delay ?? 0) : 0,
+        environmentRevision: view.environment.revision,
+        concurrency: concurrencyOverride.data,
+      };
       const response = await fetch(`${endpoint}/executions?${query}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          requestKey: requestKey.current,
-          delaySeconds: mode === "delay" ? delay : 0,
-          environmentRevision: view.environment.revision,
-        }),
+        body: JSON.stringify(startRequest.current),
       });
       if (!response.ok) await throwApiErrorResponse(response, "执行请求失败，请重试。");
       const result = publicSuiteExecutionResultSchema.parse(await response.json());
       setProgressPath(result.progressPath);
-      requestKey.current = null;
+      startRequest.current = null;
+      setConcurrency("");
       setUnconfirmedRequest(false);
       await refresh();
     } catch (cause) {
@@ -129,10 +138,10 @@ export function PublicSuiteExecution({
       await showConcurrentModification(cause);
       if (cause instanceof ApiClientError && cause.status === 401) openLogin();
       // No request was submitted if key generation failed; recovery needs no status fetch.
-      if (requestKey.current) await refresh();
+      if (startRequest.current) await refresh();
       if (cause instanceof ApiClientError && cause.status >= 400 && cause.status < 500)
-        requestKey.current = null;
-      setUnconfirmedRequest(!!requestKey.current);
+        startRequest.current = null;
+      setUnconfirmedRequest(!!startRequest.current);
     } finally {
       submitting.current = false;
       setPending(false);
@@ -218,7 +227,7 @@ export function PublicSuiteExecution({
           </div>
           <div className="mt-6 grid grid-cols-4 gap-6 border-t border-border pt-5">
             <Statistic title="用例总数" value={view.caseCount} />
-            <Statistic title="并发上限" value={view.concurrency} />
+            <Statistic title="任务默认并发" value={view.concurrency} />
             <Statistic
               title="重跑上限"
               value={view.unlimitedRetries ? "无限" : view.retryLimit}
@@ -346,14 +355,16 @@ export function PublicSuiteExecution({
             }
           >
             <div className="grid gap-4">
-              <p className="m-0 text-sm leading-6 text-muted-foreground">
-                {view.active.length
-                  ? "任务正在执行或等待启动，使用不重叠的环境 IP 可同时拉起新批次。"
-                  : "登录后即可执行，无需额外项目权限。"}
-              </p>
+              {view.active.length || !authenticated ? (
+                <p className="m-0 text-sm leading-6 text-muted-foreground">
+                  {view.active.length
+                    ? "任务正在执行或等待启动，使用不重叠的环境 IP 可同时拉起新批次。"
+                    : "登录后即可执行，无需额外项目权限。"}
+                </p>
+              ) : null}
               {!view.executable ? <Alert type="warning" title={view.unavailableReason} /> : null}
-              <Form layout="vertical">
-                <Form.Item label="启动方式" className="!mb-3">
+              <Form layout="vertical" className="grid gap-3">
+                <Form.Item label="启动方式" className="!mb-0">
                   <Select
                     aria-label="启动方式"
                     virtual={false}
@@ -384,6 +395,13 @@ export function PublicSuiteExecution({
                     />
                   </Form.Item>
                 ) : null}
+                <ExecutionConcurrencyField
+                  defaultConcurrency={view.concurrency}
+                  value={concurrency}
+                  invalid={!concurrencyOverride.success}
+                  disabled={!authenticated || pending || unconfirmedRequest || !view.executable}
+                  onChange={setConcurrency}
+                />
               </Form>
               {authenticated ? (
                 <Button
@@ -396,8 +414,9 @@ export function PublicSuiteExecution({
                     pending ||
                     savingEnvironment ||
                     !view.executable ||
-                    !!environmentConflict ||
+                    (!unconfirmedRequest && !!environmentConflict) ||
                     !!refreshError ||
+                    !concurrencyOverride.success ||
                     (mode === "delay" && (!delay || delay < 1 || delay > 604800))
                   }
                   onClick={() => void start()}

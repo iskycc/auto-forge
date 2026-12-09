@@ -1,5 +1,5 @@
-import { redirect } from "next/navigation";
+import { redirectWorkspacePage } from "@/lib/request-workspace-location";
 
-export default function LegacyAnalysisStatisticsPage() {
-  redirect("/case-analysis");
+export default async function LegacyAnalysisStatisticsPage() {
+  return redirectWorkspacePage("/case-analysis");
 }

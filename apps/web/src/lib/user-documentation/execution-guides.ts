@@ -27,7 +27,7 @@ export const executionGuides: readonly DocumentationArticle[] = [
       caption: "先保存重跑策略，再拉起任务。整轮模式逐轮缩小范围，结束后在总结中查看最终结果。",
       nodes: [
         { title: "保存策略", detail: "方式 · 次数 · 结束条件" },
-        { title: "执行首轮", detail: "核对范围与本次 IP" },
+        { title: "执行首轮", detail: "核对范围、本次 IP 与并发" },
         { title: "自动重跑", detail: "重试仍未通过的用例" },
         { title: "查看总结", detail: "核对最终结果与日志" },
       ],
@@ -44,7 +44,7 @@ export const executionGuides: readonly DocumentationArticle[] = [
           {
             title: "核对本次配置",
             detail:
-              "依次核对执行内容、配置和开始时间。任务模式查看“本次执行环境 IP”；单用例模式在执行策略中查看 Adapter 和环境 IP。需要多 IP 时逐项填写。平台统一使用 CoTest Adapter，请在对应版本中准备执行依赖。",
+              "依次核对执行内容、配置和开始时间。任务模式可修改“本次执行环境 IP”和“本次执行并发”；单用例模式在执行策略中查看 Adapter 和环境 IP。需要多 IP 时逐项填写。平台统一使用 CoTest Adapter，请在对应版本中准备执行依赖。",
           },
           {
             title: "提交并观察",
@@ -56,8 +56,11 @@ export const executionGuides: readonly DocumentationArticle[] = [
       {
         id: "concurrency",
         title: "为什么没有达到配置并发",
+        preview: "execution-concurrency",
+        keywords: ["本次执行并发", "临时并发", "基础并发", "任务默认并发"],
         paragraphs: [
-          "任务并发是上限，并不保证每时每刻占满。多个任务共享节点槽位、项目最大在途数及资源保护；“待领取”与“排队中”对应不同等待阶段。",
+          "开始执行时，可以为本次批次填写 1～10,000 的整数作为基础并发，立即和倒计时执行都适用。留空使用任务默认并发，已保存的任务配置继续用于后续执行和计划任务。具有执行权限的用户可以使用此输入框，包括执行锁定的任务。",
+          "批次并发是调度上限。动态重跑并发规则命中后按相应规则派发；多个任务共享节点槽位、项目最大在途数及资源保护。“待领取”与“排队中”对应不同等待阶段。",
           "在执行详情打开“并发诊断”，查看任务额度、节点槽位、CPU／内存约束、资源指标时刻及具体限制原因。不要只比较任务填写的并发数与页面执行中数量。",
         ],
       },
@@ -70,7 +73,7 @@ export const executionGuides: readonly DocumentationArticle[] = [
           {
             title: "打开执行策略",
             detail:
-              "在“用例任务”找到任务并打开详情。在“基本信息与执行策略”设置重试次数和失败重跑方式。修改需要管理用例任务权限，有锁时由锁定人保存。",
+              "在“用例任务”找到任务并打开详情。在“基本信息与执行策略”设置重试次数和失败重跑方式。锁定中的任务由锁定人或其授权的可编辑人保存配置。",
           },
           {
             title: "选择次数和方式",
@@ -152,7 +155,7 @@ export const executionGuides: readonly DocumentationArticle[] = [
       caption: "公开页面可阅读任务信息，执行前必须登录；进展在独立标签页查看。",
       nodes: [
         { title: "打开链接", detail: "检查任务信息" },
-        { title: "登录并核对", detail: "环境 IP 与修改人" },
+        { title: "登录并核对", detail: "环境 IP、修改人与本次并发" },
         { title: "立即或倒计时", detail: "创建执行批次" },
         { title: "跟踪与控制", detail: "进展 · 暂停 · 终止" },
       ],
@@ -176,8 +179,9 @@ export const executionGuides: readonly DocumentationArticle[] = [
               "检查任务名称、版本、用例数量、运行策略和当前活动批次，避免把他人的执行误认为自己的。",
           },
           {
-            title: "确认本次环境",
-            detail: "阅读页面显示的 IP 与最近修改人；需要修改时先使用独立环境 IP 按钮。",
+            title: "确认本次环境和并发",
+            detail:
+              "核对页面显示的 IP 与最近修改人，需要时使用独立按钮修改地址。也可填写“本次执行并发”，它只用于当前提交。提交成功后输入框恢复默认，同一链接的访问者可各自填写。",
           },
           {
             title: "执行或倒计时",
@@ -210,7 +214,7 @@ export const executionGuides: readonly DocumentationArticle[] = [
         id: "jenkins-ai",
         title: "Jenkins 与自动 AI 初析",
         paragraphs: [
-          "本页提供 Jenkins 接入指导和内置插件下载。autoforgeRun 可传入一个或多个本次执行 IP，省略时读取任务默认 IP。Jenkins 参数仅影响它创建的批次，浏览器通过此公开链接修改的共享 IP 继续用于该链接。",
+          "本页提供 Jenkins 接入指导和内置插件下载。autoforgeRun 支持本次执行的环境 IP 列表和基础并发，省略时读取任务默认配置。浏览器修改的共享 IP 用于本公开链接。",
           "任务启用自动 AI 初析时，公开执行按分享人的当前授权检查自动分析能力；实际拉起人仍被记录。模型结论不代表人工已经认领或确认问题。",
           "Jenkins 使用服务账号拉起时，自动初析按平台记录的服务账号创建人授权。创建人停用或权限不足时，执行照常，初析进度会显示原因。",
         ],

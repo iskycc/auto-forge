@@ -12,7 +12,7 @@ import type {
   FailureAnalysisSheetPage,
 } from "@autoforge/contracts";
 import { ArrowLeft, SearchCheck } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceLink as Link } from "./workspace-navigation";
 import { useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Tabs } from "./ui/tabs";

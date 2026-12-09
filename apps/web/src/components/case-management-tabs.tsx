@@ -7,25 +7,29 @@ import { LinkButton } from "@/components/ui/link-button";
 import { Tabs } from "./ui/tabs";
 import { TabContent } from "./ui/tab-content";
 import { useState, type MouseEvent, type ReactNode } from "react";
+import { useSearchParams } from "next/navigation";
+import { updateDirectoryLocation } from "@/lib/directory-location";
+import { inheritWorkspaceHref } from "@/lib/workspace-location";
+import { useWorkspaceScope } from "./workspace-navigation";
 
 type CaseManagementTab = "testng" | "ddt";
 
 export function CaseManagementTabs({
   canImport,
   ddtContent,
-  initialTab,
   scopeContent,
   testngContent,
 }: {
   canImport: boolean;
   ddtContent: ReactNode;
-  initialTab: CaseManagementTab;
   scopeContent: ReactNode;
   testngContent: ReactNode;
 }) {
-  const [activeTab, setActiveTab] = useState(initialTab);
+  const parameters = useSearchParams();
+  const scope = useWorkspaceScope();
+  const activeTab = parameters.get("tab") === "ddt" ? "ddt" : "testng";
   const [visitedTabs, setVisitedTabs] = useState<Set<CaseManagementTab>>(
-    () => new Set([initialTab]),
+    () => new Set([activeTab]),
   );
 
   function activateTab(event: MouseEvent<HTMLAnchorElement>, tab: CaseManagementTab): void {
@@ -39,8 +43,14 @@ export function CaseManagementTabs({
 
   function changeTab(tab: CaseManagementTab): void {
     if (tab === activeTab) return;
-    setActiveTab(tab);
-    setVisitedTabs((current) => new Set([...current, tab]));
+    setVisitedTabs((current) => new Set([...current, activeTab, tab]));
+    updateDirectoryLocation({ tab }, "push");
+  }
+
+  function tabHref(tab: CaseManagementTab): string {
+    const query = new URLSearchParams(parameters.toString());
+    query.set("tab", tab);
+    return inheritWorkspaceHref(`/cases?${query}`, scope);
   }
 
   return (
@@ -86,7 +96,7 @@ export function CaseManagementTabs({
                     "inline-flex items-center gap-2",
                     activeTab === "testng" && "active",
                   )}
-                  href="/cases?tab=testng"
+                  href={tabHref("testng")}
                   onClick={(event) => activateTab(event, "testng")}
                 >
                   <FileArchive size={17} aria-hidden="true" /> TestNG 用例
@@ -99,7 +109,7 @@ export function CaseManagementTabs({
                 <a
                   aria-current={activeTab === "ddt" ? "page" : undefined}
                   className={cn("inline-flex items-center gap-2", activeTab === "ddt" && "active")}
-                  href="/cases?tab=ddt"
+                  href={tabHref("ddt")}
                   onClick={(event) => activateTab(event, "ddt")}
                 >
                   <DatabaseZap size={17} aria-hidden="true" /> DDT 管理
@@ -114,10 +124,10 @@ export function CaseManagementTabs({
         {activeTab === "testng" ? scopeContent : null}
 
         <section aria-label="TestNG 用例" hidden={activeTab !== "testng"} id="testng-case-panel">
-          {visitedTabs.has("testng") ? testngContent : null}
+          {visitedTabs.has("testng") || activeTab === "testng" ? testngContent : null}
         </section>
         <section aria-label="DDT 管理" hidden={activeTab !== "ddt"} id="ddt-case-panel">
-          {visitedTabs.has("ddt") ? ddtContent : null}
+          {visitedTabs.has("ddt") || activeTab === "ddt" ? ddtContent : null}
         </section>
       </TabContent>
     </>

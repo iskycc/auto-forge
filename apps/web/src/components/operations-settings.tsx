@@ -1,4 +1,5 @@
 "use client";
+import { WorkspaceFilterFields } from "@/components/workspace-navigation";
 import { EmptyState } from "@/components/ui/empty-state";
 
 import { Badge } from "@/components/ui/badge";
@@ -484,6 +485,7 @@ export function OperationsSettings({
             </Notice>
           ) : null}
           <form className={cn("management-toolbar", uiPatterns["management-toolbar"])} method="get">
+            <WorkspaceFilterFields />
             <input type="hidden" name="section" value="accounts" />
             <label>
               搜索账号

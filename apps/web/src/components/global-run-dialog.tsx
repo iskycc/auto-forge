@@ -2,6 +2,10 @@
 import { EnvironmentAddressesField } from "./environment-addresses-dialog";
 import { SuiteExecutionEnvironment } from "./suite-execution-environment";
 import {
+  ExecutionConcurrencyField,
+  parseExecutionConcurrencyOverride,
+} from "./execution-concurrency-field";
+import {
   consumeSuiteExecutionEnvironment,
   useSuiteExecutionEnvironment,
 } from "@/lib/suite-execution-environment";
@@ -140,6 +144,7 @@ export function GlobalRunDialog({
   const [error, setError] = useState("");
   const [runKind, setRunKind] = useState<RunKind>("suite");
   const [suiteId, setSuiteId] = useState("");
+  const [suiteConcurrency, setSuiteConcurrency] = useState("");
   const [caseDefinitionId, setCaseDefinitionId] = useState("");
   const [ddtCase, setDdtCase] = useState<DdtCaseSummary>();
   const openRequest = useRef(0);
@@ -170,6 +175,7 @@ export function GlobalRunDialog({
 
   const selectedSuite = options?.suites.find((suite) => suite.id === suiteId);
   const suiteEnvironment = useSuiteExecutionEnvironment(userId, suiteId);
+  const suiteConcurrencyOverride = parseExecutionConcurrencyOverride(suiteConcurrency);
   const selectedCase = options?.cases.find((definition) => definition.id === caseDefinitionId);
   const suiteExecutionResourceConfigured = selectedSuite
     ? suiteHasExecutionResource(selectedSuite, options)
@@ -196,6 +202,7 @@ export function GlobalRunDialog({
       const request = ++openRequest.current;
       setProjectOptions(undefined);
       setSuiteId("");
+      setSuiteConcurrency("");
       setCaseDefinitionId("");
       setDdtCase(requestedDdtCase);
 
@@ -339,6 +346,7 @@ export function GlobalRunDialog({
       setError("任务尚未配置有效执行资源，请先编辑任务。");
       return;
     }
+    if (runKind === "suite" && !suiteConcurrencyOverride.success) return;
     if (runKind === "case" && runnerSelectionKind === "runners" && runnerIds.length === 0) {
       setError("请至少选择一台执行机。");
       return;
@@ -362,6 +370,7 @@ export function GlobalRunDialog({
         const requestBody = {
           suiteId,
           delaySeconds: configuredDelaySeconds,
+          concurrency: suiteConcurrencyOverride.data,
           ...(selectedSuite && suiteEnvironment.addresses
             ? { environmentAddresses: [...suiteEnvironment.addresses] }
             : {}),
@@ -502,6 +511,7 @@ export function GlobalRunDialog({
                         onChange={(event) => {
                           const selectedId = event.target.value;
                           setSuiteId(selectedId);
+                          setSuiteConcurrency("");
                           rememberedSuites.current.set(optionsPreferenceKey, selectedId);
                           writeExecutionSuitePreference(
                             () => window.localStorage,
@@ -590,7 +600,7 @@ export function GlobalRunDialog({
                       <span>✓</span>
                       <div>
                         <h3>使用任务配置直接执行</h3>
-                        <p>执行资源与重试策略读取任务当前版本，环境 IP 可仅对本次执行调整。</p>
+                        <p>执行资源和重试策略使用任务配置。本次执行可调整环境 IP 和基础并发。</p>
                       </div>
                     </div>
                     {selectedSuite ? (
@@ -649,12 +659,23 @@ export function GlobalRunDialog({
                             </dd>
                           </div>
                         </dl>
-                        <SuiteExecutionEnvironment
-                          timing="current"
-                          suite={selectedSuite}
-                          userId={userId}
-                          canExecute={!submitting}
-                        />
+                        <div className="grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3">
+                          <SuiteExecutionEnvironment
+                            timing="current"
+                            suite={selectedSuite}
+                            userId={userId}
+                            canExecute={!submitting}
+                          />
+                          <div className="rounded-xl border border-border bg-card p-4">
+                            <ExecutionConcurrencyField
+                              defaultConcurrency={selectedSuite.policy.concurrency}
+                              value={suiteConcurrency}
+                              invalid={!suiteConcurrencyOverride.success}
+                              disabled={submitting}
+                              onChange={setSuiteConcurrency}
+                            />
+                          </div>
+                        </div>
                       </>
                     ) : (
                       <Notice
@@ -1033,7 +1054,8 @@ export function GlobalRunDialog({
                   disabled={
                     submitting ||
                     loading ||
-                    (runKind === "suite" && !suiteExecutionResourceConfigured) ||
+                    (runKind === "suite" &&
+                      (!suiteExecutionResourceConfigured || !suiteConcurrencyOverride.success)) ||
                     (runKind === "case" && !caseDefinitionId)
                   }
                   type="submit"
@@ -1186,7 +1208,7 @@ const globalRunDialogStyles = {
     "col-span-full grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 border-t border-border pt-3 text-info [&_span]:grid [&_small]:text-xs [&_small]:text-muted-foreground [&_strong]:text-sm [&_strong]:text-foreground [&_em]:rounded-md [&_em]:bg-info/10 [&_em]:px-2 [&_em]:py-1 [&_em]:text-xs [&_em]:not-italic [&_em]:font-semibold [&_em]:whitespace-nowrap",
   "delay-time-fields": "grid grid-cols-2 gap-2",
   "execution-config-summary":
-    "grid grid-cols-2 gap-3 m-0 [&_>_div]:min-w-0 [&_>_div]:border [&_>_div]:border-solid [&_>_div]:border-border [&_>_div]:rounded-lg [&_>_div]:p-3 [&_>_div]:bg-muted [&_dt]:text-muted-foreground [&_dt]:text-sm [&_dd]:[margin:4px_0_0] [&_dd]:font-semibold [&_dd]:[overflow-wrap:anywhere]",
+    "grid grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))] gap-3 m-0 [&_>_div]:min-w-0 [&_>_div]:border [&_>_div]:border-solid [&_>_div]:border-border [&_>_div]:rounded-lg [&_>_div]:p-3 [&_>_div]:bg-muted [&_dt]:text-muted-foreground [&_dt]:text-sm [&_dd]:[margin:4px_0_0] [&_dd]:font-semibold [&_dd]:[overflow-wrap:anywhere]",
   // The fixed frame must not scroll when focus moves; only the form body owns scrolling.
   "global-run-dialog":
     "flex w-[min(900px,_calc(100dvw_-_36px))] h-[min(760px,_calc(100dvh_-_36px))] min-h-0 max-h-[calc(100dvh_-_36px)] flex-col overflow-clip border border-solid border-border rounded-xl bg-card shadow-lg",

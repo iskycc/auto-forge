@@ -15,11 +15,12 @@ export async function GET(request: Request, { params }: { params: Promise<{ suit
     const input = querySchema.parse(Object.fromEntries(new URL(request.url).searchParams));
     const services = await getPlatformServices();
     const { suiteId } = await params;
-    const result = await services.caseSuites.listMemberChanges(
+    const suite = await services.caseSuites.getAuthorizedSummary(
       suiteId,
-      input,
-      services.identityAccess.projectScope(identity, "case_suite.read"),
+      identity,
+      "case_suite.read",
     );
+    const result = await services.caseSuites.listMemberChanges(suiteId, input, [suite.projectId]);
     return Response.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (cause) {
     return apiErrorResponse(cause);

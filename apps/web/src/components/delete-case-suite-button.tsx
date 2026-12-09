@@ -1,4 +1,6 @@
 "use client";
+import { inheritWorkspaceHref } from "@/lib/workspace-location";
+import { useWorkspaceScope } from "./workspace-navigation";
 
 import { Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -29,6 +31,7 @@ export function DeleteCaseSuiteButton({
   onDeleted?: () => void;
 }) {
   const router = useRouter();
+  const scope = useWorkspaceScope();
   const toast = useToast();
   const showConcurrentModification = useConcurrentModificationFeedback();
   const [open, setOpen] = useState(false);
@@ -51,7 +54,7 @@ export function DeleteCaseSuiteButton({
       setOpen(false);
       toast.success("任务已删除，历史执行记录已保留。");
       if (onDeleted) onDeleted();
-      else router.replace("/case-suites");
+      else router.replace(inheritWorkspaceHref("/case-suites", scope));
       router.refresh();
     } catch (error) {
       if (isConcurrentModificationError(error)) {

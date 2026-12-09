@@ -386,7 +386,9 @@ test("configuration conflicts, diagnostics and retention controls remain observa
     ).toBe(true);
     await expectUiIntegrity(page);
     await batchLink.click();
-    await expect(page).toHaveURL(`/run-batches/${encodeURIComponent(SQLITE_FIXTURE_BATCH_ID)}`);
+    await expect(page).toHaveURL(
+      (url) => url.pathname === `/run-batches/${encodeURIComponent(SQLITE_FIXTURE_BATCH_ID)}`,
+    );
     await expect(
       page.getByText(`批次 #${SQLITE_FIXTURE_BATCH_SEQUENCE_NUMBER}`, { exact: false }).first(),
     ).toBeVisible();

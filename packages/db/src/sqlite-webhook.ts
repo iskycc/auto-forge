@@ -1,3 +1,4 @@
+import { caseSuiteWriteState, type StoredCaseSuiteWriteState } from "./case-suite-lock-editors";
 import {
   retrySqliteWriteTransaction,
   retrySqliteLockContention,
@@ -197,12 +198,12 @@ export class SqliteWebhookRepository implements WebhookRepository {
       if (projectClause.denied) throw new DomainError("CASE_SUITE_NOT_FOUND", "任务不存在。");
       const suite = this.handle.client
         .prepare(
-          `SELECT project_id, status, locked_by FROM case_suites WHERE id = ?${projectClause.sql}`,
+          `SELECT project_id, status, locked_by, lock_editors_json FROM case_suites WHERE id = ?${projectClause.sql}`,
         )
         .get(input.suiteId, ...projectClause.parameters) as
-        { project_id: string; status: "active" | "archived"; locked_by: string | null } | undefined;
+        (StoredCaseSuiteWriteState & { project_id: string }) | undefined;
       if (!suite) throw new DomainError("CASE_SUITE_NOT_FOUND", "任务不存在。");
-      assertCaseSuiteEditable({ ...suite, lockedBy: suite.locked_by }, input.actorId);
+      assertCaseSuiteEditable(caseSuiteWriteState(suite), input.actorId);
       const uniqueWebhookIds = [...new Set(input.webhookIds)];
       if (uniqueWebhookIds.length > 0) {
         const placeholders = uniqueWebhookIds.map(() => "?").join(", ");

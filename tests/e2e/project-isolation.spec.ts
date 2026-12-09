@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { zipSync } from "fflate";
+import { mkdir } from "node:fs/promises";
+import { resolve } from "node:path";
 
 import { buildClassFile } from "../../packages/testng-discovery/test/class-fixture";
 import { freshRunnerBootstrapToken } from "./support/runner-bootstrap";
@@ -12,6 +14,7 @@ import {
   uniqueName,
 } from "./support/session";
 import { configureTaskExecution, createTaskRun } from "./support/task-execution";
+import { expectUiIntegrity } from "./support/ui-guard";
 
 const testngRunnerCapabilities = [
   "executor:testng-v1",
@@ -23,6 +26,158 @@ const testngRunnerCapabilities = [
 ];
 
 const VIEWER_ROLE_ID = "00000000-0000-7000-8100-000000000005";
+
+test("workspace links restore the task configuration and hierarchy across accounts", async ({
+  page,
+  browser,
+}, testInfo) => {
+  await ensureAdministrator(page);
+  const suffix = uniqueName("workspace-location");
+  const project = await createProject(page, "项目 " + suffix, suffix);
+  const otherProject = await createProject(page, "其他项目 " + suffix, `other-${suffix}`);
+  const versionName = "链接指定版本";
+  const stageName = "链接指定阶段";
+  const version = await browserJson<{ id: string }>(
+    page,
+    `/api/v1/projects/${project.id}/versions`,
+    {
+      method: "POST",
+      body: { name: versionName },
+    },
+  );
+  expect(version.status).toBe(201);
+  const stage = await browserJson<{ id: string }>(
+    page,
+    `/api/v1/projects/${project.id}/versions/${version.body.id}/stages`,
+    { method: "POST", body: { name: stageName } },
+  );
+  expect(stage.status).toBe(201);
+  const scope = {
+    projectId: project.id,
+    projectVersionId: version.body.id,
+    testStageId: stage.body.id,
+  };
+  const suiteName = "链接定位的用例任务";
+  const suite = await browserJson<{ id: string }>(page, "/api/v1/case-suites", {
+    method: "POST",
+    body: {
+      projectId: scope.projectId,
+      projectVersionId: scope.projectVersionId,
+      name: suiteName,
+      adapter: {
+        enabled: true,
+        suiteName: project.name,
+        testName: `${versionName} - ${stageName}`,
+      },
+    },
+  });
+  expect(suite.status).toBe(201);
+  const hiddenName = "无权限的用例任务";
+  const hiddenSuite = await browserJson<{ id: string }>(page, "/api/v1/case-suites", {
+    method: "POST",
+    body: {
+      projectId: otherProject.id,
+      projectVersionId: otherProject.versionId,
+      name: hiddenName,
+    },
+  });
+  expect(hiddenSuite.status).toBe(201);
+  const username = uniqueName("workspace-viewer");
+  const password = "Workspace!Viewer123";
+  const member = await createUser(page, username, password);
+  expect(
+    (
+      await browserJson(page, `/api/v1/users/${member.id}/project-roles`, {
+        method: "POST",
+        body: { projectId: project.id, roleId: VIEWER_ROLE_ID },
+      })
+    ).status,
+  ).toBe(204);
+
+  await selectProjectContext(page, otherProject.id, otherProject.versionId, otherProject.stageId);
+  await page.goto(`/case-suites?${new URLSearchParams(scope)}`);
+  const task = page.getByRole("link", { name: new RegExp(suiteName) });
+  await expect(task).toBeVisible();
+  await expect(page.getByRole("heading", { name: hiddenName, exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "当前项目版本" })).toContainText(versionName);
+  await expect(page.getByRole("button", { name: "当前测试阶段" })).toContainText(stageName);
+  await page.getByRole("button", { name: "当前项目版本" }).click();
+  await page.getByRole("option", { name: `${project.name} version`, exact: true }).click();
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get("projectVersionId") === project.versionId,
+  );
+  await expect(task).toHaveCount(0);
+  await page.goBack();
+  await expect(task).toBeVisible();
+  await expect(page.getByRole("button", { name: "当前项目版本" })).toContainText(versionName);
+  await task.click();
+  const configuration = page.getByRole("link", { name: "任务配置", exact: true });
+  const link = (await configuration.getAttribute("href"))!;
+  const address = new URL(link, page.url());
+  expect(address.pathname).toBe(`/case-suites/${suite.body.id}`);
+  expect(Object.fromEntries(address.searchParams)).toMatchObject({ ...scope, section: "settings" });
+  await configuration.click();
+  await expect(page).toHaveURL(address.href);
+  await expect(page.locator("#suite-settings")).toBeInViewport();
+  await expect(
+    page.locator("#suite-settings").getByRole("button", { name: "保存修改" }),
+  ).toBeVisible();
+
+  const screenshots = process.env.AUTOFORGE_UI_SCREENSHOT_DIR ?? testInfo.outputPath("screenshots");
+  await mkdir(screenshots, { recursive: true });
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await page.reload();
+    await expect(page.locator("#suite-settings")).toBeInViewport();
+    // The form's native bridge and Ant styles settle together when its controls hydrate.
+    await expect(
+      page.locator("#suite-settings").getByRole("button", { name: "保存修改" }),
+    ).toBeEnabled();
+    await expectUiIntegrity(page);
+    await page.screenshot({
+      path: resolve(screenshots, `workspace-task-link-${width}.png`),
+      animations: "disabled",
+    });
+  }
+
+  const reader = await browser.newContext();
+  try {
+    const opened = await reader.newPage();
+    await opened.goto(address.href);
+    const submit = opened.getByRole("button", { name: "登录", exact: true });
+    await expect(submit).toBeVisible();
+    await opened.getByLabel("用户名", { exact: true }).fill(username);
+    await opened.getByLabel("密码", { exact: true }).fill(password);
+    await submit.click();
+    await expect(opened).toHaveURL(address.href);
+    await expect(opened.locator("#suite-settings")).toBeInViewport();
+    await expect(opened.getByRole("button", { name: "当前项目版本" })).toContainText(versionName);
+    await expect(
+      opened.locator("#suite-settings").getByRole("button", { name: "保存修改" }),
+    ).toHaveCount(0);
+    await expect(opened.getByRole("link", { name: "添加普通用例", exact: true })).toHaveCount(0);
+    await opened.goto(`/case-suites/${hiddenSuite.body.id}?section=settings`);
+    await expect(opened.getByRole("heading", { name: "页面不存在" })).toBeVisible();
+    await expect(opened.getByRole("heading", { name: hiddenName })).toHaveCount(0);
+  } finally {
+    await reader.close();
+  }
+
+  await registerRunner(page, suffix);
+  await page.reload();
+  const editor = page.locator("#suite-settings");
+  await editor.getByRole("checkbox", { name: new RegExp(`Isolation Runner ${suffix}`) }).check();
+  await editor.locator('select[name="projectVersionId"]').selectOption(project.versionId);
+  await editor.getByRole("button", { name: "保存修改" }).click();
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === address.pathname &&
+      url.searchParams.get("projectVersionId") === project.versionId &&
+      url.searchParams.get("testStageId") === project.stageId &&
+      url.searchParams.get("section") === "settings",
+  );
+  await expect(editor.locator('select[name="projectVersionId"]')).toHaveValue(project.versionId);
+});
 
 test("project member cannot observe another project's assets through pages or direct IDs", async ({
   page,

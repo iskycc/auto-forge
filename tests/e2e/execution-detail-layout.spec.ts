@@ -247,7 +247,10 @@ test("console and anonymous execution overviews isolate full-screen case details
         await expect(target.locator(".round-row-actions")).toHaveCount(1);
         await workspace.getByRole("textbox", { name: "按名称搜索用例", exact: true }).fill("");
         await expect(target.locator(".round-row-actions")).toHaveCount(5);
-        expect(target.url()).toBe(overviewUrl);
+        await expect(target).toHaveURL((url) => url.searchParams.get("details") === "1");
+        expect(new URL(target.url()).searchParams.get("round")).toBe(
+          new URL(overviewUrl).searchParams.get("round"),
+        );
         expect(await charts.innerText()).toBe(overviewText);
         if (access === "anonymous") {
           await expect(
@@ -316,6 +319,18 @@ test("console and anonymous execution overviews isolate full-screen case details
         await aborted;
         releaseRequest();
         await target.unroute(pendingUrl);
+        if (theme === "light") {
+          await openExecutionCaseDetails(target);
+          await workspace.locator('select[aria-label="按状态筛选"]').selectOption("failed");
+          await expect(target).toHaveURL(
+            (url) => url.searchParams.get("detailStatus") === "failed",
+          );
+          await target.reload();
+          await expect(workspace).toBeVisible();
+          await expect(workspace.locator('select[aria-label="按状态筛选"]')).toHaveValue("failed");
+          await expect(target.locator(".round-row-actions")).toHaveCount(4);
+          await closeExecutionCaseDetails(target);
+        }
       }
       expect(errors).toEqual([]);
     }

@@ -1959,7 +1959,7 @@ test("dependency import opens the scoped Jenkins quick guide with a downloadable
         .click();
       await expect(dialog).toHaveCount(0);
       await expect(entry).toBeFocused();
-      await expect(page).toHaveURL(/\/settings\/projects$/);
+      await expect(page).toHaveURL((url) => url.pathname === "/settings/projects");
     }
   }
   await page
@@ -4250,7 +4250,7 @@ test("imported case selection keeps counts compact before adding to a task", asy
   await page.keyboard.press("Enter");
   await expect(pane.locator(".case-tree-case")).toHaveCount(8);
   await pane.getByRole("link", { name: "查看 Selection0Test 详情", exact: true }).click();
-  await expect(page).toHaveURL(/\/cases\/[^/?]+$/u);
+  await expect(page).toHaveURL((url) => /^\/cases\/[^/]+$/u.test(url.pathname));
 });
 
 test("task execution shortcuts preselect the clicked task and preserve desktop layouts", async ({

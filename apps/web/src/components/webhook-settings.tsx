@@ -1,4 +1,5 @@
 "use client";
+import { WorkspaceFilterFields } from "@/components/workspace-navigation";
 import { Badge } from "@/components/ui/badge";
 
 import { LoadingIcon } from "@/components/ui/loading-icon";
@@ -374,6 +375,7 @@ export function WebhookSettings({
           </span>
         </div>
         <form className={cn("management-toolbar", uiPatterns["management-toolbar"])} method="get">
+          <WorkspaceFilterFields />
           <Select
             name="webhookId"
             aria-label="投递端点"

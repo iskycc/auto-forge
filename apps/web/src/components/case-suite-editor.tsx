@@ -1,4 +1,5 @@
 "use client";
+import { relativeLocation, workspaceHref } from "@/lib/workspace-location";
 import { EnvironmentAddressesField } from "./environment-addresses-dialog";
 import { Checkbox } from "antd";
 import { CaseSuiteRetryFields } from "./case-suite-retry-fields";
@@ -84,6 +85,8 @@ export function CaseSuiteEditor({
   projectName,
   selectedTestStageId,
   canManage,
+  canManageLifecycle,
+  canUseProjectSettings,
 }: {
   suite: CaseSuite;
   runners: Runner[];
@@ -92,6 +95,8 @@ export function CaseSuiteEditor({
   projectName: string;
   selectedTestStageId: string | undefined;
   canManage: boolean;
+  canManageLifecycle: boolean;
+  canUseProjectSettings: boolean;
 }) {
   const router = useRouter();
   const { revision, acceptMutation } = useCaseSuiteRevision();
@@ -193,7 +198,7 @@ export function CaseSuiteEditor({
           name: form.get("name"),
           description: form.get("description"),
           enabled: form.get("enabled") === "on",
-          archived: form.get("archived") === "on",
+          ...(canManageLifecycle ? { archived: form.get("archived") === "on" } : {}),
           policy: {
             aiAnalysisAfterCompletion: form.get("aiAnalysisAfterCompletion") === "on",
             executor: form.get("executor"),
@@ -212,7 +217,9 @@ export function CaseSuiteEditor({
             queueTimeoutMs: Math.round(Number(form.get("queueTimeoutMinutes")) * 60_000),
             claimTimeoutMs: Math.round(Number(form.get("claimTimeoutMinutes")) * 60_000),
             uploadTimeoutMs: Math.round(Number(form.get("uploadTimeoutMinutes")) * 60_000),
-            projectVersionId: String(form.get("projectVersionId") ?? ""),
+            ...(canUseProjectSettings
+              ? { projectVersionId: String(form.get("projectVersionId") ?? "") }
+              : {}),
             runnerIds: runnerSelectionKind === "runners" ? runnerIds : [],
             runnerGroupId:
               runnerSelectionKind === "group" ? String(form.get("runnerGroupId") ?? "") : "",
@@ -243,7 +250,15 @@ export function CaseSuiteEditor({
       setRecoveryInspections({});
       setDirty(false);
       toast.success("用例任务已更新，配置已保存并立即用于后续批次。");
-      router.refresh();
+      if (savedSuite.policy.projectVersionId !== suite.policy.projectVersionId) {
+        router.replace(
+          workspaceHref(relativeLocation(new URL(window.location.href)), {
+            projectId: savedSuite.projectId,
+            projectVersionId: savedSuite.policy.projectVersionId,
+          }),
+          { scroll: false },
+        );
+      } else router.refresh();
     } catch (caught) {
       if (await showConcurrentModification(caught)) return;
       setError(caught instanceof Error ? caught.message : "更新用例任务失败。");
@@ -347,7 +362,7 @@ export function CaseSuiteEditor({
           <span className={cn("eyebrow", uiPatterns["eyebrow"])}>任务设置</span>
           <h2>基本信息与执行策略</h2>
         </div>
-        {canManage && !archived ? (
+        {canManageLifecycle && !archived ? (
           <CaseSuiteArchiveButton suite={{ ...suite, revision }} onChanged={acceptArchiveChange} />
         ) : null}
       </div>
@@ -355,7 +370,7 @@ export function CaseSuiteEditor({
         <Notice tone="info">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span>任务已归档，用例和配置只读。恢复任务后可继续修改。</span>
-            {canManage ? (
+            {canManageLifecycle ? (
               <CaseSuiteArchiveButton
                 suite={{ ...suite, revision }}
                 onChanged={acceptArchiveChange}
@@ -821,24 +836,26 @@ export function CaseSuiteEditor({
                           <Copy size={14} />
                           复用密钥
                         </Button>
-                        <Button
-                          aria-label={`测试恢复步骤 ${index + 1} Jenkins 配置`}
-                          disabled={
-                            !rule.jenkinsJobUrl ||
-                            (!rule.apiKey && !rule.apiKeyConfigured && !rule.apiKeySource) ||
-                            inspectingRecoveryRuleId !== null
-                          }
-                          size="compact"
-                          type="button"
-                          onClick={() => void inspectRecoveryConfiguration(rule)}
-                        >
-                          {inspectingRecoveryRuleId === rule.id ? (
-                            <LoadingIcon size={14} />
-                          ) : (
-                            <CircleCheck size={14} />
-                          )}
-                          测试配置
-                        </Button>
+                        {canUseProjectSettings ? (
+                          <Button
+                            aria-label={`测试恢复步骤 ${index + 1} Jenkins 配置`}
+                            disabled={
+                              !rule.jenkinsJobUrl ||
+                              (!rule.apiKey && !rule.apiKeyConfigured && !rule.apiKeySource) ||
+                              inspectingRecoveryRuleId !== null
+                            }
+                            size="compact"
+                            type="button"
+                            onClick={() => void inspectRecoveryConfiguration(rule)}
+                          >
+                            {inspectingRecoveryRuleId === rule.id ? (
+                              <LoadingIcon size={14} />
+                            ) : (
+                              <CircleCheck size={14} />
+                            )}
+                            测试配置
+                          </Button>
+                        ) : null}
                         <Button
                           aria-label={`删除恢复步骤 ${index + 1}`}
                           size="compact"
@@ -914,6 +931,7 @@ export function CaseSuiteEditor({
                 name="projectVersionId"
                 value={selectedProjectVersionId}
                 onChange={(event) => setSelectedProjectVersionId(event.target.value)}
+                disabled={!canUseProjectSettings}
                 required
               >
                 {selectableProjectVersions.length === 0 ? (
@@ -1066,15 +1084,17 @@ export function CaseSuiteEditor({
               <Input name="enabled" type="checkbox" defaultChecked={suite.enabled} />
               启用（停用后不能创建新批次，在途批次继续）
             </label>
-            <label className={cn("checkbox-field", uiPatterns["checkbox-field"])}>
-              <Input
-                key={suite.status}
-                name="archived"
-                type="checkbox"
-                defaultChecked={suite.status === "archived"}
-              />
-              归档（保留历史记录，锁定用例和配置）
-            </label>
+            {canManageLifecycle ? (
+              <label className={cn("checkbox-field", uiPatterns["checkbox-field"])}>
+                <Input
+                  key={suite.status}
+                  name="archived"
+                  type="checkbox"
+                  defaultChecked={suite.status === "archived"}
+                />
+                归档（保留历史记录，锁定用例和配置）
+              </label>
+            ) : null}
             {!archived && canManage ? (
               <div
                 className={cn(
@@ -1104,21 +1124,23 @@ export function CaseSuiteEditor({
             ) : null}
           </form>
         </fieldset>
-        <fieldset
-          disabled={!canManage || pending}
-          className="suite-secondary-actions m-0 flex min-w-0 flex-wrap items-center gap-2 border-0 p-0"
-        >
-          <Button
-            onClick={() => {
-              setCopyError(null);
-              setCopyOpen(true);
-            }}
-            type="button"
+        {canManageLifecycle ? (
+          <fieldset
+            disabled={pending}
+            className="suite-secondary-actions m-0 flex min-w-0 flex-wrap items-center gap-2 border-0 p-0"
           >
-            <Copy size={15} /> 复制任务
-          </Button>
-          <DeleteCaseSuiteButton suiteId={suite.id} suiteName={suite.name} revision={revision} />
-        </fieldset>
+            <Button
+              onClick={() => {
+                setCopyError(null);
+                setCopyOpen(true);
+              }}
+              type="button"
+            >
+              <Copy size={15} /> 复制任务
+            </Button>
+            <DeleteCaseSuiteButton suiteId={suite.id} suiteName={suite.name} revision={revision} />
+          </fieldset>
+        ) : null}
         <ActionDialog
           description="复制已保存的任务配置，可选择是否包含用例；历史执行记录不会复制。"
           onClose={() => !copying && setCopyOpen(false)}
@@ -1178,6 +1200,7 @@ export function CaseSuiteEditor({
       {credentialTargetRuleId ? (
         <RoundRecoveryCredentialDialog
           suiteId={suite.id}
+          allowOtherTasks={canUseProjectSettings}
           localChoices={roundRecoveryRules
             .filter((candidate) =>
               canReuseRecoveryCredential(

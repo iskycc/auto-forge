@@ -98,6 +98,7 @@ const actionsByCategory = {
   suite: {
     "case_suite.create": "创建用例任务",
     "case_suite.update": "修改用例任务",
+    "case_suite.lock_editors_update": "修改任务可编辑人",
     "case_suite.delete": "删除用例任务",
     "case_suite.copy": "复制用例任务",
     "case_suite.create_from_failures": "以未通过用例创建任务",

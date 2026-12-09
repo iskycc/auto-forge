@@ -16,7 +16,12 @@ import {
   selectedProjectHierarchy,
   selectedProjectId,
 } from "@/lib/selected-project";
-import { hasPermission, projectIdsForPermission } from "@autoforge/domain";
+import {
+  canEditCaseSuiteLock,
+  hasCaseSuitePermission,
+  hasPermission,
+  projectIdsForPermission,
+} from "@autoforge/domain";
 
 export const dynamic = "force-dynamic";
 
@@ -35,7 +40,6 @@ function single(value: string | string[] | undefined): string | undefined {
 export default async function CasesPage({ searchParams }: CasesPageProps) {
   const { identity } = await requirePageProjectScope("case.read");
   const parameters = await searchParams;
-  const activeTab = single(parameters.tab) === "ddt" ? "ddt" : "testng";
   const services = await getPlatformServices();
   const projects = await services.identities
     .listProjects(selectableProjectIds(identity))
@@ -84,7 +88,13 @@ export default async function CasesPage({ searchParams }: CasesPageProps) {
       suites.unshift(target);
   }
   const editableSuites = suites.filter(
-    (suite) => !suite.lockedBy || suite.lockedBy === identity.user.id,
+    (suite) =>
+      hasCaseSuitePermission(identity, suite, "case_suite.manage") &&
+      canEditCaseSuiteLock(suite, identity.user.id),
+  );
+  const canEditAnySuite = Boolean(
+    projectId &&
+    (hasPermission(identity, "case_suite.manage", projectId) || editableSuites.length > 0),
   );
   const directoryManifest = directoryProjection?.generation
     ? caseDirectoryManifestSchema.parse(directoryProjection.payload)
@@ -118,10 +128,7 @@ export default async function CasesPage({ searchParams }: CasesPageProps) {
                 caseManagementProjectIds === undefined ||
                 caseManagementProjectIds.includes(projectId)
               }
-              canManageSuites={
-                suiteManagementProjectIds === undefined ||
-                suiteManagementProjectIds.includes(projectId)
-              }
+              canManageSuites={canEditAnySuite}
               suites={editableSuites.map((suite) => ({ id: suite.id, name: suite.name }))}
             />
           ) : (
@@ -149,7 +156,6 @@ export default async function CasesPage({ searchParams }: CasesPageProps) {
             </Card>
           )
         }
-        initialTab={activeTab}
         scopeContent={
           <Card
             as="section"
@@ -191,7 +197,7 @@ export default async function CasesPage({ searchParams }: CasesPageProps) {
               canImport={canImport}
               suites={editableSuites}
               caseManagementProjectIds={caseManagementProjectIds}
-              suiteManagementProjectIds={suiteManagementProjectIds}
+              suiteManagementProjectIds={canEditAnySuite ? [projectId!] : suiteManagementProjectIds}
             />
           ) : (
             <Card

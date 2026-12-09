@@ -3,6 +3,8 @@ import Link from "next/link";
 import { useRef } from "react";
 import { Tabs } from "./ui/tabs";
 import { NavigationPendingIndicator } from "./navigation-pending-indicator";
+import { inheritWorkspaceHref } from "@/lib/workspace-location";
+import { useWorkspaceScope } from "./workspace-navigation";
 
 export type SectionTab = {
   href: string;
@@ -12,12 +14,14 @@ export type SectionTab = {
 
 export function SectionTabs({ label, tabs }: { label: string; tabs: SectionTab[] }) {
   const navigationRef = useRef<HTMLElement>(null);
+  const scope = useWorkspaceScope();
+  const scopedTabs = tabs.map((tab) => ({ ...tab, href: inheritWorkspaceHref(tab.href, scope) }));
   return (
     <nav ref={navigationRef} className="section-tabs min-w-0" aria-label={label}>
       <Tabs
         label={label}
-        value={tabs.find((tab) => tab.active)?.href ?? tabs[0]?.href ?? ""}
-        items={tabs.map((tab) => ({
+        value={scopedTabs.find((tab) => tab.active)?.href ?? scopedTabs[0]?.href ?? ""}
+        items={scopedTabs.map((tab) => ({
           key: tab.href,
           label: (
             <Link

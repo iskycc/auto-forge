@@ -830,10 +830,10 @@ describe("run batch creation with suite policy", () => {
   );
 
   it("persists an authoritative delayed start and refuses early direct scheduling", async () => {
-    const created: Array<{ scheduledFor: string }> = [];
+    const created: Array<{ scheduledFor: string; policy: { concurrency: number } }> = [];
     const reserveAssignments = vi.fn();
     const batches = {
-      create: vi.fn(async (record: { scheduledFor: string }) => {
+      create: vi.fn(async (record: (typeof created)[number]) => {
         created.push(record);
         return { id: "batch-1" };
       }),
@@ -871,9 +871,10 @@ describe("run batch creation with suite policy", () => {
       { catalog: readyCatalogFake(), objectStore: objectStoreFake() },
     );
 
-    await service.create({ suiteId: "suite-1", delaySeconds: 300 });
+    await service.create({ suiteId: "suite-1", delaySeconds: 300, concurrency: 17 });
 
     expect(created[0]?.scheduledFor).toBe("2026-08-09T00:05:00.000Z");
+    expect(created[0]?.policy.concurrency).toBe(17);
     expect(reserveAssignments).not.toHaveBeenCalled();
   });
 

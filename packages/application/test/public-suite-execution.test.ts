@@ -242,20 +242,21 @@ describe("public task execution", () => {
       environmentAddresses: ["10.0.0.11"],
     });
   });
-  it("passes one-time environment addresses into the authorized execution context", async () => {
+  it("passes one-time addresses and concurrency without changing later public starts", async () => {
     const environmentAddresses = ["10.0.0.21", "2001:db8::21"];
     await f.service.start(
       "suite",
       "maintainer",
-      { requestKey: key, delaySeconds: 120, environmentAddresses },
+      { requestKey: key, delaySeconds: 120, environmentAddresses, concurrency: 16 },
       actor,
     );
     expect(f.runs.create).toHaveBeenCalledWith(
-      { suiteId: "suite", delaySeconds: 120 },
+      { suiteId: "suite", delaySeconds: 120, concurrency: 16 },
       { username: actor.username, source: actor.source },
       { publisher, initiator: actor, requestKey: key, environmentAddresses },
     );
     await f.service.start("suite", "maintainer", { requestKey: key }, actor);
+    expect(f.runs.create.mock.calls[1]?.[0]).toEqual({ suiteId: "suite", delaySeconds: 0 });
     expect(f.runs.create.mock.calls[1]?.[2]).not.toHaveProperty("environmentAddresses");
   });
   it("shows all saved environment addresses without returning the full policy", async () => {

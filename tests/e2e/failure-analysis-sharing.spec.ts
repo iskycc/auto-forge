@@ -477,6 +477,35 @@ test("analysis spreadsheet has bounded pagination and consistent public/private 
   }
 });
 
+test("the detailed analysis workspace retains its batch scope and active tab in a copied link", async ({
+  page,
+}, testInfo) => {
+  const batch = await fixture(page);
+  await page.goto(`/case-analysis/${batch.batchId}?layout=classic`);
+  const classicTab = page.getByRole("tab", { name: "详细工作台", exact: true });
+  const ownAnalysis = page.getByRole("tab", { name: /我的分析/u });
+  await expect(classicTab).toHaveAttribute("aria-selected", "true");
+  await ownAnalysis.click();
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === `/case-analysis/${batch.batchId}` &&
+      url.searchParams.get("projectId") === DEFAULT_PROJECT_ID &&
+      url.searchParams.get("projectVersionId") === batch.projectVersionId &&
+      url.searchParams.get("layout") === "classic" &&
+      url.searchParams.get("view") === "workbench",
+  );
+  const screenshots = process.env.AUTOFORGE_UI_SCREENSHOT_DIR ?? testInfo.outputPath("screenshots");
+  await mkdir(screenshots, { recursive: true });
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await page.reload();
+    await expect(classicTab).toHaveAttribute("aria-selected", "true");
+    await expect(ownAnalysis).toHaveAttribute("aria-selected", "true");
+    await expectUiIntegrity(page);
+    await page.screenshot({ path: resolve(screenshots, `analysis-workspace-link-${width}.png`) });
+  }
+});
+
 test("spreadsheet keyboard fill keeps rerun proofs per case and retains rejected drafts", async ({
   page,
   browser,

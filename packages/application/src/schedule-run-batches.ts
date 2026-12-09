@@ -260,8 +260,9 @@ export class RunBatchSchedulingService {
     if (enabledCases.length + enabledDdtCases.length === 0) {
       throw new DomainError("RUN_BATCH_EMPTY", "用例任务中没有可执行的启用用例。");
     }
-    // 任务执行只读取任务的版本化策略快照。顶栏快捷执行不得制造一份易漂移的第二配置源。
+    // 并发覆盖仅写入批次快照，其他调度策略仍读取任务保存的配置。
     const suitePolicy = suite.policy;
+    const concurrency = validated.concurrency ?? suitePolicy.concurrency;
     const roundRecoveryRules = suitePolicy.roundRecoveryRules ?? [];
     const roundRecoveryCredentials =
       roundRecoveryRules.length === 0
@@ -321,6 +322,7 @@ export class RunBatchSchedulingService {
                   "run_batch.create",
                   {
                     totalRuns: enabledCases.length + enabledDdtCases.length,
+                    concurrency,
                     retryLimit: suitePolicy.retryLimit,
                     delaySeconds: validated.delaySeconds,
                     scheduledFor,
@@ -370,7 +372,7 @@ export class RunBatchSchedulingService {
           aiAnalysisAfterCompletion: suitePolicy.aiAnalysisAfterCompletion ?? false,
           ...(suitePolicy.aiAnalysisAfterCompletion ? { aiAnalysisExecutionId: batchId } : {}),
           executor: suitePolicy.executor,
-          concurrency: suitePolicy.concurrency,
+          concurrency,
           ...(suitePolicy.projectVersionId
             ? { projectVersionId: suitePolicy.projectVersionId }
             : {}),

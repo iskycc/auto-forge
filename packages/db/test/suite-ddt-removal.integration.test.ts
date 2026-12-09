@@ -287,7 +287,14 @@ for (const dialect of ["sqlite", "postgres"] as const) {
             return cases;
           });
           await expect(
-            f.service.addDdtCases(f.suiteId, f.scope.testStageId, ["NOT-MEMBER"]),
+            f.service.addDdtCases(
+              f.suiteId,
+              f.scope.testStageId,
+              ["NOT-MEMBER"],
+              undefined,
+              [f.scope.projectId],
+              "验证归档期间的用例加入",
+            ),
           ).rejects.toMatchObject({ code: "CASE_SUITE_ARCHIVED" });
           expect(await f.suites.getSummary(f.suiteId)).toMatchObject({
             status: "archived",
@@ -531,6 +538,9 @@ for (const dialect of ["sqlite", "postgres"] as const) {
           await f.service.removeDdtCases(
             f.suiteId,
             selection.items.map((item) => item.id),
+            undefined,
+            [f.scope.projectId],
+            "按清单移除 DDT 用例",
           );
           expect((await f.suites.getSummary(f.suiteId))?.revision).toBe(before!.revision + 1);
           expect(
@@ -549,7 +559,13 @@ for (const dialect of ["sqlite", "postgres"] as const) {
             ]),
           ).toEqual(history);
           const after = await f.suites.getSummary(f.suiteId);
-          await f.service.removeDdtCases(f.suiteId, [f.removedCaseId]);
+          await f.service.removeDdtCases(
+            f.suiteId,
+            [f.removedCaseId],
+            undefined,
+            [f.scope.projectId],
+            "重试同一清单",
+          );
           expect((await f.suites.getSummary(f.suiteId))?.revision).toBe(after!.revision);
           expect(
             await f.service.matchDdtCases(f.suiteId, {

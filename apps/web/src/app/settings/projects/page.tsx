@@ -2,7 +2,6 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 import { uiPatterns } from "@/components/ui/patterns";
 import { hasPermission } from "@autoforge/domain";
-import { redirect } from "next/navigation";
 
 import { ProjectActions } from "@/components/project-actions";
 import { ProjectStructureManager } from "@/components/project-structure-manager";
@@ -10,6 +9,7 @@ import { requireAuthorizedPageProjectScope, requirePageProjectScope } from "@/li
 import { getPlatformServices } from "@/lib/services";
 import { canCopyProjectVersion } from "@autoforge/application";
 import { selectedProjectHierarchy, selectedProjectId } from "@/lib/selected-project";
+import { redirectWorkspacePage } from "@/lib/request-workspace-location";
 
 export default async function ProjectsPage({
   searchParams,
@@ -23,7 +23,7 @@ export default async function ProjectsPage({
     const query = new URLSearchParams({ section: "users", scope: "project" });
     if (parameters.query) query.set("query", parameters.query.slice(0, 120));
     if (parameters.cursor) query.set("cursor", parameters.cursor.slice(0, 160));
-    redirect(`/settings/access?${query}`);
+    return redirectWorkspacePage(`/settings/access?${query}`);
   }
   const services = await getPlatformServices();
   const projects = await services.identityAccess.listProjects(identity);

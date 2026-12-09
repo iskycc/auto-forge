@@ -31,7 +31,7 @@ import {
   type UserSession,
 } from "@autoforge/domain";
 import { Network, Plus, RefreshCw, Search, Shield, ShieldAlert } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceFilterFields, WorkspaceLink as Link } from "@/components/workspace-navigation";
 import { ExpandableText } from "./expandable-text";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
@@ -470,6 +470,7 @@ export function AccessSettings({
             className={cn("settings-user-filter", accessSettingsStyles["settings-user-filter"])}
             method="get"
           >
+            <WorkspaceFilterFields />
             <input name="section" type="hidden" value="users" />
             {projectScope ? <input name="scope" type="hidden" value="project" /> : null}
             <label>
@@ -729,6 +730,7 @@ export function AccessSettings({
                 className={cn("settings-user-filter", accessSettingsStyles["settings-user-filter"])}
                 method="get"
               >
+                <WorkspaceFilterFields />
                 <input name="section" type="hidden" value="roles" />
                 <label>
                   搜索用户绑定

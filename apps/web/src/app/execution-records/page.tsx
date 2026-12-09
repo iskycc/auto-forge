@@ -1,3 +1,4 @@
+import { WorkspaceFilterFields } from "@/components/workspace-navigation";
 import { SectionTabs } from "@/components/section-tabs";
 import { SingleCaseExecutionTable } from "@/components/single-case-execution-table";
 import { VersionCaseExecutionApi } from "@/components/version-case-execution-api";
@@ -174,6 +175,7 @@ export default async function ExecutionRecordsPage({
             )}
             method="get"
           >
+            <WorkspaceFilterFields />
             <input type="hidden" name="view" value={view} />
             {view === "task" ? (
               <label>

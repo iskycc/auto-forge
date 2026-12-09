@@ -1245,7 +1245,7 @@ public class MixedVisibleTest {
 
   await configureTaskExecution(page, dailySuiteId, identity.runnerId, { retryLimit: 2 });
   const batch = await startTaskFromTopbar(page, dailySuiteId);
-  await expect(page).toHaveURL(new RegExp(`/run-batches/${batch.id}$`));
+  await expect(page).toHaveURL((url) => url.pathname === `/run-batches/${batch.id}`);
   await captureUi(page, "run-batch-details");
 
   const firstClaim = await claimAssignment(page, identity);
@@ -1400,7 +1400,9 @@ public class MixedVisibleTest {
   await page.goto("/cases");
   await page.getByLabel("页内搜索用例").fill(taskCase.displayName);
   await page.getByRole("link", { name: `查看 ${taskCase.displayName} 详情` }).click();
-  await expect(page).toHaveURL(`/cases/${encodeURIComponent(taskCase.id)}`);
+  await expect(page).toHaveURL(
+    (url) => url.pathname === `/cases/${encodeURIComponent(taskCase.id)}`,
+  );
   await expect(page.getByRole("heading", { name: "全部执行历史" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "失败分析结论（1）" })).toBeVisible();
   await expect(page.getByText("结算状态字段与接口契约不一致")).toBeVisible();

@@ -16,7 +16,7 @@ import {
 import { DatabaseOutlined, PlusOutlined } from "@ant-design/icons";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
+import { WorkspaceLink as Link } from "@/components/workspace-navigation";
 import type {
   LogDatabase,
   LogDatabasePage,

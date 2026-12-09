@@ -26,7 +26,8 @@ import {
   Webhook,
 } from "lucide-react";
 import type { Permission } from "@autoforge/domain";
-import Link from "next/link";
+import { WorkspaceLink as Link, WorkspaceNavigation } from "./workspace-navigation";
+import type { WorkspaceScope } from "@/lib/workspace-location";
 import { LinkButton } from "@/components/ui/link-button";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useContentTransition } from "./ui/tab-content";
@@ -199,6 +200,7 @@ export function AppShell({
   forcePasswordChange = false,
   projects = [],
   selectedProjectId,
+  requestWorkspaceScope,
   projectVersions = [],
   canCreateProject = false,
   canManageSelectedProject = false,
@@ -216,6 +218,7 @@ export function AppShell({
   forcePasswordChange?: boolean;
   projects?: Array<{ id: string; name: string }>;
   selectedProjectId?: string | undefined;
+  requestWorkspaceScope?: WorkspaceScope | null | undefined;
   canCreateProject?: boolean;
   canManageSelectedProject?: boolean;
   canReadSelectedProject?: boolean;
@@ -280,7 +283,14 @@ export function AppShell({
     return children;
   }
 
-  return (
+  const scope = selectedProjectId
+    ? {
+        projectId: selectedProjectId,
+        projectVersionId: selectedProjectVersionId,
+        testStageId: selectedTestStageId,
+      }
+    : undefined;
+  const content = (
     <div className={cn("app-shell", appShellStyles["app-shell"])}>
       <SessionKeepalive />
       <aside className={cn("sidebar", appShellStyles["sidebar"])}>
@@ -423,6 +433,12 @@ export function AppShell({
         </main>
       </div>
     </div>
+  );
+  if (forcePasswordChange) return content;
+  return (
+    <WorkspaceNavigation scope={scope} requestScope={requestWorkspaceScope}>
+      {content}
+    </WorkspaceNavigation>
   );
 }
 

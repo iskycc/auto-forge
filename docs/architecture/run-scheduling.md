@@ -4,12 +4,14 @@
 
 ## 输入与快照
 
-管理员先在 `CaseSuite` 中保存完整执行配置。顶栏快捷执行和 Jenkins API 创建批次时可随 `suiteId` 提交本次 `environmentAddresses`，计划任务使用保存的默认配置。延时只决定批次调度时间，环境 IP 覆盖只写入本次 Adapter 快照，Runner、版本、重跑和其他 Adapter 配置读取任务快照。地址编辑与恢复规则见[任务执行环境 IP](./task-execution-environment.md)。单用例快捷执行仍提交一次性的显式配置，并可携带相同延时。平台在同一事务中保存：
+管理员先在 `CaseSuite` 中保存完整执行配置。工作台快捷执行、公开任务执行和 Jenkins API 支持可选的 `environmentAddresses` 和 `concurrency`。Runner、版本、重跑策略与其他 Adapter 配置读取任务快照；计划任务使用保存的默认配置。环境 IP 编辑与恢复规则见[任务执行环境 IP](./task-execution-environment.md)。
+
+`POST /api/v1/run-batches/preflight` 和 `POST /api/v1/run-batches` 的 `concurrency` 接受 1～10,000 的整数，省略时读取任务默认并发。它在提交时写入 `RunBatch.policy.concurrency`，立即和倒计时执行共用这一快照。项目额度、节点槽位、资源准入和已配置的动态重跑规则共同决定实际并发。Lite 与 Full 使用同一策略和原有快照结构。单用例快捷执行仍提交一次性的显式配置，并可携带相同延时。平台在同一事务中保存：
 
 - `CaseSuite` ID、名称与版本；
 - 每个启用 `CaseDefinition` 的 ID、当前版本、类名和显示名；
 - 任务指定的 Runner ID，或任务指定 Runner Group 当时的成员快照；
-- `retryLimit`、重跑方式、项目版本与 Adapter 环境地址；
+- 批次基础并发、`retryLimit`、重跑方式、项目版本与 Adapter 环境地址；
 - 排队、领取和上传收尾三个任务级恢复时限，以及平台全局“单用例执行超时”的快照；
 - 一个用例对应一个 `ExecutionRun`，一次实际调度对应一个 `RunAttempt`。
 - 服务端计算的 `scheduledFor`；立即执行时等于创建时间，延时执行时是倒计时结束时间。
@@ -107,7 +109,7 @@ SQLite `0089_random_execution_dispatch_order.sql` 与 PostgreSQL `0087_random_ex
 2）、上一轮仅终态 attempt 的通过率，以及当前轮仍处于 queued/assigned/running 的用例数。首个
 命中阶段写入批次级权威状态并持续作为在途上限；每条规则只在自己的 `executionRound` 内判断，
 该轮结束前未命中时不在后续轮次补判。只有列表中位于当前阶段之后的规则在其指定轮次命中才会切换。全部规则
-从未命中时才使用任务基础并发。规则随 `RunBatch.policy` 固化，活动阶段在 Lite/Full 数据库中持久化，
+从未命中时才使用该批次的基础并发。规则随 `RunBatch.policy` 固化，活动阶段在 Lite/Full 数据库中持久化，
 因此任务修改、Web/worker 重启或 Full 副本切换都不会改变既有批次的并发状态。
 
 整轮模式还可在第 N 轮结束与第 N+1 轮释放之间配置一个或多个 Jenkins 恢复步骤。批次保存各步骤
@@ -168,7 +170,7 @@ claim 都排除该批次。持有有效 lease 的 attempt 不设置取消指令�
 
 ## Jenkins 与只读进展
 
-Jenkins Pipeline 使用服务账号签发的最小权限 `af_api_` API Key。`POST /api/v1/jenkins/runs` 需要项目级 `run.create`，只接受 `suiteId`，返回批次 ID、30 秒建议轮询周期、带批次绑定 HMAC 的七天只读进度轮询 API 地址，以及不带过期时间的业务路径只读详情地址 `/Execution?BatchId=<batchId>`（`progressUrl` 与 `resultUrl` 相同）。Jenkins 步骤必须轮询到批次终态才结束，并打印当前轮次、本轮完成/通过/失败、累计通过、最终失败和详情链接；启动、超时及终态均链接到同一详情页，返回值 `progressUrl` 与 `resultUrl` 也保持一致。正常用例失败不使 Jenkins 步骤失败，执行异常或中断才失败。
+Jenkins Pipeline 使用服务账号签发的最小权限 `af_api_` API Key。`POST /api/v1/jenkins/runs` 需要项目级 `run.create`。请求必填 `suiteId`，选填 `delaySeconds`、`environmentAddresses` 和 `concurrency`。接口返回批次 ID、30 秒建议轮询周期、带批次绑定 HMAC 的七天只读进度轮询 API 地址，以及永久只读执行详情地址 `/Execution?BatchId=<batchId>`（`progressUrl` 与 `resultUrl` 相同）。Jenkins 步骤轮询到批次终态，并打印当前轮次、本轮完成/通过/失败、累计通过、最终失败和详情链接。启动、超时及终态均链接到同一详情页。批次执行异常或中断时，Jenkins 步骤失败。
 
 `GET /api/v1/run-batches/{batchId}/progress` 可使用 `run.read` API Key，或使用只绑定该批次的临时/旧版永久签名参数。旧版 `/progress/{batchId}` 继续支持七天临时令牌并只渲染进度卡片。公开详情统一生成 `/Execution?BatchId=<batchId>`，以持久化公开授权复用执行历史详情的概览、轮次、图表、分页用例及异常原因；公开日志使用 `/CaseLog?ExecutionId=<attemptId>`。执行记录对所有状态的批次提供“公开详情”按钮。公开页不渲染应用顶栏、侧栏、执行控制、私有产物或调度事件入口。`/share/run/{token}` 及其日志子路径保留旧签名读取，签名不能访问其他批次或普通鉴权 API。新公开授权不依赖主密钥，删除对应批次后失效；旧签名仍要求主密钥保持稳定。完整迁移和访问边界见[执行公开地址](./public-execution-urls.md)。
 

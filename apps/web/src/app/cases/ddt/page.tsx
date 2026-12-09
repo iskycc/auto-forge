@@ -2,7 +2,7 @@ import { Descriptions, Tag } from "antd";
 import { ddtCaseLookupSchema } from "@autoforge/contracts";
 import { isDomainError } from "@autoforge/domain";
 import { ArrowLeft } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceLink as Link } from "@/components/workspace-navigation";
 import { notFound } from "next/navigation";
 
 import { CaseHistoryContent } from "@/components/case-detail-content";

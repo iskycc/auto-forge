@@ -2,6 +2,7 @@
 
 import { Card, ConfigProvider, Flex, Typography, theme } from "antd";
 import { CaseSuiteRetryFields } from "@/components/case-suite-retry-fields";
+import { ExecutionConcurrencyField } from "@/components/execution-concurrency-field";
 import {
   FailureCaseSuiteActions,
   FailureCaseSuiteFields,
@@ -13,6 +14,7 @@ import type { DocumentationSection } from "@/lib/user-documentation/model";
 type ExecutionPreview = NonNullable<DocumentationSection["preview"]>;
 
 const titles: Record<ExecutionPreview, string> = {
+  "execution-concurrency": "本次执行并发",
   "retry-configuration": "基本信息与执行策略",
   "final-failure-rerun": "重新执行最后一轮",
   "create-rerun-task": "以未通过用例创建任务",
@@ -31,7 +33,9 @@ export function DocumentationExecutionPreview({ preview }: { preview: ExecutionP
         size="small"
         type="inner"
       >
-        {preview === "retry-configuration" ? (
+        {preview === "execution-concurrency" ? (
+          <ExecutionConcurrencyField defaultConcurrency={12} value="24" invalid={false} disabled />
+        ) : preview === "retry-configuration" ? (
           <div className={uiPatterns["settings-grid-form"]}>
             <CaseSuiteRetryFields
               retryLimit="2"

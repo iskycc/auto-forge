@@ -1,10 +1,11 @@
-import { redirect } from "next/navigation";
+import { redirectWorkspacePage } from "@/lib/request-workspace-location";
+import { workspaceScopeKeys } from "@/lib/workspace-location";
 import { fileStorageLocation } from "@/lib/file-storage-location";
 import { TabContent } from "@/components/ui/tab-content";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { uiPatterns } from "@/components/ui/patterns";
-import Link from "next/link";
+import { WorkspaceLink as Link } from "@/components/workspace-navigation";
 import { CursorPagination } from "@/components/cursor-pagination";
 import { PlatformNodes } from "@/components/platform-nodes";
 import { hasPermission } from "@autoforge/domain";
@@ -35,14 +36,15 @@ export default async function PlatformSettingsPage({
 }) {
   const identity = await requirePagePermission("settings.read", undefined);
   const parameters = await searchParams;
-  if (parameters.section === "diagnostics") redirect("/system-info");
+  if (parameters.section === "diagnostics")
+    return redirectWorkspacePage("/system-info", workspaceScopeKeys);
   if (parameters.section === "logs")
-    redirect(
+    return redirectWorkspacePage(
       `/logs?${new URLSearchParams({ section: "databases", ...(parameters.logCursor ? { logCursor: parameters.logCursor } : {}) })}`,
     );
 
   if (parameters.section === "storage" || parameters.section === "archives") {
-    redirect(
+    return redirectWorkspacePage(
       fileStorageLocation(parameters.section, {
         ...(parameters.category ? { category: parameters.category } : {}),
         ...(parameters.query ? { query: parameters.query } : {}),

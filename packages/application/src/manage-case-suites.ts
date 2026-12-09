@@ -8,6 +8,7 @@ import type {
   UpdateCaseSuiteInput,
   DeleteCaseSuiteInput,
   SetCaseSuitePinInput,
+  SetCaseSuiteLockEditorsInput,
   RoundRecoveryCredentialSourcesPage,
   MatchCaseSuiteDdtItemsInput,
   CaseSuiteDdtSelection,
@@ -19,12 +20,16 @@ import {
 } from "@autoforge/contracts";
 import {
   DEFAULT_PROJECT_ID,
+  AuthorizationDeniedError,
   DomainError,
+  assertCaseSuiteEditorListOwner,
   assertCaseSuiteRevision,
   assertCaseSuiteLockOwner,
   assertCaseSuiteEditable,
   assertCaseSuiteActive,
   assertCaseSuiteUpdateAllowed,
+  hasCaseSuitePermission,
+  projectIdsForPermission,
   defaultCaseSuiteExecutionPolicy,
   mergeCaseSuiteExecutionPolicy,
   isTerminalRunBatchStatus,
@@ -33,6 +38,8 @@ import {
   formatFailureCaseSuiteName,
   type CaseSuiteExecutionPolicy,
   type CaseSuite,
+  type AuthenticatedIdentity,
+  type CaseSuiteEditOptions,
   type RetryConcurrencyRule,
   type RoundRecoveryRule,
 } from "@autoforge/domain";
@@ -172,6 +179,18 @@ export class CaseSuiteService {
     return suite;
   }
 
+  async getAuthorizedSummary(
+    suiteId: string,
+    identity: AuthenticatedIdentity,
+    permission: "case_suite.read" | "case_suite.manage",
+  ): Promise<CaseSuite> {
+    const suite = await this.suites.getSummary(suiteId);
+    if (suite && hasCaseSuitePermission(identity, suite, permission)) return suite;
+    if (projectIdsForPermission(identity, permission)?.length === 0)
+      throw new AuthorizationDeniedError(identity, permission);
+    throw new DomainError("CASE_SUITE_NOT_FOUND", "指定的用例任务不存在。");
+  }
+
   async delete(
     suiteId: string,
     input: DeleteCaseSuiteInput,
@@ -205,6 +224,45 @@ export class CaseSuiteService {
       actorName: actor.username,
       updatedAt: this.clock.now().toISOString(),
     });
+  }
+
+  async listLockEditors(suiteId: string, ownerId: string, projectIds?: readonly string[]) {
+    const suite = await this.getSummary(suiteId, projectIds);
+    assertCaseSuiteEditorListOwner(suite, ownerId);
+    return {
+      revision: suite.revision,
+      items: await this.suites.listLockEditorAccounts(suite.lockEditorIds ?? []),
+    };
+  }
+
+  async searchLockEditors(
+    suiteId: string,
+    ownerId: string,
+    query: string,
+    projectIds?: readonly string[],
+  ) {
+    const suite = await this.getSummary(suiteId, projectIds);
+    assertCaseSuiteEditorListOwner(suite, ownerId);
+    const pageSize = 20;
+    const accounts = await this.suites.searchLockEditorAccounts(ownerId, query, pageSize + 1);
+    return { items: accounts.slice(0, pageSize), hasMore: accounts.length > pageSize };
+  }
+
+  async setLockEditors(
+    suiteId: string,
+    input: SetCaseSuiteLockEditorsInput,
+    ownerId: string,
+    projectIds?: readonly string[],
+  ) {
+    const current = await this.getSummary(suiteId, projectIds);
+    assertCaseSuiteEditorListOwner(current, ownerId);
+    const roster = await this.suites.setLockEditors({
+      ...input,
+      suiteId,
+      actorId: ownerId,
+      updatedAt: this.clock.now().toISOString(),
+    });
+    return { projectId: current.projectId, ...roster };
   }
 
   /**
@@ -247,10 +305,27 @@ export class CaseSuiteService {
     input: UpdateCaseSuiteInput,
     actorId?: string,
     projectIds?: readonly string[],
+    editOptions: CaseSuiteEditOptions = {},
   ) {
     const suite = await this.getSummary(suiteId, projectIds);
-    assertCaseSuiteUpdateAllowed(suite, input, actorId);
+    assertCaseSuiteUpdateAllowed(suite, { ...input, ...editOptions }, actorId);
     assertCaseSuiteRevision(suite.revision, input.expectedRevision);
+    if (editOptions.requireEditorGrant && input.policy) {
+      if (
+        input.policy.projectVersionId &&
+        input.policy.projectVersionId !== suite.policy.projectVersionId
+      )
+        throw new DomainError("AUTH_FORBIDDEN", "更换任务所属版本需要项目的用例任务管理权限。");
+      if (
+        input.policy.roundRecoveryRules?.some(
+          ({ apiKeySource }) => apiKeySource && apiKeySource.suiteId !== suite.id,
+        )
+      )
+        throw new DomainError(
+          "AUTH_FORBIDDEN",
+          "复用其他任务的 Jenkins 密钥需要项目的用例任务管理权限。",
+        );
+    }
     const name = input.name?.trim();
     const policyUpdate = input.policy
       ? await this.preparePolicyUpdate(suite, input.policy, projectIds)
@@ -276,6 +351,7 @@ export class CaseSuiteService {
     }
     const changeReason = describeSuiteChange(input);
     return this.suites.updateSuite({
+      ...editOptions,
       suiteId,
       expectedRevision: input.expectedRevision,
       versionId: this.ids.next(),
@@ -774,9 +850,10 @@ export class CaseSuiteService {
     actorId?: string,
     projectIds?: readonly string[],
     remark?: string,
+    editOptions: CaseSuiteEditOptions = {},
   ) {
     const suite = await this.getSummary(suiteId, projectIds);
-    assertCaseSuiteEditable(suite, actorId);
+    assertCaseSuiteEditable(suite, actorId, editOptions);
     const projectVersionId = suite.policy.projectVersionId;
     if (!projectVersionId) {
       throw new DomainError(
@@ -797,6 +874,7 @@ export class CaseSuiteService {
       );
     }
     return this.suites.addCases({
+      ...editOptions,
       suiteId,
       items: existingIds.map((caseDefinitionId) => ({
         id: this.ids.next(),
@@ -844,8 +922,9 @@ export class CaseSuiteService {
     actorId?: string,
     projectIds?: readonly string[],
     remark?: string,
+    editOptions?: CaseSuiteEditOptions,
   ) {
-    return this.removeCases(suiteId, [caseDefinitionId], actorId, projectIds, remark);
+    return this.removeCases(suiteId, [caseDefinitionId], actorId, projectIds, remark, editOptions);
   }
 
   async removeCases(
@@ -854,13 +933,15 @@ export class CaseSuiteService {
     actorId?: string,
     projectIds?: readonly string[],
     remark?: string,
+    editOptions: CaseSuiteEditOptions = {},
   ) {
-    assertCaseSuiteEditable(await this.getSummary(suiteId, projectIds), actorId);
+    assertCaseSuiteEditable(await this.getSummary(suiteId, projectIds), actorId, editOptions);
     const uniqueIds = [...new Set(caseDefinitionIds)];
     if (uniqueIds.length === 0) {
       throw new DomainError("CASE_SUITE_SELECTION_INVALID", "请至少选择一个待移除用例。");
     }
     return this.suites.removeCases({
+      ...editOptions,
       suiteId,
       caseDefinitionIds: uniqueIds,
       remark: caseSuiteMemberRemarkSchema.parse(remark),
@@ -877,6 +958,7 @@ export class CaseSuiteService {
     actorId?: string,
     projectIds?: readonly string[],
     remark?: string,
+    editOptions: CaseSuiteEditOptions = {},
   ) {
     const { caseIds } = await this.validateDdtSelection(
       suiteId,
@@ -884,8 +966,10 @@ export class CaseSuiteService {
       requestedIds,
       projectIds,
       actorId,
+      editOptions,
     );
     return this.suites.addDdtCases({
+      ...editOptions,
       suiteId,
       items: caseIds.map((ddtCaseId) => ({ id: this.ids.next(), ddtCaseId })),
       remark: caseSuiteMemberRemarkSchema.parse(remark),
@@ -938,13 +1022,15 @@ export class CaseSuiteService {
     actorId?: string,
     projectIds?: readonly string[],
     remark?: string,
+    editOptions: CaseSuiteEditOptions = {},
   ) {
-    assertCaseSuiteEditable(await this.getSummary(suiteId, projectIds), actorId);
+    assertCaseSuiteEditable(await this.getSummary(suiteId, projectIds), actorId, editOptions);
     const caseIds = [...new Set(requestedIds.map((id) => id.trim()).filter(Boolean))];
     if (caseIds.length === 0) {
       throw new DomainError("CASE_SUITE_SELECTION_INVALID", "请至少选择一个 DDT 用例。");
     }
     return this.suites.removeDdtCases({
+      ...editOptions,
       suiteId,
       ddtCaseIds: caseIds,
       remark: caseSuiteMemberRemarkSchema.parse(remark),
@@ -960,9 +1046,10 @@ export class CaseSuiteService {
     requestedIds: string[],
     projectIds?: readonly string[],
     actorId?: string,
+    editOptions?: CaseSuiteEditOptions,
   ): Promise<{ caseIds: string[] }> {
     const suite = await this.getSummary(suiteId, projectIds);
-    assertCaseSuiteEditable(suite, actorId);
+    assertCaseSuiteEditable(suite, actorId, editOptions);
     const projectVersionId = suite.policy.projectVersionId;
     if (!projectVersionId) {
       throw new DomainError(

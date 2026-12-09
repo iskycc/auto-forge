@@ -5,6 +5,8 @@ import type { FailureAnalysisBatch, FailureAnalysisBatchPage } from "@autoforge/
 import { Archive, ArrowRight, BarChart3, CheckCircle2, Clock3, XCircle } from "lucide-react";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { inheritWorkspaceHref } from "@/lib/workspace-location";
+import { useWorkspaceScope } from "./workspace-navigation";
 import { Button } from "@/components/ui";
 import { Tabs } from "@/components/ui/tabs";
 import { Card } from "@/components/ui/card";
@@ -37,6 +39,7 @@ export function FailureAnalysisBatches({
   loading: boolean;
 }) {
   const router = useRouter();
+  const scope = useWorkspaceScope();
   const toast = useToast();
   const [selectedBatch, setSelectedBatch] = useState<FailureAnalysisBatch>();
   const [removedActivations, setRemovedActivations] = useState<Map<string, string | undefined>>(
@@ -92,7 +95,11 @@ export function FailureAnalysisBatches({
           { key: "started", label: "分析任务" },
           { key: "archived", label: "已归档" },
         ]}
-        onChange={(value) => router.push(`/case-analysis?view=${value}`, { scroll: false })}
+        onChange={(value) =>
+          router.push(inheritWorkspaceHref(`/case-analysis?view=${value}`, scope), {
+            scroll: false,
+          })
+        }
       />
       {loading ? (
         <Alert

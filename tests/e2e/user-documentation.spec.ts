@@ -170,6 +170,15 @@ test("documentation searches the body and embeds the execution forms without bus
   await result.click();
   await expect(page.locator("section#schedule-notifications")).toBeInViewport();
 
+  await page.goto("/docs/run-tasks#concurrency");
+  const concurrency = page.getByRole("group", { name: "本次执行并发界面示例" });
+  const concurrencyField = concurrency.getByRole("textbox", { name: "本次执行并发", exact: true });
+  await expect(concurrencyField).toHaveValue("24");
+  await expect(concurrencyField).toBeDisabled();
+  await captureDesktopThemes(page, testInfo, "documentation-execution-concurrency", {
+    focus: concurrency,
+  });
+
   await page.goto("/docs/run-tasks#retry");
   const retrySettings = page.getByRole("group", { name: "基本信息与执行策略界面示例" });
   await expect(retrySettings.getByRole("spinbutton", { name: "重试次数上限" })).toHaveValue("2");

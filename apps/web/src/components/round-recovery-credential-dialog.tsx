@@ -18,11 +18,13 @@ export function RoundRecoveryCredentialDialog({
   localChoices,
   onSelect,
   onClose,
+  allowOtherTasks,
 }: {
   suiteId: string;
   localChoices: RoundRecoveryCredentialChoice[];
   onSelect: (choice: RoundRecoveryCredentialChoice) => void;
   onClose: () => void;
+  allowOtherTasks: boolean;
 }) {
   const [scope, setScope] = useState<"current" | "other">("current");
   const [query, setQuery] = useState("");
@@ -75,7 +77,11 @@ export function RoundRecoveryCredentialDialog({
     <ActionDialog
       open
       title="复用 Jenkins 密钥"
-      description="选择本任务的其他恢复步骤，或有管理权限的其他任务。保存后目标步骤独立加密，来源密钥不会回显。"
+      description={
+        allowOtherTasks
+          ? "选择本任务的其他恢复步骤，或有管理权限的其他任务。保存后目标步骤独立加密，来源密钥不会回显。"
+          : "选择本任务的其他恢复步骤。保存后目标步骤独立加密，来源密钥不会回显。"
+      }
       className="w-[min(640px,_calc(100dvw_-_40px))]"
       onClose={onClose}
       footer={
@@ -85,18 +91,20 @@ export function RoundRecoveryCredentialDialog({
       }
     >
       <div className="grid min-w-0 gap-4">
-        <Segmented
-          label="密钥来源范围"
-          value={scope}
-          options={[
-            { value: "current", label: "本任务" },
-            { value: "other", label: "其他任务" },
-          ]}
-          onChange={(value) => {
-            setScope(value);
-            if (value === "other") void search();
-          }}
-        />
+        {allowOtherTasks ? (
+          <Segmented
+            label="密钥来源范围"
+            value={scope}
+            options={[
+              { value: "current", label: "本任务" },
+              { value: "other", label: "其他任务" },
+            ]}
+            onChange={(value) => {
+              setScope(value);
+              if (value === "other") void search();
+            }}
+          />
+        ) : null}
         {scope === "other" ? (
           <div className="flex min-w-0 gap-2">
             <Input

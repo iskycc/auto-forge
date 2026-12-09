@@ -4,6 +4,7 @@ import { Modal } from "antd";
 import { X } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button, Select } from "./ui";
+import { useClientReadiness } from "./ui/use-client-readiness";
 
 export function ExecutionCaseDetailsDialog({
   scope,
@@ -18,10 +19,12 @@ export function ExecutionCaseDetailsDialog({
   onClose: () => void;
   children: ReactNode;
 }) {
+  const clientReady = useClientReadiness();
   // Full-screen workspaces enter at their final bounds; ordinary dialogs retain their native motion.
   return (
     <Modal
-      open
+      // An address can open the portal at first render. Ant needs the browser container.
+      open={clientReady}
       title={<span className="sr-only">用例执行明细</span>}
       closable={false}
       keyboard={false}

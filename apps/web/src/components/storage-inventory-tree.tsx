@@ -23,7 +23,7 @@ import {
   FolderTree,
   Trash2,
 } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceLink as Link } from "@/components/workspace-navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { Button, Input } from "@/components/ui";

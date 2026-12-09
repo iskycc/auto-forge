@@ -1,3 +1,4 @@
+import { caseSuiteWriteState, type StoredCaseSuiteWriteState } from "./case-suite-lock-editors";
 import {
   rebuildPostgresAnalyticsFacts,
   tryRebuildPostgresAnalyticsFacts,
@@ -326,14 +327,11 @@ export class PostgresPlatformOperationsRepository implements PlatformOperationsR
   async upsertSchedule(record: CaseSuiteSchedule, expectedRevision?: number, actorId?: string) {
     await this.ready();
     return withTransaction(this.handle, async (client) => {
-      const suite = await client.query<{ status: "active" | "archived"; locked_by: string | null }>(
-        "SELECT status, locked_by FROM case_suites WHERE id=$1 FOR UPDATE",
+      const suite = await client.query<StoredCaseSuiteWriteState>(
+        "SELECT status, locked_by, lock_editors_json FROM case_suites WHERE id=$1 FOR UPDATE",
         [record.suiteId],
       );
-      assertCaseSuiteEditable(
-        suite.rows[0] && { ...suite.rows[0], lockedBy: suite.rows[0].locked_by },
-        actorId,
-      );
+      assertCaseSuiteEditable(caseSuiteWriteState(suite.rows[0]), actorId);
       const currentResult = await client.query<ScheduleRow>(
         "SELECT * FROM case_suite_schedules WHERE suite_id=$1 FOR UPDATE",
         [record.suiteId],
@@ -395,15 +393,12 @@ export class PostgresPlatformOperationsRepository implements PlatformOperationsR
   ): Promise<void> {
     await this.ready();
     await withTransaction(this.handle, async (client) => {
-      const suite = await client.query<{ status: "active" | "archived"; locked_by: string | null }>(
-        "SELECT s.status, s.locked_by FROM case_suites s JOIN case_suite_schedules p ON p.suite_id=s.id WHERE p.id=$1 FOR UPDATE OF s",
+      const suite = await client.query<StoredCaseSuiteWriteState>(
+        "SELECT s.status, s.locked_by, s.lock_editors_json FROM case_suites s JOIN case_suite_schedules p ON p.suite_id=s.id WHERE p.id=$1 FOR UPDATE OF s",
         [scheduleId],
       );
       if (!suite.rows[0]) versionConflict();
-      assertCaseSuiteEditable(
-        suite.rows[0] && { ...suite.rows[0], lockedBy: suite.rows[0].locked_by },
-        actorId,
-      );
+      assertCaseSuiteEditable(caseSuiteWriteState(suite.rows[0]), actorId);
       const result = await client.query(
         "DELETE FROM case_suite_schedules WHERE id=$1 AND revision=$2",
         [scheduleId, expectedRevision],

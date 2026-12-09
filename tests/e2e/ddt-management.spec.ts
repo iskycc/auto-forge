@@ -2811,6 +2811,13 @@ test("DDT split workspace loads details on demand and keeps field edits and navi
   await navigation.getByRole("button", { name: "CASE-002", exact: true }).click();
   await navigation.getByRole("button", { name: "CASE-002", exact: true }).press("ArrowDown");
   await expect(details.getByRole("heading", { name: "CASE-003", exact: true })).toBeVisible();
+  await expect(page).toHaveURL((url) => url.searchParams.get("ddtCaseId") === "CASE-003");
+  await page.reload();
+  await expect(details.getByRole("heading", { name: "CASE-003", exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(details.getByRole("heading", { name: "CASE-002", exact: true })).toBeVisible();
+  await page.goForward();
+  await expect(details.getByRole("heading", { name: "CASE-003", exact: true })).toBeVisible();
 
   await navigation.getByRole("button", { name: "加载更多", exact: true }).click();
   await expect(navigation.locator(".ddt-case-list-row")).toHaveCount(62);
@@ -3159,6 +3166,17 @@ test("SR associations restrict candidates and automatically cover imported and m
   await expect(inspector.locator(".case-definition-summary")).toHaveCount(0);
   await inspector.getByRole("tab", { name: "测试类详情", exact: true }).click();
   await expect(inspector.locator(".case-definition-summary")).toBeVisible();
+  await expect(inspector).toContainText("executeUpdatedDdtCase");
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("ddtCaseId") === caseIds[0] &&
+      url.searchParams.get("ddtPanel") === "definition",
+  );
+  await page.reload();
+  await expect(inspector.getByRole("tab", { name: "测试类详情", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await expect(inspector).toContainText("executeUpdatedDdtCase");
   await inspector.getByRole("tab", { name: "执行与分析", exact: true }).click();
   await expect(inspector.locator(".case-execution-history")).toContainText("当前用例尚无执行记录");

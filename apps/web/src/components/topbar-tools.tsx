@@ -14,7 +14,8 @@ import { useClientReadiness } from "@/components/ui/use-client-readiness";
 import type { GlobalSearchResult, Notification } from "@autoforge/contracts";
 import type { Permission } from "@autoforge/domain";
 import { Bell, Check, Search, SlidersHorizontal, X } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceLink as Link, useWorkspaceScope } from "./workspace-navigation";
+import { inheritWorkspaceHref } from "@/lib/workspace-location";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { notificationMessage, searchResultSubtitle } from "@/lib/topbar-presentation";
@@ -27,6 +28,7 @@ const NOTIFICATION_COUNT_REFRESH_INTERVAL_MS = 30_000;
 
 export function TopbarTools({ permissions = [] }: { permissions?: readonly Permission[] }) {
   const router = useRouter();
+  const scope = useWorkspaceScope();
   const clientReady = useClientReadiness();
   const searchModifier = clientReady && /Mac/i.test(navigator.platform) ? "⌘" : "Ctrl";
   const [query, setQuery] = useState("");
@@ -222,7 +224,7 @@ export function TopbarTools({ permissions = [] }: { permissions?: readonly Permi
                   className="border-0 [&_.ant-menu-item]:h-auto [&_.ant-menu-item]:whitespace-normal [&_.ant-menu-title-content]:whitespace-normal"
                   onClick={({ key }) => {
                     setSearchOpen(false);
-                    router.push(key);
+                    router.push(inheritWorkspaceHref(key, scope));
                   }}
                   items={searchItems.map((item) => ({
                     key: item.href,

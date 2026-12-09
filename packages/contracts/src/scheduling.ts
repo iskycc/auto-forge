@@ -1,6 +1,10 @@
 import { z } from "zod";
 
-import { caseSuiteAdapterConfigurationSchema, executionEnvironmentIpsSchema } from "./management";
+import {
+  caseSuiteAdapterConfigurationSchema,
+  caseSuiteConcurrencySchema,
+  executionEnvironmentIpsSchema,
+} from "./management";
 
 const executionInputFields = {
   delaySeconds: z.number().int().min(0).max(604_800).default(0),
@@ -59,6 +63,7 @@ export const createRunBatchInputSchema = z
     // Overrides belong to this execution snapshot; task configuration remains authoritative.
     delaySeconds: z.number().int().min(0).max(604_800).default(0),
     environmentAddresses: executionEnvironmentIpsSchema.optional(),
+    concurrency: caseSuiteConcurrencySchema.optional(),
   })
   .strict();
 
@@ -78,7 +83,7 @@ export type RunBatchCreationAudit = z.infer<typeof runBatchCreationAuditSchema>;
 
 export const rerunFinalFailuresInputSchema = z
   .object({
-    concurrency: z.number().int().min(1).max(10_000),
+    concurrency: caseSuiteConcurrencySchema,
     enableRetryConcurrencyRules: z.boolean().default(true),
     enableRoundRecovery: z.boolean().default(true),
   })

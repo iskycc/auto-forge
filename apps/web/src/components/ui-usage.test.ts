@@ -162,7 +162,9 @@ describe("shared UI controls", () => {
     expect(appShell).toContain('label: "平台设置"');
     expect(appShell).not.toContain("AdministrationGroup");
     expect(appShell).not.toContain("nav-group-toggle");
-    expect(managementPage).toContain('redirect("/settings/platform?section=configuration")');
+    expect(managementPage).toContain(
+      'redirectWorkspacePage("/settings/platform?section=configuration")',
+    );
     expect(accessSettings).toContain('id="users"');
     expect(accessSettings).toContain('id="ldap"');
   });
@@ -219,7 +221,7 @@ describe("shared UI controls", () => {
 
   it("redirects the retired plan overview to individual task management", () => {
     const operationsSource = readFileSync(AUTOMATION_PAGE, "utf8");
-    expect(operationsSource).toContain('redirect("/case-suites")');
+    expect(operationsSource).toContain('redirectWorkspacePage("/case-suites")');
   });
 
   it("keeps low-frequency management actions in dialogs", () => {

@@ -211,6 +211,8 @@ export const caseSuiteArtifactPatternSchema = z
     message: "产物规则必须是相对路径，且不能包含 .. 段。",
   });
 
+export const caseSuiteConcurrencySchema = z.number().int().min(1).max(10_000);
+
 const retryConcurrencyRuleSchema = z.preprocess(
   legacyRetryConcurrencyRule,
   z
@@ -221,7 +223,7 @@ const retryConcurrencyRuleSchema = z.preprocess(
       previousRoundPassRateMaximum: z.number().int().min(0).max(100).optional(),
       remainingRunsMinimum: z.number().int().min(0).max(100_000).optional(),
       remainingRunsMaximum: z.number().int().min(0).max(100_000).optional(),
-      concurrency: z.number().int().min(1).max(10_000),
+      concurrency: caseSuiteConcurrencySchema,
     })
     .strict()
     .superRefine((rule, context) => {
@@ -409,7 +411,7 @@ export const caseSuiteExecutionPolicySchema = z
     executor: z.enum(["testng", "testng-container"]).optional(),
     adapter: caseSuiteAdapterConfigurationSchema.optional(),
     priority: z.number().int().min(-100).max(100).optional(),
-    concurrency: z.number().int().min(1).max(10_000).optional(),
+    concurrency: caseSuiteConcurrencySchema.optional(),
     retryLimit: z.number().int().min(0).optional(),
     unlimitedRetries: z.boolean().optional(),
     retryStopRules: z.array(retryStopRuleSchema).max(100).optional(),

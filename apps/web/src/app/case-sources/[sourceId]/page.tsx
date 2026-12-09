@@ -7,7 +7,8 @@ import { uiPatterns } from "@/components/ui/patterns";
 import { sourcePreviewSchema } from "@autoforge/contracts";
 import { ReadModelStatusBar } from "@/components/read-model-status";
 import { AlertCircle, Archive, ArrowLeft, CheckCircle2 } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceLink as Link } from "@/components/workspace-navigation";
+import { notFound } from "next/navigation";
 
 import { SourceActions } from "@/components/source-actions";
 import { SourceLifecyclePanel } from "@/components/source-lifecycle";
@@ -15,7 +16,8 @@ import { CLASS_PREVIEW_LIMIT, uniqueInspectionClasses } from "@/lib/class-previe
 import { formatMethodSignature } from "@/lib/jvm-signature";
 import { getPlatformServices } from "@/lib/services";
 import { requirePageProjectScope } from "@/lib/auth";
-import { hasPermission } from "@autoforge/domain";
+import { hasPermission, isDomainError } from "@autoforge/domain";
+import { canonicalWorkspaceResource } from "@/lib/request-workspace-location";
 
 export const dynamic = "force-dynamic";
 
@@ -25,7 +27,13 @@ export default async function CaseSourcePage({ params }: Props) {
   const { identity, projectIds } = await requirePageProjectScope("case_source.read");
   const { sourceId } = await params;
   const services = await getPlatformServices();
-  const source = await services.caseSources.getSummary(sourceId, projectIds);
+  const source = await services.caseSources
+    .getSummary(sourceId, projectIds)
+    .catch((error: unknown) => {
+      if (isDomainError(error) && error.code === "CASE_SOURCE_NOT_FOUND") notFound();
+      throw error;
+    });
+  await canonicalWorkspaceResource(source);
   const projection = await services.readModels.read({
     kind: "source_preview",
     projectId: source.projectId,

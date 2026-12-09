@@ -3,7 +3,7 @@ import { cn } from "@/lib/utils";
 import { uiPatterns } from "@/components/ui/patterns";
 import { isDomainError } from "@autoforge/domain";
 import { ArrowLeft, FileCode2 } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceLink as Link } from "@/components/workspace-navigation";
 import { notFound } from "next/navigation";
 
 import { CaseDetailContent } from "@/components/case-detail-content";
@@ -12,6 +12,7 @@ import { OpenRunDialogButton } from "@/components/global-run-dialog";
 import { requirePageProjectScope } from "@/lib/auth";
 import { loadCaseDetail } from "@/lib/load-case-detail";
 import { getPlatformServices } from "@/lib/services";
+import { canonicalWorkspaceResource } from "@/lib/request-workspace-location";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +30,7 @@ export default async function CaseDetailPage({ params }: CaseDetailPageProps) {
     throw error;
   }
   const { definition, canRun, executable } = detail;
+  await canonicalWorkspaceResource(definition);
 
   return (
     <div className={cn("page-stack case-detail-page", uiPatterns["page-stack"])}>

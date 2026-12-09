@@ -1,4 +1,5 @@
 "use client";
+import { WorkspaceFilterFields } from "@/components/workspace-navigation";
 import { cn } from "@/lib/utils";
 import { uiPatterns } from "@/components/ui/patterns";
 
@@ -52,6 +53,7 @@ export function BatchComparisonForm({
       method="get"
       onSubmit={submit}
     >
+      <WorkspaceFilterFields />
       <Select
         aria-label="选择基准批次"
         name="leftBatchId"

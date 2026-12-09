@@ -21,15 +21,16 @@ withCredentials([string(credentialsId: 'autoforge-api-key', variable: 'AUTOFORGE
 
 ## 参数说明
 
-| 参数             | 必填 | 类型     | 默认值 | 说明                                                                                                                                                                                                    |
-| ---------------- | ---- | -------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `baseUrl`        | 是   | `String` | 无     | AutoForge 控制面的根地址，例如 `https://autoforge.internal.example`。只接受 `http://` 或 `https://`，不要追加 `/api/v1`；该地址必须能由 Jenkins Controller 访问。末尾 `/` 可省略。                      |
-| `apiKey`         | 是   | `String` | 无     | AutoForge API Key，格式以 `af_api_` 开头；服务账号和令牌 scopes 均需对任务所属项目拥有 `run.create`、`run.cancel`、`run.read` 权限，分别用于启动、停止与确认收尾。在平台“系统设置 → 服务账号”中签发后，通过 Jenkins Credentials 的 Secret text 注入，禁止直接写入 Jenkinsfile。 |
-| `suiteId`        | 是   | `String` | 无     | AutoForge 用例任务 ID，不是任务名称、项目 ID 或版本 ID。可在平台任务详情或相关 API 响应中获取；任务必须处于可执行状态并已绑定有效项目版本。                                                             |
-| `environmentAddresses` | 否 | `List<String>` | 任务默认 IP | 传入 1–128 个不重复的 IPv4 或 IPv6。只写入本次批次快照，省略该参数时使用任务默认 IP。 |
-| `timeoutSeconds` | 否   | `long`   | `0`    | Jenkins 等待批次进入终态的总时限。`0` 表示采用服务端建议值（当前最多 `604800` 秒，即 7 天）；显式值必须为 `1`–`604800`。超时只终止当前 Jenkins 等待步骤，不会取消已经在 AutoForge 中运行的批次。        |
+| 参数                   | 必填 | 类型           | 默认值       | 说明                                                                                                                                                                                                                                                                            |
+| ---------------------- | ---- | -------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `baseUrl`              | 是   | `String`       | 无           | AutoForge 控制面的根地址，例如 `https://autoforge.internal.example`。只接受 `http://` 或 `https://`，不要追加 `/api/v1`；该地址必须能由 Jenkins Controller 访问。末尾 `/` 可省略。                                                                                              |
+| `apiKey`               | 是   | `String`       | 无           | AutoForge API Key，格式以 `af_api_` 开头；服务账号和令牌 scopes 均需对任务所属项目拥有 `run.create`、`run.cancel`、`run.read` 权限，分别用于启动、停止与确认收尾。在平台“系统设置 → 服务账号”中签发后，通过 Jenkins Credentials 的 Secret text 注入，禁止直接写入 Jenkinsfile。 |
+| `suiteId`              | 是   | `String`       | 无           | AutoForge 用例任务 ID，不是任务名称、项目 ID 或版本 ID。可在平台任务详情或相关 API 响应中获取；任务必须处于可执行状态并已绑定有效项目版本。                                                                                                                                     |
+| `environmentAddresses` | 否   | `List<String>` | 任务默认 IP  | 传入 1–128 个不重复的 IPv4 或 IPv6。只写入本次批次快照，省略该参数时使用任务默认 IP。                                                                                                                                                                                           |
+| `concurrency`          | 否   | `Integer`      | 任务默认并发 | 传入 1–10,000 的整数，作为本次批次的基础并发。旧版插件和省略此项的调用使用任务默认值。                                                                                                                                                                                          |
+| `timeoutSeconds`       | 否   | `long`         | `0`          | Jenkins 等待批次进入终态的总时限。`0` 表示采用服务端建议值（当前最多 `604800` 秒，即 7 天）；显式值必须为 `1`–`604800`。超时只终止当前 Jenkins 等待步骤，不会取消已经在 AutoForge 中运行的批次。                                                                                |
 
-覆盖本次环境 IP 并缩短 Jenkins 等待上限的示例：
+以下示例设置本次执行的环境 IP、基础并发及 Jenkins 等待时限。
 
 ```groovy
 def result = autoforgeRun(
@@ -37,6 +38,7 @@ def result = autoforgeRun(
   apiKey: env.AUTOFORGE_API_KEY,
   suiteId: params.AUTOFORGE_SUITE_ID,
   environmentAddresses: ['192.0.2.10', '2001:db8::10'],
+  concurrency: 24,
   timeoutSeconds: 7200
 )
 ```
@@ -45,17 +47,17 @@ def result = autoforgeRun(
 
 步骤成功后返回一个 Map，可读取以下字段：
 
-| 字段          | 类型     | 说明                                                                |
-| ------------- | -------- | ------------------------------------------------------------------- |
-| `batchId`     | `String` | 新建的 AutoForge 执行批次 ID。                                      |
-| `status`      | `String` | 批次机器状态；插件只在状态为 `succeeded` 时成功返回。               |
-| `statusLabel` | `String` | 面向用户的批次状态名称。                                            |
-| `totalCases`  | `int`    | 批次总用例数。                                                      |
-| `totalPassed` | `int`    | 汇总后通过的用例数。                                                |
-| `finalFailed` | `int`    | 最后一轮仍失败的用例数。TestNG 断言失败不会把批次调度状态改成异常。 |
-| `actualPassPercent` | `int` | 通过数占总用例数的百分比，取整数部分；总数为零时返回 0。 |
-| `progressUrl` | `String` | 与 `resultUrl` 相同的执行详情入口。                                        |
-| `resultUrl`   | `String` | 永久执行详情入口；支持匿名查看，已登录且有项目权限时进入控制台。        |
+| 字段                | 类型     | 说明                                                                |
+| ------------------- | -------- | ------------------------------------------------------------------- |
+| `batchId`           | `String` | 新建的 AutoForge 执行批次 ID。                                      |
+| `status`            | `String` | 批次机器状态；插件只在状态为 `succeeded` 时成功返回。               |
+| `statusLabel`       | `String` | 面向用户的批次状态名称。                                            |
+| `totalCases`        | `int`    | 批次总用例数。                                                      |
+| `totalPassed`       | `int`    | 汇总后通过的用例数。                                                |
+| `finalFailed`       | `int`    | 最后一轮仍失败的用例数。TestNG 断言失败不会把批次调度状态改成异常。 |
+| `actualPassPercent` | `int`    | 通过数占总用例数的百分比，取整数部分；总数为零时返回 0。            |
+| `progressUrl`       | `String` | 与 `resultUrl` 相同的执行详情入口。                                 |
+| `resultUrl`         | `String` | 永久执行详情入口；支持匿名查看，已登录且有项目权限时进入控制台。    |
 
 ## 运行行为与网络要求
 

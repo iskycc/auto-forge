@@ -684,7 +684,7 @@ async function exerciseDdtQuickExecution(
   const response = await submitted;
   expect(response.status(), await response.text()).toBe(201);
   const batch = (await response.json()) as { id: string };
-  await expect(page).toHaveURL(new RegExp(`/run-batches/${batch.id}$`));
+  await expect(page).toHaveURL((url) => url.pathname === `/run-batches/${batch.id}`);
   const terminal = await waitForTerminalBatch(
     page,
     batch.id,

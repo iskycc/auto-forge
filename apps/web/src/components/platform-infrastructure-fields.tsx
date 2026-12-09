@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { Alert, Card, Tag, Typography } from "antd";
-import Link from "next/link";
+import { WorkspaceLink as Link } from "@/components/workspace-navigation";
 import { Database, HardDrive, Network, Server, Zap } from "lucide-react";
 import {
   platformInfrastructureCheckResultSchema,

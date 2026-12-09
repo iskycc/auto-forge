@@ -1,3 +1,4 @@
+import { WorkspaceFilterFields } from "@/components/workspace-navigation";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
@@ -126,6 +127,7 @@ export default async function AuditPage({ searchParams }: AuditPageProps) {
           className={cn("audit-filter-panel", pageStyles["audit-filter-panel"])}
           method="get"
         >
+          <WorkspaceFilterFields />
           <div className={cn("audit-filter-grid", pageStyles["audit-filter-grid"])}>
             <label>
               搜索记录

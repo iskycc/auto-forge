@@ -169,7 +169,11 @@ export class PublicSuiteExecutionService {
     const batch = replay
       ? await this.runs.getSummary(replay)
       : await this.runs.create(
-          { suiteId, delaySeconds: validated.delaySeconds },
+          {
+            suiteId,
+            delaySeconds: validated.delaySeconds,
+            ...(validated.concurrency === undefined ? {} : { concurrency: validated.concurrency }),
+          },
           { username: actor.username, source: actor.source },
           {
             publisher,

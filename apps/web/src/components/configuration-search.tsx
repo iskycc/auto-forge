@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 
 import type { Permission } from "@autoforge/domain";
 import { ChevronRight, Search } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceLink as Link } from "@/components/workspace-navigation";
 
 import { ActionDialog } from "@/components/action-dialog";
 import { Input } from "@/components/ui";

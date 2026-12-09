@@ -26,7 +26,7 @@ import {
 } from "@autoforge/contracts";
 import type { CaseVersion } from "@autoforge/domain";
 import { GitCompareArrows, History } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceLink as Link } from "@/components/workspace-navigation";
 import { LinkButton } from "@/components/ui/link-button";
 import { useRouter } from "next/navigation";
 import { Fragment, useMemo, useState } from "react";

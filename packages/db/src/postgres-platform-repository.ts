@@ -1,5 +1,6 @@
 import type {
   CaseSuiteChangedMember,
+  CaseSuiteLockEditorAccount,
   CaseSuiteMemberChange,
   CaseSuiteMemberKind,
 } from "@autoforge/contracts";
@@ -70,6 +71,14 @@ import {
 } from "./ddt-execution-sql";
 import { getTableColumns } from "drizzle-orm";
 import { caseSuitePinPriority } from "./case-suite-pins-query";
+import {
+  caseSuiteLockEditorAccountsById,
+  EMPTY_CASE_SUITE_LOCK_EDITORS,
+  readCaseSuiteLockEditors,
+  searchCaseSuiteLockEditorAccounts,
+  serializeCaseSuiteLockEditors,
+  validateCaseSuiteLockEditorAccounts,
+} from "./case-suite-lock-editors";
 import { roundRecoveryCredentialSourcesQuery } from "./round-recovery-credential-sources-query";
 import type { RoundRecoveryCredentialSource } from "@autoforge/contracts";
 import type {
@@ -109,6 +118,7 @@ import {
   DomainError,
   assertCaseSuiteActive,
   assertCaseSuiteEditable,
+  assertCaseSuiteEditorListOwner,
   assertCaseSuiteRevision,
   assertCaseSuiteLockOwner,
   assertCaseSuiteCanArchive,
@@ -384,6 +394,7 @@ function toSuite(row: typeof pgCaseSuites.$inferSelect, caseCount: number): Case
     ...(row.lockedBy ? { lockedBy: row.lockedBy } : {}),
     ...(row.lockedByName ? { lockedByName: row.lockedByName } : {}),
     ...(row.lockedAt ? { lockedAt: row.lockedAt } : {}),
+    ...readCaseSuiteLockEditors(row.lockedBy, row.lockEditorsJson),
     isRerun: row.isRerun,
     projectId: row.projectId,
     name: row.name,
@@ -2792,19 +2803,13 @@ export class PostgresCaseSuiteRepository implements CaseSuiteRepository {
     return suite;
   }
 
-  async addCases(input: {
-    suiteId: string;
-    items: Array<{ id: string; caseDefinitionId: string }>;
-    versionId: string;
-    actorId?: string;
-    remark?: string;
-    updatedAt: string;
-  }): Promise<CaseSuite> {
+  async addCases(input: Parameters<CaseSuiteRepository["addCases"]>[0]): Promise<CaseSuite> {
     await this.ready();
     await runPostgresDrizzleTransaction(this.handle, async (transaction) => {
       assertCaseSuiteEditable(
         await lockPostgresSuiteMutationState(transaction, input.suiteId),
         input.actorId,
+        input,
       );
       if (!input.items.length) return;
       const added: string[] = [];
@@ -2849,19 +2854,13 @@ export class PostgresCaseSuiteRepository implements CaseSuiteRepository {
     return suite;
   }
 
-  async removeCases(input: {
-    suiteId: string;
-    caseDefinitionIds: string[];
-    versionId: string;
-    actorId?: string;
-    remark?: string;
-    updatedAt: string;
-  }): Promise<CaseSuite> {
+  async removeCases(input: Parameters<CaseSuiteRepository["removeCases"]>[0]): Promise<CaseSuite> {
     await this.ready();
     await runPostgresDrizzleTransaction(this.handle, async (transaction) => {
       assertCaseSuiteEditable(
         await lockPostgresSuiteMutationState(transaction, input.suiteId),
         input.actorId,
+        input,
       );
       const removed: string[] = [];
       for (const ids of batchesOf(input.caseDefinitionIds, POSTGRES_WRITE_BATCH_SIZE)) {
@@ -2902,19 +2901,13 @@ export class PostgresCaseSuiteRepository implements CaseSuiteRepository {
     return suite;
   }
 
-  async addDdtCases(input: {
-    suiteId: string;
-    items: Array<{ id: string; ddtCaseId: string }>;
-    versionId: string;
-    actorId?: string;
-    remark?: string;
-    updatedAt: string;
-  }): Promise<CaseSuite> {
+  async addDdtCases(input: Parameters<CaseSuiteRepository["addDdtCases"]>[0]): Promise<CaseSuite> {
     await this.ready();
     await runPostgresDrizzleTransaction(this.handle, async (transaction) => {
       assertCaseSuiteEditable(
         await lockPostgresSuiteMutationState(transaction, input.suiteId),
         input.actorId,
+        input,
       );
       const added: string[] = [];
       for (const items of batchesOf(input.items, POSTGRES_WRITE_BATCH_SIZE)) {
@@ -2950,19 +2943,15 @@ export class PostgresCaseSuiteRepository implements CaseSuiteRepository {
     return suite;
   }
 
-  async removeDdtCases(input: {
-    suiteId: string;
-    ddtCaseIds: string[];
-    versionId: string;
-    actorId?: string;
-    remark?: string;
-    updatedAt: string;
-  }): Promise<CaseSuite> {
+  async removeDdtCases(
+    input: Parameters<CaseSuiteRepository["removeDdtCases"]>[0],
+  ): Promise<CaseSuite> {
     await this.ready();
     await runPostgresDrizzleTransaction(this.handle, async (transaction) => {
       assertCaseSuiteEditable(
         await lockPostgresSuiteMutationState(transaction, input.suiteId),
         input.actorId,
+        input,
       );
       const removed: string[] = [];
       for (const ids of batchesOf(input.ddtCaseIds, POSTGRES_WRITE_BATCH_SIZE)) {
@@ -3103,6 +3092,7 @@ export class PostgresCaseSuiteRepository implements CaseSuiteRepository {
           lockedBy: input.locked ? input.actorId : null,
           lockedByName: input.locked ? input.actorName : null,
           lockedAt: input.locked ? input.updatedAt : null,
+          ...(!input.locked ? { lockEditorsJson: EMPTY_CASE_SUITE_LOCK_EDITORS } : {}),
           revision: sql`${pgCaseSuites.revision} + 1`,
           updatedAt: input.updatedAt,
         })
@@ -3116,6 +3106,59 @@ export class PostgresCaseSuiteRepository implements CaseSuiteRepository {
       if (!saved) await throwPostgresSuiteConflict(transaction, input.suiteId);
     });
     return (await this.getSummary(input.suiteId))!;
+  }
+
+  async listLockEditorAccounts(userIds: readonly string[]): Promise<CaseSuiteLockEditorAccount[]> {
+    if (!userIds.length) return [];
+    await this.ready();
+    return (
+      await this.handle.db.execute<CaseSuiteLockEditorAccount>(
+        caseSuiteLockEditorAccountsById(userIds),
+      )
+    ).rows;
+  }
+
+  async searchLockEditorAccounts(ownerId: string, query: string, limit: number) {
+    await this.ready();
+    return (
+      await this.handle.db.execute<CaseSuiteLockEditorAccount>(
+        searchCaseSuiteLockEditorAccounts(ownerId, query, limit),
+      )
+    ).rows;
+  }
+
+  async setLockEditors(input: Parameters<CaseSuiteRepository["setLockEditors"]>[0]) {
+    await this.ready();
+    return runPostgresDrizzleTransaction(this.handle, async (transaction) => {
+      const suite = await lockPostgresSuiteMutationState(transaction, input.suiteId);
+      assertCaseSuiteEditorListOwner(suite, input.actorId);
+      assertCaseSuiteRevision(suite.revision, input.expectedRevision);
+      const accounts = input.userIds.length
+        ? (
+            await transaction.execute<CaseSuiteLockEditorAccount>(
+              caseSuiteLockEditorAccountsById(input.userIds),
+            )
+          ).rows
+        : [];
+      validateCaseSuiteLockEditorAccounts(
+        input.userIds,
+        accounts,
+        input.actorId,
+        suite.lockEditorIds ?? [],
+      );
+      const lockEditorsJson = serializeCaseSuiteLockEditors(input.userIds);
+      if (suite.lockEditorsJson === lockEditorsJson)
+        return { revision: suite.revision, items: accounts };
+      await transaction
+        .update(pgCaseSuites)
+        .set({
+          lockEditorsJson,
+          revision: sql`${pgCaseSuites.revision} + 1`,
+          updatedAt: input.updatedAt,
+        })
+        .where(eq(pgCaseSuites.id, input.suiteId));
+      return { revision: suite.revision + 1, items: accounts };
+    });
   }
 
   async deleteSuite(input: {
@@ -3323,11 +3366,16 @@ async function lockPostgresSuiteMutationState(
 ) {
   // Serialize member/configuration writes with archiving, without loading the member list.
   const [suite] = await transaction
-    .select({ status: pgCaseSuites.status, lockedBy: pgCaseSuites.lockedBy })
+    .select({
+      status: pgCaseSuites.status,
+      lockedBy: pgCaseSuites.lockedBy,
+      revision: pgCaseSuites.revision,
+      lockEditorsJson: pgCaseSuites.lockEditorsJson,
+    })
     .from(pgCaseSuites)
     .where(eq(pgCaseSuites.id, suiteId))
     .for("update");
-  return suite;
+  return suite && { ...suite, ...readCaseSuiteLockEditors(suite.lockedBy, suite.lockEditorsJson) };
 }
 
 async function touchPostgresSuite(

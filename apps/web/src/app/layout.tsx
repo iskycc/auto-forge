@@ -13,6 +13,7 @@ import { UiFeedbackProvider } from "@/components/ui-feedback";
 import { LoginDialogProvider } from "@/components/login-dialog-provider";
 import { currentIdentity } from "@/lib/auth";
 import { getPlatformServices } from "@/lib/services";
+import { requestWorkspaceLocation } from "@/lib/request-workspace-location";
 import {
   selectableProjectIds,
   selectedProjectHierarchy,
@@ -42,20 +43,25 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   const projects = identity
     ? await services.identities.listProjects(selectableProjectIds(identity)).catch(() => [])
     : [];
-  const activeProjectId = identity ? await selectedProjectId(identity, projects) : undefined;
+  const activeProjectId = identity
+    ? await selectedProjectId(identity, projects, undefined, { strict: false })
+    : undefined;
   const permissions = identity ? permissionsForProject(identity, activeProjectId) : undefined;
   const activeProjectStructure = activeProjectId
     ? await services.projectStructures.list(activeProjectId).catch(() => undefined)
     : undefined;
-  const activeHierarchy = await selectedProjectHierarchy(activeProjectStructure);
+  const activeHierarchy = await selectedProjectHierarchy(activeProjectStructure, { strict: false });
+  const { scope: requestWorkspaceScope } = await requestWorkspaceLocation();
   const projectVersions =
     activeProjectStructure?.versions
-      .filter((version) => version.status === "active")
+      .filter(
+        (version) => version.status === "active" || version.id === activeHierarchy.projectVersionId,
+      )
       .map((version) => ({
         id: version.id,
         name: version.name,
         stages: version.stages
-          .filter((stage) => stage.status === "active")
+          .filter((stage) => stage.status === "active" || stage.id === activeHierarchy.testStageId)
           .map(({ id, name }) => ({ id, name })),
       })) ?? [];
   return (
@@ -93,6 +99,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
                         forcePasswordChange: identity.user.forcePasswordChange,
                         projects: projects.map(({ id, name }) => ({ id, name })),
                         selectedProjectId: activeProjectId,
+                        requestWorkspaceScope,
                         projectVersions,
                         selectedProjectVersionId: activeHierarchy.projectVersionId,
                         selectedTestStageId: activeHierarchy.testStageId,

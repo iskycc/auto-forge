@@ -36,7 +36,8 @@ export type DocumentationSection = {
   table?: { columns: readonly string[]; rows: readonly (readonly string[])[] };
   note?: { tone: "info" | "warning" | "success"; title: string; description: string };
   links?: readonly { label: string; topic: DocumentationTopic; section: string }[];
-  preview?: "retry-configuration" | "final-failure-rerun" | "create-rerun-task";
+  preview?:
+    "execution-concurrency" | "retry-configuration" | "final-failure-rerun" | "create-rerun-task";
 };
 export type DocumentationArticle = {
   topic: DocumentationTopic;

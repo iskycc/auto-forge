@@ -120,7 +120,7 @@ jobs:
       matrix:
         include:
           - scenario: assets
-            specs: tests/e2e/case-suite-lifecycle.spec.ts tests/e2e/jar-import.spec.ts tests/e2e/project-isolation.spec.ts
+            specs: tests/e2e/case-suite-lifecycle.spec.ts tests/e2e/case-suite-lock-editors.spec.ts tests/e2e/jar-import.spec.ts tests/e2e/project-isolation.spec.ts
             project_maximum_concurrency: ""
             screenshots: true
           - scenario: analysis

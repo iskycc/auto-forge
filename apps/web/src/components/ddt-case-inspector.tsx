@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { uiPatterns } from "@/components/ui/patterns";
 
 import { useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import type { DdtScope } from "@autoforge/domain";
 import { ArrowLeft, AlertCircle } from "lucide-react";
 import { Button } from "./ui";
@@ -16,6 +17,7 @@ import { LoadingState } from "./loading-state";
 import { CaseDetailContent, CaseHistoryContent } from "./case-detail-content";
 import { OpenRunDialogButton } from "./global-run-dialog";
 import { readApiError } from "@/lib/client-api";
+import { updateDirectoryLocation } from "@/lib/directory-location";
 import type { DdtCaseDetailView } from "@/lib/ddt-case-detail-view";
 
 export function DdtCaseInspector({
@@ -27,8 +29,8 @@ export function DdtCaseInspector({
   caseId: string;
   onClose(): void;
 }) {
-  const [definitionOpened, setDefinitionOpened] = useState(false);
-  const [section, setSection] = useState<"history" | "definition">("history");
+  const linkedDefinition = useSearchParams().get("ddtPanel") === "definition";
+  const [definitionOpened, setDefinitionOpened] = useState(linkedDefinition);
   const [detail, setDetail] = useState<DdtCaseDetailView>();
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -49,6 +51,7 @@ export function DdtCaseInspector({
     return () => controller.abort();
   }, [endpoint, retry]);
   const execution = detail?.executionDetail;
+  const section = linkedDefinition && execution ? "definition" : "history";
   return (
     <>
       <header className={cn("ddt-detail-toolbar", ddtCaseInspectorStyles["ddt-detail-toolbar"])}>
@@ -133,8 +136,11 @@ export function DdtCaseInspector({
               label="DDT 用例详情内容"
               value={section}
               onChange={(nextSection) => {
-                setSection(nextSection);
                 if (nextSection === "definition") setDefinitionOpened(true);
+                updateDirectoryLocation(
+                  { ddtPanel: nextSection === "definition" ? "definition" : "execution" },
+                  "push",
+                );
               }}
               items={[
                 { key: "history", label: "执行与分析" },
@@ -156,7 +162,7 @@ export function DdtCaseInspector({
                   presentation="inspector"
                 />
               </div>
-              {execution && definitionOpened ? (
+              {execution && (definitionOpened || section === "definition") ? (
                 <div
                   hidden={section !== "definition"}
                   className="grid min-w-0 gap-3 [&[hidden]]:hidden"

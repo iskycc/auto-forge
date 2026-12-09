@@ -8,6 +8,7 @@ import type { RunnerDirectoryEntry } from "@/components/run-batch-rounds";
 import { hasPermissionInAnyScope, requirePageProjectScope } from "@/lib/auth";
 import { toExecutionBatchView } from "@/lib/execution-batch-view";
 import { getPlatformServices } from "@/lib/services";
+import { canonicalWorkspaceResource } from "@/lib/request-workspace-location";
 import { isDomainError } from "@autoforge/domain";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +28,15 @@ export default async function RunBatchDetailsPage({
     notFound();
   }
   const batch = overview.batch;
+  const projectVersion = batch.policy?.projectVersionId
+    ? (await services.projectStructures.list(batch.projectId)).versions.find(
+        (version) => version.id === batch.policy?.projectVersionId,
+      )
+    : undefined;
+  await canonicalWorkspaceResource(
+    { projectId: batch.projectId, projectVersionId: batch.policy?.projectVersionId },
+    projectVersion?.stages,
+  );
   const requestedByName = await services.platformOperations.readExecutionInitiatorName(
     identity,
     batch,
@@ -37,12 +47,6 @@ export default async function RunBatchDetailsPage({
         if (isDomainError(error) && error.code === "CASE_SUITE_NOT_FOUND") return null;
         throw error;
       });
-  const projectVersion = batch.policy?.projectVersionId
-    ? (await services.projectStructures.list(batch.projectId)).versions.find(
-        (version) => version.id === batch.policy?.projectVersionId,
-      )
-    : undefined;
-
   // 执行机目录把 UUID 映射为名称与实时资源快照；没有 runner.read 权限时
   // 传空目录，组件回落展示 UUID 短码，不泄露执行机清单。
   let runnerDirectory: RunnerDirectoryEntry[] = [];

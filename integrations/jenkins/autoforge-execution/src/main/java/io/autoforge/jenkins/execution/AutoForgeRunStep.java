@@ -23,6 +23,7 @@ public final class AutoForgeRunStep extends Step {
     private final Secret apiKey;
     private long timeoutSeconds;
     private List<String> environmentAddresses;
+    private Integer concurrency;
 
     @DataBoundConstructor
     public AutoForgeRunStep(String baseUrl, String suiteId, String apiKey) {
@@ -36,10 +37,19 @@ public final class AutoForgeRunStep extends Step {
     public Secret getApiKey() { return apiKey; }
     public long getTimeoutSeconds() { return timeoutSeconds; }
     public List<String> getEnvironmentAddresses() { return environmentAddresses; }
+    public Integer getConcurrency() { return concurrency; }
 
     @DataBoundSetter
     public void setEnvironmentAddresses(List<String> environmentAddresses) {
         this.environmentAddresses = environmentAddresses == null ? null : List.copyOf(environmentAddresses);
+    }
+
+    @DataBoundSetter
+    public void setConcurrency(Integer concurrency) {
+        if (concurrency != null && (concurrency < 1 || concurrency > 10_000)) {
+            throw new IllegalArgumentException("concurrency 必须为 1～10,000 的整数。");
+        }
+        this.concurrency = concurrency;
     }
 
     /** Zero uses the server recommendation; an explicit value may only shorten the signed-link lifetime. */
@@ -65,6 +75,7 @@ public final class AutoForgeRunStep extends Step {
         private final Secret apiKey;
         private final long timeoutSeconds;
         private final List<String> environmentAddresses;
+        private final Integer concurrency;
         private final AutoForgeRunCancellation cancellation = new AutoForgeRunCancellation();
         private volatile Throwable cancellationCause;
 
@@ -75,6 +86,7 @@ public final class AutoForgeRunStep extends Step {
             this.apiKey = step.apiKey;
             this.timeoutSeconds = step.timeoutSeconds;
             this.environmentAddresses = step.environmentAddresses;
+            this.concurrency = step.concurrency;
         }
 
         @Override
@@ -87,7 +99,7 @@ public final class AutoForgeRunStep extends Step {
                     apiKey.getPlainText(),
                     timeoutSeconds,
                     listener.getLogger(),
-                    cancellation).runToCompletion(suiteId, environmentAddresses);
+                    cancellation).runToCompletion(suiteId, environmentAddresses, concurrency);
                 throwIfStopped();
                 return result;
             } catch (Exception failure) {

@@ -21,11 +21,15 @@ export async function POST(request: Request, context: Context): Promise<NextResp
     );
     const { suiteId } = await context.params;
     const services = await getPlatformServices();
-    const projectIds = services.identityAccess.projectScope(identity, "case_suite.manage");
+    const suite = await services.caseSuites.getAuthorizedSummary(
+      suiteId,
+      identity,
+      "case_suite.manage",
+    );
     const caseDefinitionIds = await services.caseSuites.missingCaseIds(
       suiteId,
       input.caseDefinitionIds,
-      projectIds,
+      [suite.projectId],
     );
     return NextResponse.json({ caseDefinitionIds });
   } catch (error) {

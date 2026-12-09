@@ -1,7 +1,7 @@
 import { Tooltip } from "antd";
 import { cn } from "@/lib/utils";
 import { ArrowLeft, Link2 } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceLink as Link } from "@/components/workspace-navigation";
 import { ColorModeToggle } from "./color-mode-toggle";
 import type { ReactNode } from "react";
 

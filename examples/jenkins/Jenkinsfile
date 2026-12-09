@@ -12,6 +12,7 @@ pipeline {
     string(name: 'AUTOFORGE_PROJECT_VERSION', defaultValue: '1.0.0', description: '目标项目版本名称')
     string(name: 'AUTOFORGE_SUITE_ID', defaultValue: '', description: '已绑定同一项目版本的用例任务 ID')
     string(name: 'AUTOFORGE_ENVIRONMENT_IPS', defaultValue: '', description: '本次执行环境 IP，多个用逗号分隔，留空使用任务默认值')
+    string(name: 'AUTOFORGE_CONCURRENCY', defaultValue: '', description: '本次执行并发，填 1 至 10000 的整数，留空使用任务默认值')
   }
 
   environment {
@@ -51,6 +52,9 @@ pipeline {
             ]
             if (params.AUTOFORGE_ENVIRONMENT_IPS?.trim()) {
               execution.environmentAddresses = params.AUTOFORGE_ENVIRONMENT_IPS.split(',', -1).collect { it.trim() }
+            }
+            if (params.AUTOFORGE_CONCURRENCY?.trim()) {
+              execution.concurrency = params.AUTOFORGE_CONCURRENCY.trim().toInteger()
             }
             def result = autoforgeRun(execution)
             currentBuild.description = "AutoForge：通过 ${result.totalPassed}/${result.totalCases}（${result.actualPassPercent}%），最终失败 ${result.finalFailed}"

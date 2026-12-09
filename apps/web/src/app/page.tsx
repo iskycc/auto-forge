@@ -27,12 +27,13 @@ import {
   UsersRound,
   XCircle,
 } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceLink as Link } from "@/components/workspace-navigation";
 import { redirect } from "next/navigation";
 import type { CSSProperties, ReactNode } from "react";
 
 import { PublicDashboard } from "@/components/public-dashboard";
-import { currentIdentity, hasPermissionInAnyScope } from "@/lib/auth";
+import { currentIdentity, currentPageDestination, hasPermissionInAnyScope } from "@/lib/auth";
+import { passwordChangePath } from "@/lib/authentication-return-path";
 import {
   isActiveRunBatch,
   runBatchCompletionPercent,
@@ -70,7 +71,8 @@ export default async function DashboardPage() {
     ]);
     return <PublicDashboard initialStatistics={statistics} setupRequired={setupRequired} />;
   }
-  if (identity.user.forcePasswordChange) redirect("/account/security");
+  if (identity.user.forcePasswordChange)
+    redirect(passwordChangePath(await currentPageDestination()));
   const projects = await services.identities
     .listProjects(selectableProjectIds(identity))
     .catch(() => []);

@@ -83,6 +83,7 @@ import { LoadingState } from "@/components/loading-state";
 import { Button, Input, Select, Textarea } from "@/components/ui";
 import { readApiErrorMessage } from "@/lib/client-api";
 import { copyRichTextToClipboard } from "@/lib/client-clipboard";
+import { updateDirectoryLocation } from "@/lib/directory-location";
 import { formatFailureAnalysisClipboard } from "@/lib/failure-analysis-clipboard";
 import {
   readFailureAnalysisPreferences,
@@ -388,20 +389,17 @@ export function FailureAnalysisWorkspace({
 
   useEffect(() => {
     if (!preferencesReady) return;
-    const parameters = new URLSearchParams({ view });
-    if (query) parameters.set("candidateQuery", query);
-    if (sort !== "class_path") parameters.set("candidateSort", sort);
-    if (direction !== "asc") parameters.set("candidateDirection", direction);
-    if (analysisQuery) parameters.set("analysisQuery", analysisQuery);
-    if (claimSort !== "class_path") parameters.set("analysisSort", claimSort);
-    if (claimDirection !== "asc") parameters.set("analysisDirection", claimDirection);
-    if (completionOrder !== "pending_first") parameters.set("completionOrder", completionOrder);
-    if (!includeCompleted) parameters.set("includeCompleted", "false");
-    window.history.replaceState(
-      null,
-      "",
-      `/case-analysis/${encodeURIComponent(initialBatchId)}?${parameters}`,
-    );
+    updateDirectoryLocation({
+      view,
+      candidateQuery: query,
+      candidateSort: sort === "class_path" ? undefined : sort,
+      candidateDirection: direction === "asc" ? undefined : direction,
+      analysisQuery,
+      analysisSort: claimSort === "class_path" ? undefined : claimSort,
+      analysisDirection: claimDirection === "asc" ? undefined : claimDirection,
+      completionOrder: completionOrder === "pending_first" ? undefined : completionOrder,
+      includeCompleted: includeCompleted ? undefined : "false",
+    });
   }, [
     analysisQuery,
     claimDirection,
@@ -409,7 +407,6 @@ export function FailureAnalysisWorkspace({
     completionOrder,
     direction,
     includeCompleted,
-    initialBatchId,
     query,
     sort,
     view,

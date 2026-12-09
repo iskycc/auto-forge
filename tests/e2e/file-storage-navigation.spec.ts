@@ -62,15 +62,23 @@ test("file storage navigation groups sources and storage, with separate log mana
   );
   await page.goto("/settings/platform?section=storage&category=case-source&query=initialization");
   await expect(page).toHaveURL(
-    /\/objects\?section=storage&category=case-source&query=initialization$/,
+    (url) =>
+      url.pathname === "/objects" &&
+      url.searchParams.get("section") === "storage" &&
+      url.searchParams.get("category") === "case-source" &&
+      url.searchParams.get("query") === "initialization",
   );
   await expect(page.getByRole("textbox", { name: "搜索文件名称或路径" })).toHaveValue(
     "initialization",
   );
   await page.goto("/settings/platform?section=archives");
-  await expect(page).toHaveURL(/\/logs\?section=archives$/);
+  await expect(page).toHaveURL(
+    (url) => url.pathname === "/logs" && url.searchParams.get("section") === "archives",
+  );
   await page.goto("/objects?section=archives");
-  await expect(page).toHaveURL(/\/logs\?section=archives$/);
+  await expect(page).toHaveURL(
+    (url) => url.pathname === "/logs" && url.searchParams.get("section") === "archives",
+  );
   for (const width of [1024, 1536]) {
     await page.setViewportSize({ width, height: 960 });
     await expectUiIntegrity(page);
@@ -81,14 +89,25 @@ test("file storage navigation groups sources and storage, with separate log mana
   }
   await page.getByRole("link", { name: "日志配置", exact: true }).click();
   await expect(page.getByText("当前使用本地日志存储", { exact: true })).toBeVisible();
-  await page.goto("/settings/platform?section=diagnostics");
-  await expect(page).toHaveURL(/\/system-info$/);
+  await page.goto(
+    `/settings/platform?${new URLSearchParams({ section: "diagnostics", projectId, projectVersionId: source.projectVersionId, testStageId: source.testStageId })}`,
+  );
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === "/system-info" &&
+      !url.searchParams.has("section") &&
+      url.searchParams.get("projectId") === projectId &&
+      url.searchParams.get("projectVersionId") === source.projectVersionId &&
+      url.searchParams.get("testStageId") === source.testStageId,
+  );
   await expect(navigation.getByRole("link", { name: "系统信息", exact: true })).toHaveAttribute(
     "aria-current",
     "page",
   );
   await page.goto("/settings/platform?section=logs");
-  await expect(page).toHaveURL(/\/logs\?section=databases$/);
+  await expect(page).toHaveURL(
+    (url) => url.pathname === "/logs" && url.searchParams.get("section") === "databases",
+  );
   await page.goto("/settings/platform?section=configuration");
   const settingsTabs = page.getByRole("navigation", { name: "平台设置模块", exact: true });
   await expect(settingsTabs.getByRole("link", { name: "存储空间", exact: true })).toHaveCount(0);
@@ -97,7 +116,13 @@ test("file storage navigation groups sources and storage, with separate log mana
   const search = page.getByRole("dialog", { name: "配置搜索", exact: true });
   await search.getByRole("searchbox", { name: "搜索配置项" }).fill("日志归档");
   await search.getByRole("link", { name: /日志归档/ }).click();
-  await expect(page).toHaveURL(/\/logs\?section=archives$/);
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === "/logs" &&
+      url.searchParams.get("section") === "archives" &&
+      url.searchParams.get("projectId") === projectId &&
+      url.searchParams.get("projectVersionId") === source.projectVersionId,
+  );
 });
 
 async function createScopedReader(page: Page, permission: "settings.read" | "case_source.read") {

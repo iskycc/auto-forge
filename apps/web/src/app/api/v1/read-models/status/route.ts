@@ -1,4 +1,4 @@
-import { authorizeReadModelQuery } from "@/lib/read-model-authorization";
+import { authorizeStoredReadModel } from "@/lib/read-model-authorization";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { DomainError } from "@autoforge/domain";
@@ -21,7 +21,7 @@ async function authorizedSnapshots(request: Request, ids: string[]) {
     const snapshot = await services.readModels.inspect(id);
     if (!snapshot)
       throw new DomainError("READ_MODEL_NOT_FOUND", "当前数据已过期，请重新打开页面。");
-    authorizeReadModelQuery(identity, snapshot.query);
+    await authorizeStoredReadModel(identity, snapshot.query, services.caseSuites);
     const current = await services.readModels.read(snapshot.query);
     results.push({ query: snapshot.query, status: current.status });
   }

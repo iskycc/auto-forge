@@ -1,10 +1,11 @@
 "use client";
 import { cn } from "@/lib/utils";
 
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
 import { readApiErrorMessage } from "@/lib/client-api";
+import { matchesWorkspaceScope, switchWorkspaceHref } from "@/lib/workspace-location";
 import { ProjectHierarchyPicker } from "./project-hierarchy-picker";
 import {
   CreateProjectHierarchyDialog,
@@ -13,17 +14,7 @@ import {
 } from "./create-project-hierarchy-dialog";
 import { useToast } from "./ui-feedback";
 import { VersionInitializationDialog } from "./version-initialization-dialog";
-
-const PROJECT_DEPENDENT_PARAMETERS = [
-  "projectId",
-  "projectVersionId",
-  "testStageId",
-  "caseProjectId",
-  "caseProjectVersionId",
-  "cursor",
-  "cursorPage",
-  "cursorTrail",
-] as const;
+import { useWorkspaceScope } from "./workspace-navigation";
 
 type ProjectVersionOption = {
   id: string;
@@ -51,26 +42,25 @@ export function GlobalProjectSwitcher({
   canReadSelectedProject: boolean;
 }) {
   const router = useRouter();
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
   const toast = useToast();
-  const [context, setContext] = useState<ProjectContext>({
+  const requestedScope = useWorkspaceScope();
+  const context: ProjectContext = {
     projectId: selectedProjectId,
     ...(selectedProjectVersionId ? { projectVersionId: selectedProjectVersionId } : {}),
     ...(selectedTestStageId ? { testStageId: selectedTestStageId } : {}),
-  });
+  };
   const [pending, setPending] = useState(false);
   const [navigating, startNavigation] = useTransition();
   const [creationTarget, setCreationTarget] = useState<HierarchyCreationTarget | null>(null);
   const [initializing, setInitializing] = useState(false);
-  const versions = context.projectId === selectedProjectId ? projectVersions : [];
+  const versions = projectVersions;
   const project = projects.find((item) => item.id === context.projectId);
   const version = versions.find((item) => item.id === context.projectVersionId);
   const stages = version?.stages ?? [];
-  // During a project transition the old project's permissions must not enable actions on the new one.
-  const canManage = canManageSelectedProject && context.projectId === selectedProjectId;
-  const canRead = canReadSelectedProject && context.projectId === selectedProjectId;
-  const disabled = pending || navigating || creationTarget !== null || initializing;
+  const settling = Boolean(requestedScope && !matchesWorkspaceScope(requestedScope, context));
+  const canManage = canManageSelectedProject && !settling;
+  const canRead = canReadSelectedProject && !settling;
+  const disabled = pending || navigating || settling || creationTarget !== null || initializing;
 
   async function activateContext(nextContext: ProjectContext): Promise<void> {
     const response = await fetch("/api/v1/selected-project", {
@@ -80,12 +70,10 @@ export function GlobalProjectSwitcher({
     });
     const message = await readApiErrorMessage(response, "项目层级切换失败。");
     if (message) throw new Error(message);
-    setContext((await response.json()) as ProjectContext);
-    const next = new URLSearchParams(searchParams.toString());
-    for (const parameter of PROJECT_DEPENDENT_PARAMETERS) next.delete(parameter);
+    const selected = (await response.json()) as ProjectContext;
     startNavigation(() => {
-      router.replace(next.size > 0 ? `${pathname}?${next}` : pathname);
-      router.refresh();
+      if (sameContext(context, selected)) router.refresh();
+      else router.push(switchWorkspaceHref(new URL(window.location.href), selected));
     });
   }
 

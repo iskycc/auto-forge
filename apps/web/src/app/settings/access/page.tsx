@@ -52,11 +52,11 @@ export default async function AccessSettingsPage({
   const heading = accessSectionHeading(accessSection);
   // Load only the active section and visible user page; project readers never query global accounts.
   const needsRoles = activeSection === "users" || activeSection === "roles";
-  const projects =
-    needsRoles && capabilities.projectRead
-      ? await services.identityAccess.listProjects(identity)
-      : [];
-  const projectId = await selectedProjectId(identity, projects, "project.read");
+  const needsProjects = needsRoles && capabilities.projectRead;
+  const projects = needsProjects ? await services.identityAccess.listProjects(identity) : [];
+  const projectId = needsProjects
+    ? await selectedProjectId(identity, projects, "project.read")
+    : undefined;
   const currentProject = projects.find((project) => project.id === projectId);
   const projectScope =
     activeSection === "users" &&

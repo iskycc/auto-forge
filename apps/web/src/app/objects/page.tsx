@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { redirectWorkspacePage } from "@/lib/request-workspace-location";
 import { hasPermission, hasPermissionInAnyScope } from "@autoforge/domain";
 import { storageInventoryCategorySchema } from "@autoforge/contracts";
 import { FileSourcesPanel, type FileSourceFilters } from "@/components/file-sources-panel";
@@ -37,7 +38,8 @@ export default async function FileStoragePage({
 }) {
   const identity = await requirePageAnyPermission(["case_source.read", "settings.read"]);
   const parameters = await searchParams;
-  if (parameters.section === "archives") redirect(fileStorageLocation("archives"));
+  if (parameters.section === "archives")
+    return redirectWorkspacePage(fileStorageLocation("archives"));
   const canReadSources = hasPermissionInAnyScope(identity, "case_source.read");
   const canReadStorage = hasPermission(identity, "settings.read");
   const activeSection: Exclude<FileStorageSection, "archives"> =

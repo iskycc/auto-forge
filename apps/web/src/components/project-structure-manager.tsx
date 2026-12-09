@@ -17,7 +17,8 @@ import type {
 } from "@autoforge/domain";
 import { CheckCircle2, FolderTree, Link2, Trash2 } from "lucide-react";
 import { Tag } from "antd";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { updateDirectoryLocation } from "@/lib/directory-location";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { Button, FileInput, Input, OperationProgress, Select } from "@/components/ui";
@@ -49,6 +50,7 @@ export function ProjectStructureManager({
   timeZone: string;
 }) {
   const router = useRouter();
+  const requestedVersionId = useSearchParams().get("resourceVersionId");
   const confirmAction = useConfirm();
   const showConcurrentModification = useConcurrentModificationFeedback();
   const toast = useToast();
@@ -63,11 +65,11 @@ export function ProjectStructureManager({
     percent: number;
   }>();
   const [inheritDialogOpen, setInheritDialogOpen] = useState(false);
-  const [selectedVersionId, setSelectedVersionId] = useState(
-    initialStructure.versions.some((version) => version.id === initialVersionId)
-      ? (initialVersionId ?? "")
-      : (initialStructure.versions[0]?.id ?? ""),
-  );
+  const selectedVersionId =
+    structure.versions.find(({ id }) => id === requestedVersionId)?.id ??
+    structure.versions.find(({ id }) => id === initialVersionId)?.id ??
+    structure.versions[0]?.id ??
+    "";
 
   useEffect(() => {
     const list = versionListRef.current;
@@ -89,11 +91,6 @@ export function ProjectStructureManager({
     if (errorMessage) throw new Error(errorMessage);
     const nextStructure = (await response.json()) as ProjectStructure;
     setStructure(nextStructure);
-    setSelectedVersionId((current) =>
-      nextStructure.versions.some((version) => version.id === current)
-        ? current
-        : (nextStructure.versions[0]?.id ?? ""),
-    );
     toast.success(success);
     router.refresh();
   }
@@ -383,7 +380,7 @@ export function ProjectStructureManager({
                 aria-pressed={version.id === selectedVersionId}
                 disabled={pending}
                 onClick={() => {
-                  setSelectedVersionId(version.id);
+                  updateDirectoryLocation({ resourceVersionId: version.id }, "push");
                   setRuntimeUploadProgress(undefined);
                   setError("");
                 }}

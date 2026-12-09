@@ -13,7 +13,7 @@ import {
 import { cn } from "@/lib/utils";
 import { uiPatterns } from "@/components/ui/patterns";
 import { Archive, Database, ExternalLink, FolderOpen, HardDrive } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceFilterFields, WorkspaceLink as Link } from "@/components/workspace-navigation";
 import { LinkButton } from "@/components/ui/link-button";
 
 import { CursorPagination } from "@/components/cursor-pagination";
@@ -127,6 +127,7 @@ export async function FileSourcesPanel({ filters }: { filters: FileSourceFilters
           </div>
         </div>
         <form className={cn("management-toolbar", uiPatterns["management-toolbar"])} method="get">
+          <WorkspaceFilterFields />
           <Input
             aria-label="搜索 JAR 来源"
             name="query"
@@ -250,6 +251,7 @@ export async function FileSourcesPanel({ filters }: { filters: FileSourceFilters
           </span>
         </div>
         <form className={cn("management-toolbar", uiPatterns["management-toolbar"])} method="get">
+          <WorkspaceFilterFields />
           <Input
             aria-label="对象键前缀"
             name="prefix"

@@ -26,7 +26,7 @@ import { DatetimeInput, Input, Select } from "@/components/ui";
 import type { AnalyticsFilter, AnalyticsSummary } from "@autoforge/contracts";
 import type { CaseDefinitionWithMethods } from "@autoforge/domain";
 import { BarChart3, FlaskConical, SlidersHorizontal, Timer, TrendingUp } from "lucide-react";
-import Link from "next/link";
+import { WorkspaceFilterFields, WorkspaceLink as Link } from "@/components/workspace-navigation";
 import type { CSSProperties } from "react";
 
 import { requireAuthorizedPageProjectScope, requirePageProjectScope } from "@/lib/auth";
@@ -212,6 +212,7 @@ export default async function InsightsPage({
 
       <Card className="insight-filter-card flex flex-col gap-3 p-4 xl:p-5">
         <form className={cn("insight-filter", pageStyles["insight-filter"])} method="get">
+          <WorkspaceFilterFields />
           <div className={cn("insight-primary-filters", pageStyles["insight-primary-filters"])}>
             <label>
               用例任务
@@ -570,6 +571,7 @@ export default async function InsightsPage({
             className={cn("insight-flaky-filter", pageStyles["insight-flaky-filter"])}
             method="get"
           >
+            <WorkspaceFilterFields />
             <label>
               指定任务
               <Select defaultValue={stringParameter(parameters.flakySuiteId)} name="flakySuiteId">

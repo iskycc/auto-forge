@@ -139,7 +139,7 @@ test("global execution dialog schedules one case through a runner group with Ada
   expect(batch.selectedRunnerIds).toEqual([runner.runnerId]);
   expect(batch.retryMode).toBe("round");
   expect(batch.retryLimit).toBe(0);
-  await expect(page).toHaveURL(new RegExp(`/run-batches/${batch.id}$`));
+  await expect(page).toHaveURL((url) => url.pathname === `/run-batches/${batch.id}`);
 
   const claim = await page.request.post(
     `/api/v1/runner-agents/${encodeURIComponent(runner.runnerId)}/claims`,

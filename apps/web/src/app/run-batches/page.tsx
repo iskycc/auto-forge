@@ -1,5 +1,5 @@
-import { redirect } from "next/navigation";
+import { redirectWorkspacePage } from "@/lib/request-workspace-location";
 
 export default async function RunBatchesPage() {
-  redirect("/execution-records");
+  await redirectWorkspacePage("/execution-records");
 }

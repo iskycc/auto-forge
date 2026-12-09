@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { caseSuiteAdapterConfigurationSchema, executionEnvironmentIpsSchema } from "./management";
+import { createRunBatchInputSchema } from "./scheduling";
 
 export const publicSuiteEnvironmentAddressesSchema = executionEnvironmentIpsSchema;
 
@@ -60,9 +61,10 @@ export const publicSuiteExecutionResultSchema = z
 export const startPublicSuiteExecutionSchema = z
   .object({
     requestKey: z.uuid(),
-    delaySeconds: z.number().int().min(0).max(604800).default(0),
+    delaySeconds: createRunBatchInputSchema.shape.delaySeconds,
     environmentAddresses: publicSuiteEnvironmentAddressesSchema.optional(),
     environmentRevision: z.number().int().nonnegative().optional(),
+    concurrency: createRunBatchInputSchema.shape.concurrency,
   })
   .strict();
 

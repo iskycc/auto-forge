@@ -7,9 +7,10 @@ import {
   rerunCaseFromAttemptInputSchema,
   caseLogRerunConfigurationSchema,
 } from "../src/scheduling";
+import { startPublicSuiteExecutionSchema } from "../src/public-suite-execution";
 
 describe("createRunBatchInputSchema", () => {
-  it("only accepts the task id and bounded scheduling delay", () => {
+  it("defaults a task execution to immediate with no overrides", () => {
     expect(createRunBatchInputSchema.parse({ suiteId: "suite-1" })).toEqual({
       suiteId: "suite-1",
       delaySeconds: 0,
@@ -22,6 +23,33 @@ describe("createRunBatchInputSchema", () => {
       createRunBatchInputSchema.parse({ suiteId: "suite-1", delaySeconds: 604_801 }),
     ).toThrow();
     expect(() => createRunBatchInputSchema.parse({ suiteId: "suite-1", retryLimit: 2 })).toThrow();
+  });
+
+  it.each([1, 10_000])(
+    "accepts the concurrency boundary %i at both execution entries",
+    (concurrency) => {
+      expect(createRunBatchInputSchema.parse({ suiteId: "suite-1", concurrency }).concurrency).toBe(
+        concurrency,
+      );
+      expect(
+        startPublicSuiteExecutionSchema.parse({
+          requestKey: "019aa000-0000-7000-8000-000000000001",
+          concurrency,
+        }).concurrency,
+      ).toBe(concurrency);
+    },
+  );
+
+  it.each([0, -1, 1.5, 10_001, "40", null])("rejects invalid concurrency %j", (concurrency) => {
+    expect(createRunBatchInputSchema.safeParse({ suiteId: "suite-1", concurrency }).success).toBe(
+      false,
+    );
+    expect(
+      startPublicSuiteExecutionSchema.safeParse({
+        requestKey: "019aa000-0000-7000-8000-000000000001",
+        concurrency,
+      }).success,
+    ).toBe(false);
   });
 
   it("accepts a one-execution environment override while preserving task policy boundaries", () => {
