@@ -67,9 +67,11 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
       {
         id: "details-history",
         title: "详情、修改记录与执行历史",
+        keywords: ["用例预览", "查看源码", "版本历史", "恢复用例", "用例元数据", "测试方法"],
         paragraphs: [
           "点击用例名称进入独立详情；行末预览入口用于在当前页面快速查看。详情可以查看基础信息、方法、版本变化以及已授权的执行记录。",
           "执行历史按每个批次保留该用例最后一次实际完成的结果；部分用例跑得更多时，各自保留自己的末次结果。批次异常终止不等于已经执行过的记录消失，从未执行的成员不生成历史。",
+          "用例元数据可由有权限的用户编辑；测试方法、签名和扫描发现的参数为只读。展开“版本历史”可核对改动、来源 JAR 和操作人，有权时可选择历史修订恢复，恢复会留下新的修改记录。sources JAR 导入的用例可用于查看源码；要执行时，版本需有可运行的测试类。",
         ],
         note: {
           tone: "info",
@@ -135,6 +137,7 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
       {
         id: "import",
         title: "上传、预检与覆盖",
+        keywords: ["解决重复列名", "开始预检", "确认并后台导入", "覆盖并保留历史"],
         steps: [
           {
             title: "上传文件",
@@ -144,7 +147,7 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
           {
             title: "查看预检",
             detail:
-              "检查 CaseID、字段冲突和已有用例。名称相同且一列全空，或同名列数据完全一致时自动合并；同名但数据不同才需要人工确认。",
+              "检查 CaseID、字段冲突和已有用例。名称相同且一列全空，或同名列数据完全一致时自动合并；同名但数据不同，在“解决重复列名”对照样例，选择改名保留或删除后重新预检。",
           },
           {
             title: "填写覆盖说明",
@@ -175,10 +178,31 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
       {
         id: "fields-history",
         title: "字段内容与修改历史",
+        keywords: ["字段内容", "用例数据 JSON", "覆盖记录", "覆盖说明", "修改历史", "批量修改"],
         paragraphs: [
           "导入时忽略空字符串、仅空白字符和 null，保留 0、false 及非空原值，不把其他 SR 的空字段扩展到每个用例。详情支持字段搜索、分页及长内容查看。",
-          "覆盖后的历史应能查看修改字段、前后值、操作人和覆盖说明。检查导入问题时，优先从对应导入任务定位，再打开具体用例的变更记录。",
+          "选择 CaseID 后，在右侧查看字段、结构化数据和用户旅程步骤。有权用户可编辑单条，也可在勾选多条后打开“批量修改”，确认字段和值。用户旅程需同时核对对应 step。",
+          "在“修改历史”核对操作人、修改字段、前后值和覆盖说明。导入覆盖的说明最多 2000 字，仅实际覆盖的用例会记录。检查导入问题时，可从导入任务定位到对应文件，再打开具体 CaseID 的变更记录。",
         ],
+      },
+      {
+        id: "field-templates",
+        title: "为 SR 新建字段模板",
+        keywords: ["字段模板", "新建模板", "新建字段模板", "srNum", "添加字段", "必填字段"],
+        paragraphs: [
+          "在“字段模板”点击“新建模板”，填写 SR 或业务组标识 srNum、名称和说明。点击“添加字段”设置字段名、文本／数字／布尔／日期及是否必填，然后点击“创建模板”。",
+          "模板作用于当前项目版本和测试阶段，并参与导入预检和编辑校验。删除模板前先核对范围，已有用例数据会保留。",
+        ],
+      },
+      {
+        id: "advanced-search",
+        title: "按需求分类、SR 标签和字段筛选用例",
+        keywords: ["高级检索", "高级筛选", "动态字段", "匹配方式", "选择全部筛选结果", "标签反选"],
+        paragraphs: [
+          "在“用例”或“高级检索”按 CaseID、业务分组等条件查找。“高级筛选”支持多选需求分类，并可填写动态字段、匹配方式与字段值。运算方式包括包含、等于、不等于、前缀、存在和大小比较，选择“存在”时省略字段值。",
+          "用需求分类筛选时看 SR 的执行类关联，按 SR 标签组织范围时使用标签筛选。条件更新后先核对匹配数量；需要全选符合条件的用例时点击“选择全部筛选结果”，然后按当前入口加入任务、移出任务或导出。",
+        ],
+        links: [{ label: "维护 SR 标签及按标签选择", topic: "sr-associations", section: "tags" }],
       },
       {
         id: "select-export",
@@ -191,6 +215,7 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
       {
         id: "recycle",
         title: "回收站与清空",
+        keywords: ["移入回收站", "DDT 回收站", "一键清空", "永久删除", "恢复用例"],
         paragraphs: [
           "删除后的用例可在回收站按 SR 文件夹查看和恢复；恢复遇到标识冲突时先处理冲突。永久删除和一键清空均应核对当前范围与确认提示。",
           "“清空 DDT”针对当前项目、版本、阶段，影响关联任务的后续成员范围。已有任务与执行历史保留，具体影响和不可操作的任务以预检为准。",
@@ -200,6 +225,20 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
           title: "清空前先导出",
           description: "全量导出并核对需要保留的数据，确认操作范围及关联任务后再执行永久清理。",
         },
+      },
+      {
+        id: "inherit-review",
+        title: "继承用例与审核个人调试变更",
+        keywords: ["继承用例", "变更审核", "我的申请", "覆盖正式库", "开放 API"],
+        paragraphs: [
+          "在 DDT 页面使用“继承用例”选择来源版本、阶段和范围，检查重复 CaseID 处理结果。继承数据在目标范围独立维护。要带历史执行记录，使用项目版本设置中的数据复制。",
+          "“变更审核”用于处理从个人调试库提交到正式库的申请。审核人打开申请核对差异，再按实际情况通过或驳回。申请人从调试页的“我的申请”查看进展。",
+          "在“开放 API”查看当前版本或阶段的 DDT 查询方式、调用示例和认证要求。将 API 调用用于调试时，请核对正式库和个人库的链接范围。",
+        ],
+        links: [
+          { label: "复制完整版本数据", topic: "project-versions", section: "copy-version" },
+          { label: "提交个人 DDT 变更", topic: "case-debug", section: "personal-ddt" },
+        ],
       },
     ],
     related: ["sr-associations", "case-tasks", "case-debug", "execution-records"],
@@ -318,9 +357,18 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
       {
         id: "tags",
         title: "新增标签并按标签选择",
+        keywords: [
+          "新建标签",
+          "SR 标签",
+          "没打标签",
+          "带所选标签",
+          "不带所选标签",
+          "按标签勾选用例",
+          "反选",
+        ],
         paragraphs: [
-          "在 SR 标签维护入口新增并分配标签；同一项目和版本下，同名 SR 的各测试阶段共用标签，一个 SR 可以有多个标签。",
-          "在任务详情或支持标签的筛选入口，按“带所选标签”选择对应 SR 的 DDT 用例，也可选择“不带所选标签”的范围。选择后先核对计数，再添加、排除或保存；任务详情中的勾选操作仍只作用于该任务可见范围。",
+          "在“SR 标签”浮窗的输入框填标签名，点击“新建标签”；找到对应 SR 后在“标签”列选择适用标签，选择结果自动保存。同一项目版本下，各测试阶段的同名 SR 共用标签，一个 SR 可以有多个标签。",
+          "在任务详情或支持标签的筛选入口，可勾选带任一所选标签的 DDT 用例，或勾选不带任何所选标签的用例。后者也含未打标签的 SR。核对计数后再添加、排除或保存。任务详情只勾选该任务内符合条件的 DDT 用例。",
         ],
       },
       {
@@ -383,37 +431,6 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
             title: "配置策略",
             detail: "保存执行节点或机组、并发、重跑和 Adapter 环境地址；DDT 需有有效关联执行类。",
           },
-        ],
-      },
-      {
-        id: "member-changes-and-markers",
-        title: "用例变更记录与标识",
-        steps: [
-          {
-            title: "填写操作原因",
-            detail:
-              "加入或移除普通、DDT 用例时必须填写原因。任务详情底部的“用例变更记录”保留操作人、时间、原因和实际变更范围，点击“查看用例”翻页核对。",
-          },
-          {
-            title: "编辑任务用例标识",
-            detail:
-              "点击任务详情分区栏的“用例标识”打开浮窗。选择普通用例或 DDT 后按类路径或 CaseID 查找。每个成员可填写标识1到标识5，每个标识最多 120 个字符。保存时必须填写标识变更原因。",
-          },
-          {
-            title: "批量导入与导出",
-            detail:
-              "点击“导出标识”下载 XLSX，表格包含“用例”和“标识1”到“标识5”。保留工作表和这六列表头。普通用例填完整类路径，DDT 用例填 CaseID。选择修改后的表格，填写标识变更原因，再确认导入。空标识单元格会清空该位置，省略的用例保持原值。",
-          },
-          {
-            title: "复制任务与标识",
-            detail:
-              "点击“复制任务”，保留默认的复制范围，普通和 DDT 用例的当前标识会随用例复制。新任务的五个标识可独立编辑。勾选“仅复制配置，不复制用例”时，新任务的用例和标识为空。",
-          },
-        ],
-        paragraphs: [
-          "旧表格的“用例类型”和“成员 ID”可以保留或删除。导入时按“用例”列查找当前任务成员。用例找不到、匹配到多个成员或在表中重复时，平台提示对应行号，整份表格不会写入。带前导零的 CaseID 请保留为 Excel 文本。",
-          "具有任务查看权限的人可以读变更记录和导出标识。有任务管理权限的人可在任务锁定时编辑或导入标识，归档任务需先恢复。操作原因最多 500 字。普通与 DDT 标识按用例类型各记一条实际变更。重复加入、移除未加入用例或保存相同标识时，变更记录没有新增条目。",
-          "导出失败执行结果或失败分析清单时，平台匹配原任务的当前用例标识。历史批次也能使用后来导入的标识。只为导出范围中有值的标识生成对应列，其他单元格留空。用例移出任务或任务删除后，历史执行结果仍可导出，对应标识留空。",
         ],
       },
       {
@@ -512,6 +529,28 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
           "点击“执行历史与计划”查看触发记录。可暂时“暂停计划”，核对后再“恢复计划”。",
           "需要把结果通知其他系统时，先在“回调通知”创建 GET 或 POST Webhook，再回到任务详情的“完成通知”勾选端点并点击“保存通知绑定”。批次进入终态后，平台推送执行状态与用例统计。",
         ],
+        links: [
+          { label: "新建回调端点、配置模板与检查投递", topic: "webhooks", section: "endpoints" },
+        ],
+      },
+      {
+        id: "execution-access",
+        title: "打开执行接入与生成公开链接",
+        keywords: [
+          "执行接入",
+          "任务执行接入",
+          "公开执行链接与 Jenkins 对接",
+          "生成本人的公开执行链接",
+          "撤销本人的链接",
+        ],
+        paragraphs: [
+          "在任务列表或任务详情打开“执行接入”，切到“公开执行链接”生成本人的链接，再复制给协作者。每位分享人拥有自己的链接，可撤销本人生成的链接。撤销不会停止已经启动的执行批次。",
+          "切到“Jenkins 对接”可查看任务标识、安装说明、凭据要求和流水线示例。需要自己直接发起时，使用“立即执行”，弹窗会选中当前任务。",
+        ],
+        links: [
+          { label: "通过公开任务链接执行", topic: "public-tasks", section: "open" },
+          { label: "安装 Jenkins 插件并触发任务", topic: "integrations", section: "plugin" },
+        ],
       },
       {
         id: "history",
@@ -521,7 +560,25 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
           "涉及他人锁定、已归档任务或活动执行时，按入口预检提示处理；不要通过其他导入入口绕过任务状态限制。",
         ],
       },
+      {
+        id: "member-changes-and-markers",
+        title: "用例变更记录与标识",
+        paragraphs: [
+          "增删用例后，可在任务详情底部追溯成员变更。维护标识时，从详情的“用例标识”打开浮窗。标识录入、表格规则与历史导出见任务维护。",
+        ],
+        links: [
+          { label: "查看增删用例的变更记录", topic: "task-maintenance", section: "member-history" },
+          { label: "编辑用例任务标识", topic: "task-maintenance", section: "markers" },
+          { label: "导入与导出标识", topic: "task-maintenance", section: "marker-workbook" },
+        ],
+      },
     ],
-    related: ["run-tasks", "public-tasks", "execution-records", "sr-associations"],
+    related: [
+      "run-tasks",
+      "public-tasks",
+      "task-maintenance",
+      "execution-records",
+      "sr-associations",
+    ],
   },
 ];

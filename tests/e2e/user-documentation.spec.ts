@@ -113,7 +113,7 @@ test("documentation search commits Chinese IME input and opens the matching sect
       });
       await expect(search).toHaveValue(pinyin);
       // Neither filters nor browser history should consume the IME candidate string.
-      await expect(page.getByRole("main").getByText(/找到 \d+ 篇说明/u)).toHaveCount(0);
+      await expect(page.getByRole("main").getByText(/找到 \d+ 条说明/u)).toHaveCount(0);
       expect(new URL(page.url()).searchParams.has("q")).toBe(false);
     }
     await keyboard.send("Input.insertText", { text: "失败用例重跑" });
@@ -122,7 +122,7 @@ test("documentation search commits Chinese IME input and opens the matching sect
   }
   await expect(search).toHaveValue("失败用例重跑");
   await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe("失败用例重跑");
-  await expect(page.getByRole("main").getByText(/找到 [1-9]\d* 篇说明/u)).toBeVisible();
+  await expect(page.getByRole("main").getByText(/找到 [1-9]\d* 条说明/u)).toBeVisible();
   await captureDesktopThemes(page, testInfo, "documentation-ime-search");
 
   await page
@@ -197,6 +197,56 @@ test("documentation searches the body and embeds the execution forms without bus
   expect(featureRequests).toEqual([]);
 });
 
+test("documentation separates task markers and searches all matching chapters", async ({
+  page,
+}, testInfo) => {
+  const businessRequests: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/api/v1/case-suites")) businessRequests.push(path);
+  });
+  await page.goto("/docs/case-tasks#member-changes-and-markers");
+  const originalSection = page.locator("section#member-changes-and-markers");
+  await expect(originalSection).toBeInViewport();
+  await originalSection.getByRole("link", { name: "编辑用例任务标识" }).click();
+  await expect(page).toHaveURL(/\/docs\/task-maintenance#markers$/u);
+  const preview = page.getByRole("group", { name: "编辑用例标识界面示例" });
+  await expect(preview.getByRole("textbox", { name: "标识1", exact: true })).toHaveValue(
+    "回归范围",
+  );
+  await expect(preview.getByRole("textbox", { name: "标识5", exact: true })).toBeDisabled();
+  await expect(preview.getByRole("textbox", { name: "标识变更原因" })).toHaveValue(
+    "整理本次回归清单",
+  );
+  await captureDesktopThemes(page, testInfo, "documentation-task-markers", { focus: preview });
+
+  const search = page.getByRole("textbox", { name: "搜索使用文档" });
+  await search.fill("用例任务标识");
+  await page.getByRole("link", { name: "全部搜索结果" }).click();
+  await expect(search).toHaveValue("用例任务标识");
+  const results = page.getByRole("main");
+  const firstResult = results.getByRole("link").first();
+  await expect(firstResult).toHaveAttribute("href", /\/docs\/task-maintenance\?.+#markers$/u);
+  await firstResult.click();
+  await expect(page.locator("section#markers")).toBeInViewport();
+  await search.fill("标识");
+  await page.getByRole("link", { name: "全部搜索结果" }).click();
+  await expect(results.getByRole("link", { name: /用 Excel 导入和导出标识/u })).toBeVisible();
+  await expect(results.getByRole("link", { name: /在历史失败清单中查看标识/u })).toBeVisible();
+  await search.fill("导入标识");
+  await expect(results.getByRole("link").first()).toHaveAttribute(
+    "href",
+    /\/docs\/task-maintenance\?.+#marker-workbook$/u,
+  );
+  await captureDesktopThemes(page, testInfo, "documentation-chapter-search");
+  await results.getByRole("link").first().click();
+  await expect(page.locator("section#marker-workbook")).toBeInViewport();
+  await page.reload();
+  await expect(page.locator("section#marker-workbook")).toBeInViewport();
+  await expect(search).toHaveValue("导入标识");
+  expect(businessRequests).toEqual([]);
+});
+
 test("anonymous user documentation covers every guide, search history, diagrams and desktop themes", async ({
   page,
 }, testInfo) => {
@@ -216,7 +266,7 @@ test("anonymous user documentation covers every guide, search history, diagrams 
   const search = page.getByRole("textbox", { name: "搜索使用文档" });
   await search.fill("Jenkins 插件");
   await expect(page).toHaveURL(/q=Jenkins/u);
-  await expect(page.getByRole("main").getByText(/找到 \d+ 篇说明/u)).toBeVisible();
+  await expect(page.getByRole("main").getByText(/找到 \d+ 条说明/u)).toBeVisible();
   await page.reload();
   await expect(search).toHaveValue("Jenkins 插件");
   await page
@@ -295,12 +345,18 @@ test("the platform topbar and public homepage open the user documentation withou
   expect(version.status).toBe(201);
   await selectProjectContext(page, DEFAULT_PROJECT_ID, version.body.id);
   await page.goto("/");
-  const originalUrl = page.url();
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === "/" &&
+      url.searchParams.get("projectId") === DEFAULT_PROJECT_ID &&
+      url.searchParams.get("projectVersionId") === version.body.id,
+  );
   const entry = page
     .locator(".topbar-actions")
     .getByRole("link", { name: "使用文档", exact: true });
   await expect(entry).toHaveAttribute("href", "/docs");
   await captureDesktopThemes(page, testInfo, "documentation-topbar");
+  const originalUrl = page.url();
   const popup = page.waitForEvent("popup");
   await entry.click();
   const docs = await popup;
@@ -326,7 +382,7 @@ test("published task, execution, log and analysis pages deep-link to their own i
   browser,
 }, testInfo) => {
   test.skip(
-    !process.env.AUTOFORGE_E2E_DATA_DIR,
+    !process.env.AUTOFORGE_E2E_DATA_DIR || Boolean(process.env.AUTOFORGE_E2E_POSTGRES_URL),
     "The published-result fixture uses the Lite database; public documentation itself is checked in both modes.",
   );
   await ensureAdministrator(page);

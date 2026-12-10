@@ -39,6 +39,12 @@ export function DocumentationShell({
     : index && index !== "failed"
       ? searchDocumentation(summaries, query, index)
       : [];
+  const firstResultByTopic = new Map<DocumentationSummary["topic"], DocumentationSearchResult>();
+  for (const result of results) {
+    if (!firstResultByTopic.has(result.article.topic))
+      firstResultByTopic.set(result.article.topic, result);
+  }
+  const topicResults = [...firstResultByTopic.values()];
 
   useEffect(() => {
     if (!hasQuery || index) return;
@@ -138,26 +144,22 @@ export function DocumentationShell({
                 className="rounded-lg border-0 bg-transparent"
                 selectedKeys={[pathname]}
                 items={[
-                  ...(!hasQuery
-                    ? [
-                        {
-                          key: "/docs",
-                          icon: <ReadOutlined />,
-                          label: (
-                            <Link href="/docs" prefetch={false}>
-                              文档首页
-                            </Link>
-                          ),
-                        },
-                      ]
-                    : []),
+                  {
+                    key: "/docs",
+                    icon: hasQuery ? <SearchOutlined /> : <ReadOutlined />,
+                    label: (
+                      <Link href={documentationHref(undefined, undefined, query)} prefetch={false}>
+                        {hasQuery ? "全部搜索结果" : "文档首页"}
+                      </Link>
+                    ),
+                  },
                   ...documentationGroups
-                    .filter((group) => results.some(({ article }) => article.group === group))
+                    .filter((group) => topicResults.some(({ article }) => article.group === group))
                     .map((group) => ({
                       type: "group" as const,
                       key: group,
                       label: group,
-                      children: results
+                      children: topicResults
                         .filter(({ article }) => article.group === group)
                         .map(({ article, section }) => ({
                           key: documentationHref(article.topic),

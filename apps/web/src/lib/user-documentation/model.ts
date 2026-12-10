@@ -7,9 +7,11 @@ export const documentationTopics = [
   "case-debug",
   "sr-associations",
   "case-tasks",
+  "task-maintenance",
   "run-tasks",
   "public-tasks",
   "execution-records",
+  "quality-insights",
   "case-logs",
   "failure-analysis",
   "ai-analysis",
@@ -18,6 +20,10 @@ export const documentationTopics = [
   "log-archives",
   "integrations",
   "platform-settings",
+  "organization",
+  "webhooks",
+  "security-audit",
+  "system-info",
 ] as const;
 
 export type DocumentationTopic = (typeof documentationTopics)[number];
@@ -37,7 +43,11 @@ export type DocumentationSection = {
   note?: { tone: "info" | "warning" | "success"; title: string; description: string };
   links?: readonly { label: string; topic: DocumentationTopic; section: string }[];
   preview?:
-    "execution-concurrency" | "retry-configuration" | "final-failure-rerun" | "create-rerun-task";
+    | "execution-concurrency"
+    | "retry-configuration"
+    | "final-failure-rerun"
+    | "create-rerun-task"
+    | "task-markers";
 };
 export type DocumentationArticle = {
   topic: DocumentationTopic;
@@ -67,11 +77,11 @@ export function documentationHref(
   section?: string,
   query?: string,
 ): string {
-  if (!topic) return "/docs";
+  const search = query ? `?${new URLSearchParams({ q: documentationSearchQuery(query) })}` : "";
+  if (!topic) return `/docs${search}`;
   if (!documentationTopics.includes(topic)) throw new Error("Unknown documentation topic.");
   if (section && !/^[a-z][a-z0-9-]*$/.test(section))
     throw new Error("Invalid documentation section.");
-  const search = query ? `?${new URLSearchParams({ q: documentationSearchQuery(query) })}` : "";
   return `/docs/${topic}${search}${section ? `#${section}` : ""}`;
 }
 

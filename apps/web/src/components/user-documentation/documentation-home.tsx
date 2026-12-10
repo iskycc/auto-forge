@@ -10,6 +10,7 @@ import {
 } from "@/lib/user-documentation/model";
 import { DocumentationDiagramView } from "./documentation-diagram";
 import { useDocumentationSearch } from "./documentation-search-context";
+import type { DocumentationSearchResult } from "@/lib/user-documentation/search";
 
 export function DocumentationHome({ diagram }: { diagram: DocumentationDiagram }) {
   const { query, status, results } = useDocumentationSearch();
@@ -36,7 +37,7 @@ export function DocumentationHome({ diagram }: { diagram: DocumentationDiagram }
           </Typography.Title>
           <Typography.Text type="secondary" className="break-all" role="status">
             {status === "ready"
-              ? `搜索“${query}”，找到 ${results.length} 篇说明`
+              ? `搜索“${query}”，找到 ${results.length} 条说明`
               : status === "loading"
                 ? "正在加载文档索引…"
                 : "文档索引加载失败。"}
@@ -48,45 +49,54 @@ export function DocumentationHome({ diagram }: { diagram: DocumentationDiagram }
           <Empty description="没有匹配的文档，请尝试其他关键词" />
         </Card>
       ) : null}
-      {documentationGroups
-        .filter((group) => results.some(({ article }) => article.group === group))
-        .map((group) => (
-          <section key={group} aria-label={group} className="min-w-0">
-            <Typography.Title level={2} style={{ fontSize: 20, marginTop: 0 }}>
-              {group}
-            </Typography.Title>
-            <div className="grid grid-cols-2 gap-4 2xl:grid-cols-3">
-              {results
-                .filter(({ article }) => article.group === group)
-                .map(({ article, section, excerpt }) => (
-                  <Link
-                    key={article.topic}
-                    href={documentationHref(
-                      article.topic,
-                      section?.id,
-                      status === "ready" ? query : undefined,
-                    )}
-                    prefetch={false}
-                    className="block min-w-0 text-foreground"
-                  >
-                    <Card hoverable className="h-full" styles={{ body: { height: "100%" } }}>
-                      <div className="grid h-full grid-rows-[auto_1fr_auto] gap-2">
-                        <Typography.Title level={3} style={{ fontSize: 17, margin: 0 }}>
-                          {article.label}
-                        </Typography.Title>
-                        <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-                          {excerpt ?? article.summary}
-                        </Typography.Paragraph>
-                        <Typography.Text className="text-primary-text">
-                          {section?.title ?? "阅读指南"} <ArrowRightOutlined />
-                        </Typography.Text>
-                      </div>
-                    </Card>
-                  </Link>
-                ))}
-            </div>
-          </section>
-        ))}
+      {status === "ready" && results.length ? (
+        <DocumentationCards entries={results} query={query} />
+      ) : null}
+      {status === "idle"
+        ? documentationGroups.map((group) => (
+            <section key={group} aria-label={group} className="min-w-0">
+              <Typography.Title level={2} style={{ fontSize: 20, marginTop: 0 }}>
+                {group}
+              </Typography.Title>
+              <DocumentationCards
+                entries={results.filter(({ article }) => article.group === group)}
+              />
+            </section>
+          ))
+        : null}
+    </div>
+  );
+}
+
+function DocumentationCards({
+  entries,
+  query,
+}: {
+  entries: readonly DocumentationSearchResult[];
+  query?: string;
+}) {
+  return (
+    <div className="grid min-w-0 grid-cols-2 gap-4 2xl:grid-cols-3">
+      {entries.map(({ article, section, excerpt }) => {
+        const href = documentationHref(article.topic, section?.id, query);
+        return (
+          <Link key={href} href={href} prefetch={false} className="block min-w-0 text-foreground">
+            <Card hoverable className="h-full" styles={{ body: { height: "100%" } }}>
+              <div className="grid h-full grid-rows-[auto_1fr_auto] gap-2 [overflow-wrap:anywhere]">
+                <Typography.Title level={3} style={{ fontSize: 17, margin: 0 }}>
+                  {section?.title ?? article.label}
+                </Typography.Title>
+                <Typography.Paragraph style={{ color: "var(--muted-foreground)", marginBottom: 8 }}>
+                  {excerpt ?? article.summary}
+                </Typography.Paragraph>
+                <Typography.Text className="text-primary-text">
+                  {section ? article.label : "阅读指南"} <ArrowRightOutlined />
+                </Typography.Text>
+              </div>
+            </Card>
+          </Link>
+        );
+      })}
     </div>
   );
 }

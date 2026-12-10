@@ -34,6 +34,13 @@ export const platformGuides: readonly DocumentationArticle[] = [
       {
         id: "connect",
         title: "安装与连接",
+        keywords: [
+          "打开自动安装",
+          "自动安装执行机 Agent",
+          "安装执行节点",
+          "SSH 主机指纹",
+          "注册凭据",
+        ],
         steps: [
           {
             title: "准备执行机",
@@ -43,7 +50,7 @@ export const platformGuides: readonly DocumentationArticle[] = [
           {
             title: "安装并注册",
             detail:
-              "按执行节点页面的安装指引操作，使用一次性注册凭据；不要将平台中间件凭据交给 Agent。",
+              "从“执行节点”点击“打开自动安装”，填写 SSH 连接、节点配置，核对主机指纹后安装。也可按页面的离线指引手动安装，使用一次性注册凭据。",
           },
           {
             title: "检查运行状态",
@@ -90,9 +97,71 @@ export const platformGuides: readonly DocumentationArticle[] = [
       {
         id: "maintenance",
         title: "维护、注销与卸载",
+        keywords: [
+          "排空",
+          "禁用",
+          "恢复执行机",
+          "轮换凭据",
+          "注销",
+          "删除执行机记录",
+          "卸载执行机 Agent",
+          "已删除仍尝试连接",
+        ],
         paragraphs: [
-          "维护前优先排空节点，等待在途用例结束；更新失败时查看操作详情和远程输出。注销或删除节点会使旧身份失效，已有执行记录仍保留。",
-          "卸载用于清除执行机上的平台 Agent 与执行产物。已删除节点仍尝试连接时，可在对应区域处理；缺少远程认证资料时按提示补充，不应反复重试旧凭据。",
+          "维护前优先点击“排空”，等待在途用例结束，节点停止领取新任务。恢复服务后重新启用节点。凭据轮换由 Agent 在后续心跳完成，注销会使旧身份失效，删除执行机记录保留已有执行历史。",
+          "卸载用于清除执行机上的平台 Agent 与执行产物，平台已经保存的历史和日志保留。列表有已删除节点再次尝试连接时会展示对应分区，可从那里卸载仍在运行的 Agent，缺少远程认证资料时按弹窗提示补充。",
+        ],
+      },
+      {
+        id: "groups",
+        title: "创建和调整执行机组",
+        keywords: ["执行机组", "新建执行机组", "编辑执行机组", "删除执行机组", "执行节点分组"],
+        paragraphs: [
+          "打开侧栏“执行机组”，点击“新建执行机组”，填写组名称、说明并选中执行机。每组最多选 64 台，保存后可在批跑或单用例执行时直接选择整组资源。",
+          "点击组卡片的编辑入口，调整组名或成员。保留常用的环境和执行资源说明。删除前核对相关任务与配置；已经提交的批次按其执行快照处理。",
+        ],
+      },
+      {
+        id: "monitoring-terminal",
+        title: "查看资源监控、磁盘和直连终端",
+        keywords: [
+          "资源监控",
+          "CPU 使用率",
+          "磁盘不足20%",
+          "终端浮窗",
+          "直连终端",
+          "功能键",
+          "执行机异常事件",
+        ],
+        paragraphs: [
+          "在执行节点列表打开对应节点的“资源监控”，核对最近 6 小时的 CPU、内存、每核负载和槽位。每分钟保留一次心跳样本，缺少采样的时段留空。顶部磁盘提醒会列出磁盘余量低于 20% 的节点。",
+          "具有终端权限且平台、Agent 均已开启直连终端时，点击“终端浮窗 → 连接终端”。可将浮窗放大并聚焦终端使用键盘，关闭浮窗结束连接。终端不可用时按提示核对权限、Agent 设置和 WebSocket 代理。",
+          "批次中发现节点异常时，可打开“执行机异常事件”核对用例和发生时间，再结合调度日志及节点资源定位。",
+        ],
+        links: [
+          {
+            label: "排查执行批次的调度日志",
+            topic: "execution-records",
+            section: "scheduling-logs",
+          },
+        ],
+      },
+      {
+        id: "update-sftp",
+        title: "更新 Runner Agent 与排查 SFTP",
+        keywords: [
+          "更新执行节点",
+          "批量更新 Agent",
+          "使用已保存连接更新",
+          "回滚上次安装",
+          "SFTP",
+          "Unable to start subsystem: sftp",
+          "无法启动安装命令",
+        ],
+        paragraphs: [
+          "在目标节点点击“更新”，可用已保存的 SSH 连接，也可按弹窗重新填写连接并核对主机指纹；需要多台更新时，使用批量更新入口。原地更新保留身份、凭据和执行历史。失败后可在“自动安装执行机 Agent”用同一主机凭据回滚上次安装。",
+          "“打开 SFTP 文件传输会话失败”或“Unable to start subsystem: sftp”说明连接在申请文件传输子系统时遇到问题。用同一台发起主机、端口和账号确认其可以建立 SFTP 会话，再让执行机管理员核对子系统是否启用、账号的访问策略与会话名额。",
+          "安装与更新会先通过 SFTP 上传并核验文件，再释放传输会话、运行远端命令。只有 SSH 登录成功仍需单独核对 SFTP。先查看失败步骤和远端输出，再根据具体提示检查目录权限、磁盘或命令启动。",
         ],
       },
     ],
@@ -127,6 +196,7 @@ export const platformGuides: readonly DocumentationArticle[] = [
       {
         id: "sources",
         title: "文件来源与同步",
+        keywords: ["文件来源", "来源对比", "确认同步", "归档来源", "删除来源", "导入清单"],
         paragraphs: [
           "文件来源用于管理导入来源、目录及相关用例。对比与确认同步时先检查新增、变更和缺失项，按页面保留规则处理已有内容。",
           "大量文件的导入清单按界面提供的窗口和展开方式查看；不要将导入任务状态与最终用例是否可执行混为一谈。",
@@ -164,9 +234,18 @@ export const platformGuides: readonly DocumentationArticle[] = [
       {
         id: "jenkins",
         title: "通过 Jenkins 更新依赖",
+        keywords: [
+          "Jenkins 构建依赖",
+          "流水线配置",
+          "触发构建",
+          "构建状态",
+          "提交待核对",
+          "Jenkins 导入接入",
+        ],
         paragraphs: [
-          "依赖页面提供 Jenkins 对接指导和插件下载，也可配置对应版本的参数化 Jenkins 任务，在弹框中触发构建并查看状态。",
-          "插件可以直接上传 Jenkins 执行器上的本地文件，支持工作目录相对路径和绝对路径，并自动计算大小与摘要。",
+          "项目设置的“JDK 与依赖 JAR 压缩包”提供 Jenkins 对接指导与插件下载。点击“Jenkins 构建依赖”，在“流水线配置”输入该版本的任务地址、用户名、API Token 和构建参数。参数名需与 Jenkins 一致。点击“保存配置”，使用“检查连接”确认可构建。",
+          "切换到“构建状态”，点击“触发构建”并查看排队、构建中和最终结果。关闭窗口后可再次打开跟踪。若显示“提交待核对”，先在 Jenkins 查找是否接受了请求，再使用人工核对入口。",
+          "由流水线中的插件将 Jenkins 执行器上的本地文件直接上传，支持相对或绝对路径，并自动计算大小与摘要。构建完成后检查依赖更新时间。当前在途的批次继续使用原快照。",
         ],
       },
     ],
@@ -207,6 +286,14 @@ export const platformGuides: readonly DocumentationArticle[] = [
       {
         id: "storage",
         title: "日志保存在哪里",
+        keywords: [
+          "日志管理",
+          "日志配置",
+          "添加日志服务器",
+          "修改日志库连接",
+          "PostgreSQL 每日库",
+          "日志写入库",
+        ],
         paragraphs: [
           "日志管理中的日志数据库配置与主平台数据库配置分开维护。Lite 使用本地日志存储；Full 使用配置的 PostgreSQL 日志库，支持多组服务与写入切换，并按日期分库。",
           "检查容量时，数据库大小与数据库宿主机的文件系统余量是两种指标。宿主机余量需要配置对应 Node Exporter，未采集到时不能把数据库大小当作磁盘剩余空间。",
@@ -241,6 +328,16 @@ export const platformGuides: readonly DocumentationArticle[] = [
         ],
       },
       {
+        id: "configure-database",
+        title: "登记日志服务器与手动切换写入库",
+        keywords: ["登记数据库", "检查连接", "手动切换写入库", "每日库前缀", "节点磁盘监控"],
+        paragraphs: [
+          "在“日志管理 → 日志配置”点击“添加日志服务器”，按表单填写 PostgreSQL 连接信息与每日库前缀。有管理权限时先“登记数据库”并“检查连接”，再设为写入库。日志账号需要能创建每日日志库并读写相应库。",
+          "更新旧库连接时使用“修改连接”并重新填写密码。应确保新连接仍能访问历史库，已有日志归属沿用原库标识。切换写入库供新批次使用，已固定归属的批次继续读取原库。",
+        ],
+        links: [{ label: "查看全部日志库心跳与余量", topic: "log-archives", section: "heartbeat" }],
+      },
+      {
         id: "write-failover",
         title: "批跑时自动切换写入库",
         steps: [
@@ -264,10 +361,12 @@ export const platformGuides: readonly DocumentationArticle[] = [
       {
         id: "create",
         title: "生成月度归档",
+        keywords: ["归档选项", "分卷目标", "项目范围", "日志归档分卷"],
         steps: [
           {
             title: "选择月份与范围",
-            detail: "在日志归档入口按执行结束月份（北京时间）选择；仍在执行的日志不纳入当月清理。",
+            detail:
+              "按执行结束月份（北京时间）选择归档范围，仍在执行的日志保留。打开“归档选项”可选项目和分卷目标；单个批次保持完整，每一卷都可独立查看。",
           },
           {
             title: "等待后台生成",
@@ -284,6 +383,7 @@ export const platformGuides: readonly DocumentationArticle[] = [
       {
         id: "download",
         title: "复制批量下载命令",
+        keywords: ["复制归档下载内容", "复制下载方式", "wget", "curl", "批量下载", "下载直链"],
         paragraphs: [
           "勾选归档后，可复制 wget 命令、curl 命令或直链，在可访问平台的机器下载。链接属于下载入口，不要将包含下载授权的命令发到无关群组。",
           "操作前检查下载目录及空间，完整保存解压后的查看程序与归档数据。只保存一个网页地址不能作为离线备份。",
@@ -292,6 +392,12 @@ export const platformGuides: readonly DocumentationArticle[] = [
       {
         id: "delete",
         title: "区分两种删除",
+        keywords: [
+          "确认下载并删除平台归档副本",
+          "确认清理已归档的原日志",
+          "确认删除平台副本",
+          "确认清理原日志",
+        ],
         table: {
           columns: ["操作", "影响"],
           rows: [
@@ -365,6 +471,24 @@ export const platformGuides: readonly DocumentationArticle[] = [
         ],
       },
       {
+        id: "pipeline-results",
+        title: "在后续 Jenkins Stage 使用执行结果",
+        keywords: [
+          "Jenkins result",
+          "下一个 stage",
+          "ActualPassPercent",
+          "totalCases",
+          "totalPassed",
+          "finalFailed",
+          "resultUrl",
+        ],
+        paragraphs: [
+          "autoforgeRun 成功返回一个 Map，可读取 result.totalCases、result.totalPassed、result.finalFailed、result.actualPassPercent 和 result.resultUrl。还可读取 batchId、status、statusLabel 以及同址的 progressUrl。通过率返回整数，超时没有独立返回字段。",
+          "需要跨 Stage 使用时，在 script 块把选中的值转为字符串放入 env，例如 env.AUTOFORGE_PASS_PERCENT = result.actualPassPercent.toString()，下一阶段读取该环境变量。也可保存 result.resultUrl 供查看永久执行详情。",
+          "插件自身等待超时只结束等待步骤。Jenkins 主动中止步骤时，插件会尝试终止平台批次并确认终态，中断路径不会返回正常的 Map。需要跟进时沿控制台的执行详情链接查看。",
+        ],
+      },
+      {
         id: "dependency",
         title: "流水线上传依赖",
         paragraphs: [
@@ -432,6 +556,37 @@ export const platformGuides: readonly DocumentationArticle[] = [
           "初始化和平台设置按组件提供主库、Redis、NATS、MinIO 的独立表单。按地址、端口、账号等字段填写后使用连接检查，主库与日志数据库分别配置。",
           "Lite 不要求安装 Full 中间件；部署模式是只读信息。配置修改后遵循各字段的保存与生效提示，不要把未保存的连接检查结果当作配置已启用。",
         ],
+        links: [
+          { label: "配置独立日志数据库", topic: "log-archives", section: "configure-database" },
+        ],
+      },
+      {
+        id: "setup",
+        title: "初始化平台及分项检查连接",
+        keywords: [
+          "初始化向导",
+          "平台链接",
+          "引导令牌",
+          "Full 部署",
+          "检查连接",
+          "PostgreSQL",
+          "Redis",
+          "NATS",
+          "MinIO",
+        ],
+        paragraphs: [
+          "首次打开平台进入初始化引导，按页面填写引导令牌、管理员账号以及实际可访问的“平台链接”。使用外部浏览器与 Runner 都能访问的地址。",
+          "Full 按主数据库、Redis、NATS、MinIO 分组填写地址、端口及各自认证信息，分别点击检查。独立的日志数据库单独填写并检查。Lite 使用 SQLite 和本地文件，按引导完成账号和平台基础信息。",
+        ],
+      },
+      {
+        id: "platform-nodes",
+        title: "登记和检查 Full 平台节点",
+        keywords: ["平台节点", "连通检查", "保存节点地址", "节点 ID", "分布式"],
+        paragraphs: [
+          "Full 分布式节点启动后自动登记。“平台设置 → 平台节点”查看节点身份，填写各节点能直接互访的地址并点击“保存节点地址”。日志归属按节点 ID 记录，编辑地址只改变后续节点间请求。",
+          "用节点卡片的连通检查验证已保存地址、共享密钥和节点身份。结果对应本次检查。平台节点与执行机是两类资源，远程 Agent 的管理入口在“执行节点”。",
+        ],
       },
       {
         id: "scheduling",
@@ -454,6 +609,42 @@ export const platformGuides: readonly DocumentationArticle[] = [
             ["主题与时间", "公开页面与工作台共用主题；核对页面显示和导出表头标明的时间语义"],
           ],
         },
+        links: [
+          { label: "管理用户、角色与 LDAP", topic: "organization", section: "roles" },
+          { label: "配置模型并检查连接", topic: "ai-analysis", section: "prepare" },
+        ],
+      },
+      {
+        id: "service-accounts",
+        title: "维护服务账号及签发、撤销、删除令牌",
+        keywords: [
+          "创建服务账号",
+          "签发令牌",
+          "API Key",
+          "API 密钥",
+          "禁用服务账号",
+          "撤销 API 令牌",
+          "删除令牌记录",
+          "删除服务账号",
+        ],
+        paragraphs: [
+          "进入“平台设置 → 服务账号”，按所需项目选择最小权限并创建账号。“签发令牌”可限定作用域和有效期。令牌只在签发时显示一次，复制到 Jenkins Credentials 或调用方的凭据存储。",
+          "更换密钥时先签发新令牌并验证调用，再撤销原令牌。撤销会立即使令牌失效；符合删除条件的令牌可点击“删除令牌记录”。账号停用后其令牌无法使用，可重新启用账号，之前已撤销或已过期的令牌不会恢复。",
+          "删除账号会同时删除其令牌，执行和审计历史保留。先核对 Jenkins、API 调用等依赖，再在确认弹窗删除。",
+        ],
+        links: [
+          { label: "为 Jenkins 配置 API 凭据", topic: "integrations", section: "credentials" },
+        ],
+      },
+      {
+        id: "retention",
+        title: "预览保留策略和执行数据清理",
+        keywords: ["数据保留", "保留天数", "影响预览", "执行清理", "保留与清理策略"],
+        paragraphs: [
+          "打开“平台设置 → 数据保留”。按数据类别修改并保存保留期，再点击“影响预览”，核对符合终态和清理条件的记录数量。策略发生变化后重新预览。",
+          "需要清理且有管理权限时点击“执行清理”，在确认框复核范围和数量。已清理的业务记录不可恢复。若要先留执行日志，使用“日志管理 → 日志归档”生成并验证备份。",
+        ],
+        links: [{ label: "生成月度日志归档", topic: "log-archives", section: "create" }],
       },
       {
         id: "system-information",
@@ -465,6 +656,11 @@ export const platformGuides: readonly DocumentationArticle[] = [
           "具有对应项目 AI 初析操作权限时，点击该行“停止初析”并确认。已发布的初析结论继续可读，执行批次继续按原流程运行；在途模型请求结束后释放并发占用。",
           "Full 升级后，质量洞察会保留已有统计，并在后台分批补齐历史结果。若部分统计暂未更新，可按页面的更新时间核对。日志中的 analytics.facts.read-completions／57014 表示后台读取统计数据超时。",
           "低负载时较低的内存使用率本身不是故障。排查时综合连接池、队列积压、缓存与磁盘指标，不要通过无意义预占内存判断中间件是否充分利用。",
+        ],
+        links: [
+          { label: "查看中间件使用详情", topic: "system-info", section: "infrastructure" },
+          { label: "查看队列与重新投递死信", topic: "system-info", section: "queue" },
+          { label: "查看 AI 进度与停止入口", topic: "system-info", section: "ai-progress" },
         ],
       },
       {

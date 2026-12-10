@@ -34,6 +34,7 @@ describe("user documentation navigation", () => {
       ["execution-records", "public-progress"],
       ["case-logs", "public-case-log"],
       ["failure-analysis", "public-analysis"],
+      ["case-tasks", "member-changes-and-markers"],
     ] as const;
     for (const [topic, section] of targets) {
       expect(findDocumentationArticle(topic)?.sections.some((entry) => entry.id === section)).toBe(
@@ -43,6 +44,85 @@ describe("user documentation navigation", () => {
     }
     expect(documentationHref()).toBe("/docs");
     expect(findDocumentationArticle("unpublished-feature")).toBeUndefined();
+  });
+
+  it.each([
+    ["配置搜索", "quick-start", "workbench"],
+    ["账号安全", "account-access", "personal-security"],
+    ["版本初始化", "project-versions", "initialize-version"],
+    ["来源对比", "file-assets", "sources"],
+    ["用例预览", "testng-cases", "details-history"],
+    ["字段模板", "ddt-cases", "field-templates"],
+    ["解决重复列名", "ddt-cases", "import"],
+    ["动态字段", "ddt-cases", "advanced-search"],
+    ["变更审核", "ddt-cases", "inherit-review"],
+    ["新建标签", "sr-associations", "tags"],
+    ["用例任务标识", "task-maintenance", "markers"],
+    ["标识表列范围", "task-maintenance", "marker-workbook"],
+    ["导入用例标识", "task-maintenance", "marker-workbook"],
+    ["失败用例标识", "task-maintenance", "marker-results"],
+    ["用例变更记录", "task-maintenance", "member-history"],
+    ["生成本人的公开执行链接", "case-tasks", "execution-access"],
+    ["暂停后升级平台", "run-tasks", "pause-upgrade"],
+    ["导出异常原因 Excel", "execution-records", "abnormal"],
+    ["结构化执行详情", "execution-records", "summary-rounds"],
+    ["搜索调度日志", "execution-records", "scheduling-logs"],
+    ["不稳定用例", "quality-insights", "details"],
+    ["取消认领", "failure-analysis", "assign-release"],
+    ["分析证明", "failure-analysis", "proof-history"],
+    ["从本任务近 5 次批跑继承", "failure-analysis", "proof-history"],
+    ["终端浮窗", "runners", "monitoring-terminal"],
+    ["Unable to start subsystem: sftp", "runners", "update-sftp"],
+    ["新建执行机组", "runners", "groups"],
+    ["触发构建", "file-assets", "jenkins"],
+    ["手动切换写入库", "log-archives", "configure-database"],
+    ["归档选项", "log-archives", "create"],
+    ["确认下载并删除平台归档副本", "log-archives", "delete"],
+    ["删除服务账号", "platform-settings", "service-accounts"],
+    ["影响预览", "platform-settings", "retention"],
+    ["分配角色", "organization", "roles"],
+    ["预览模板", "webhooks", "templates"],
+    ["人员与时间筛选", "security-audit", "filters"],
+    ["重新投递死信任务", "system-info", "queue"],
+    ["停止初析", "system-info", "ai-progress"],
+  ] as const)("prioritizes the guide for the visible operation %s", (query, topic, id) => {
+    expect(
+      searchDocumentation(documentationSummaries, query, documentationSearchIndex)[0],
+    ).toMatchObject({
+      article: { topic },
+      section: { id },
+    });
+  });
+
+  it("returns distinct matching chapters within the same guide", () => {
+    const hits = searchDocumentation(documentationSummaries, "标识", documentationSearchIndex)
+      .filter(({ article }) => article.topic === "task-maintenance")
+      .map(({ section }) => section?.id);
+    expect(hits).toEqual(
+      expect.arrayContaining(["markers", "marker-workbook", "marker-results", "copy"]),
+    );
+    expect(new Set(hits).size).toBe(hits.length);
+    expect(documentationHref(undefined, undefined, "标识")).toBe("/docs?q=%E6%A0%87%E8%AF%86");
+  });
+
+  it("uses text from the matching chapter even when only a keyword matches", () => {
+    const match = searchDocumentation(
+      documentationSummaries,
+      "用例任务标识",
+      documentationSearchIndex,
+    )[0];
+    expect(match?.section?.id).toBe("markers");
+    expect(match?.excerpt).toContain("可以查看及导出标识");
+  });
+
+  it("keeps exact menu names discoverable alongside matching chapters", () => {
+    const results = searchDocumentation(
+      documentationSummaries,
+      "系统信息",
+      documentationSearchIndex,
+    );
+    expect(results[0]).toMatchObject({ article: { topic: "system-info" } });
+    expect(results[0]?.section).toBeUndefined();
   });
 
   it("searches user terminology, normalizes case and preserves multi-keyword intent", () => {

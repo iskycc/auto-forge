@@ -16,7 +16,7 @@ export const documentationSearchIndex: DocumentationSearchIndex = new Map(
         keywords: keywords ?? [],
         text: [
           ...(paragraphs ?? []),
-          ...(steps?.flatMap(({ title, detail }) => [title, detail]) ?? []),
+          ...(steps?.flatMap(({ title, detail }) => [detail, title]) ?? []),
           ...(table ? [...table.columns, ...table.rows.flat()] : []),
           ...(note ? [note.title, note.description] : []),
           ...(links?.map(({ label }) => label) ?? []),

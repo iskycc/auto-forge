@@ -77,6 +77,10 @@ export function DocumentationArticleView({
               <Steps
                 orientation="vertical"
                 current={-1}
+                styles={{
+                  itemTitle: { color: "var(--foreground)" },
+                  itemContent: { color: "var(--muted-foreground)" },
+                }}
                 items={section.steps.map((step) => ({ title: step.title, content: step.detail }))}
               />
             ) : null}
