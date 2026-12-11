@@ -635,7 +635,18 @@ describe("run batch preflight", () => {
 });
 
 describe("run batch creation with suite policy", () => {
-  it("uses an execution override once for another user's locked task and preserves the saved defaults", async () => {
+  it.each([
+    {
+      kind: "edited addresses",
+      input: { environmentAddresses: ["10.0.0.99", "2001:db8::99"] },
+      expected: ["10.0.0.99", "2001:db8::99"],
+    },
+    {
+      kind: "historical addresses",
+      input: { environmentSourceBatchId: "finished-batch" },
+      expected: ["legacy-target.internal", "2001:db8::99"],
+    },
+  ])("snapshots $kind for a locked task", async ({ input, expected }) => {
     const original = ["10.0.0.21", "10.0.0.22"];
     const suite = {
       ...readySuite({
@@ -652,6 +663,12 @@ describe("run batch creation with suite policy", () => {
     };
     const batches = {
       create: vi.fn().mockResolvedValue({ id: "batch" }),
+      getMetadata: vi.fn().mockResolvedValue({
+        projectId: suite.projectId,
+        suiteId: suite.id,
+        status: "succeeded",
+        environmentAddresses: expected,
+      }),
     } as unknown as RunBatchRepository;
     const suites = { get: vi.fn().mockResolvedValue(suite) } as unknown as CaseSuiteRepository;
     const projectStructures = {
@@ -695,13 +712,13 @@ describe("run batch creation with suite policy", () => {
       projectStructures,
     );
     await service.create(
-      { suiteId: "suite-1", environmentAddresses: ["10.0.0.99", "2001:db8::99"] },
+      { suiteId: "suite-1", ...input },
       { username: "other-user", source: "local" },
     );
     expect(batches.create).toHaveBeenLastCalledWith(
       expect.objectContaining({
         expectedSuiteRevision: suite.revision,
-        adapter: expect.objectContaining({ environmentAddresses: ["10.0.0.99", "2001:db8::99"] }),
+        adapter: expect.objectContaining({ environmentAddresses: expected }),
       }),
     );
     expect(suite.policy.adapter.environmentAddresses).toEqual(original);

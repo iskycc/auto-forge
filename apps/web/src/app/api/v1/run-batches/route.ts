@@ -1,5 +1,5 @@
 import { readReadyModel } from "@/lib/read-ready-model";
-import { createRunBatchInputSchema } from "@autoforge/contracts";
+import { createWorkbenchRunBatchInputSchema } from "@autoforge/contracts";
 import { apiErrorResponse, readJsonBody } from "@/lib/api-response";
 import { getPlatformServices } from "@/lib/services";
 import { NextResponse } from "next/server";
@@ -60,12 +60,14 @@ export async function POST(request: Request): Promise<NextResponse> {
   try {
     requireSameOrigin(request);
     const identity = await authenticateRequest(request);
-    const input = createRunBatchInputSchema.parse(await readJsonBody(request, 128 * 1024));
+    const input = createWorkbenchRunBatchInputSchema.parse(await readJsonBody(request, 128 * 1024));
     const services = await getPlatformServices();
     const projectScope = services.identityAccess.projectScope(identity, "run.create");
     // 授权只需任务的归属项目；完整任务快照由 create 内部读取一次，避免重复加载全量用例成员。
     const suite = await services.caseSuites.getSummary(input.suiteId, projectScope);
     services.identityAccess.authorize(identity, "run.create", suite.projectId);
+    if (input.environmentSourceBatchId)
+      services.identityAccess.authorize(identity, "run.read", suite.projectId);
     const batch = await services.runBatches.create(
       input,
       { username: identity.user.username, source: identity.user.source },

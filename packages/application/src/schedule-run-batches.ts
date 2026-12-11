@@ -5,7 +5,7 @@ import {
 import {
   createCaseDebugRunSchema,
   type CreateCaseDebugRunInput,
-  createRunBatchInputSchema,
+  createWorkbenchRunBatchInputSchema,
   createSingleCaseRunInputSchema,
   createVersionCaseExecutionSchema,
   type CreateVersionCaseExecutionInput,
@@ -13,7 +13,7 @@ import {
   rerunCaseFromAttemptInputSchema,
   type RerunCaseFromAttemptInput,
   type CaseLogRerunConfiguration,
-  type CreateRunBatchInput,
+  type CreateWorkbenchRunBatchInput,
   runBatchCreationAuditSchema,
   type RunBatchCreationAudit,
   type CreateSingleCaseRunInput,
@@ -223,7 +223,7 @@ export class RunBatchSchedulingService {
   }
 
   async create(
-    input: CreateRunBatchInput,
+    input: CreateWorkbenchRunBatchInput,
     requestedBy?: RunBatch["requestedBy"],
     publicExecution?: PublicSuiteExecutionContext,
     creationAudit?: RunBatchCreationAudit,
@@ -233,14 +233,12 @@ export class RunBatchSchedulingService {
     const context = publicExecution
       ? publicSuiteExecutionContextSchema.parse(publicExecution)
       : undefined;
-    const validated = createRunBatchInputSchema.parse(input);
+    const validated = createWorkbenchRunBatchInputSchema.parse(input);
     const suite = await this.suites.get(validated.suiteId);
-    const environmentAddresses = context?.environmentAddresses ?? validated.environmentAddresses;
+    const environmentAddresses =
+      context?.environmentAddresses ?? (await this.resolveExecutionEnvironment(validated, suite));
 
-    const preflight = await this.preflightValidated(
-      { ...validated, ...(environmentAddresses ? { environmentAddresses } : {}) },
-      { suite },
-    );
+    const preflight = await this.preflightValidated(suite, environmentAddresses);
     if (!preflight.ready) {
       throw new DomainError("RUN_BATCH_PREFLIGHT_FAILED", "执行配置预检未通过。", {
         details: preflight,
@@ -818,7 +816,7 @@ export class RunBatchSchedulingService {
   }
 
   async preflight(input: unknown): Promise<RunBatchPreflightResult> {
-    const parsed = createRunBatchInputSchema.safeParse(input);
+    const parsed = createWorkbenchRunBatchInputSchema.safeParse(input);
     if (!parsed.success) {
       const blockers = parsed.error.issues.map((issue) =>
         validationBlocker(
@@ -830,7 +828,26 @@ export class RunBatchSchedulingService {
       );
       return { ready: false, blockers };
     }
-    return this.preflightValidated(parsed.data);
+    const suite = await this.suites.get(parsed.data.suiteId);
+    return this.preflightValidated(
+      suite,
+      await this.resolveExecutionEnvironment(parsed.data, suite),
+    );
+  }
+
+  private async resolveExecutionEnvironment(
+    input: CreateWorkbenchRunBatchInput,
+    suite: CaseSuiteDetails | null,
+  ): Promise<string[] | undefined> {
+    if (!suite || !input.environmentSourceBatchId) return input.environmentAddresses;
+    const source = await this.getMetadata(input.environmentSourceBatchId, [suite.projectId]);
+    if (source.suiteId !== suite.id) {
+      throw new DomainError("RUN_BATCH_NOT_FOUND", "指定的执行批次不属于当前任务。");
+    }
+    if (!isTerminalBatch(source.status)) {
+      throw new DomainError("RUN_BATCH_NOT_TERMINAL", "任务完全结束后才能再次执行。");
+    }
+    return source.environmentAddresses?.length ? source.environmentAddresses : undefined;
   }
 
   async list(limit = 100, projectIds?: readonly string[], projectVersionId?: string) {
@@ -1540,11 +1557,10 @@ export class RunBatchSchedulingService {
   }
 
   private async preflightValidated(
-    input: ReturnType<typeof createRunBatchInputSchema.parse>,
-    loaded?: { suite: Awaited<ReturnType<CaseSuiteRepository["get"]>> },
+    suite: CaseSuiteDetails | null,
+    environmentAddresses: string[] | undefined,
   ): Promise<RunBatchPreflightResult> {
     const blockers: RunBatchPreflightBlocker[] = [];
-    const suite = loaded ? loaded.suite : await this.suites.get(input.suiteId);
     if (!suite) {
       blockers.push(
         blocker("CASE_SUITE_NOT_FOUND", "parameter", "指定的用例任务不存在。", {
@@ -1636,7 +1652,7 @@ export class RunBatchSchedulingService {
               }),
             );
         }
-        if (!(input.environmentAddresses ?? suite.policy.adapter.environmentAddresses).length)
+        if (!(environmentAddresses ?? suite.policy.adapter.environmentAddresses).length)
           blockers.push(
             blocker("ADAPTER_ENVIRONMENT_REQUIRED", "parameter", "请配置本次执行的环境 IP。", {
               path: ["environmentAddresses"],

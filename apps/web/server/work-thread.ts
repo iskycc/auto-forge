@@ -29,7 +29,7 @@ import {
 } from "@autoforge/application";
 import {
   jobEnvelopeSchema,
-  createRunBatchInputSchema,
+  createWorkbenchRunBatchInputSchema,
   runBatchCreationAuditSchema,
   createSingleCaseRunInputSchema,
   createVersionCaseExecutionSchema,
@@ -364,7 +364,7 @@ async function execute(task: WorkTask, signal: AbortSignal): Promise<unknown> {
       const { input, requestedBy, publicExecution, creationAudit } = z
         .object({
           publicExecution: publicSuiteExecutionContextSchema.optional(),
-          input: createRunBatchInputSchema,
+          input: createWorkbenchRunBatchInputSchema,
           requestedBy: runInitiatorSchema.optional(),
           creationAudit: runBatchCreationAuditSchema.optional(),
         })

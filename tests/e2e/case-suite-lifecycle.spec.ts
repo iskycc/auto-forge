@@ -1629,6 +1629,108 @@ test("locked tasks allow one-execution environment editing from task pages and t
   }
 });
 
+test("reexecuting a task from execution details uses the source batch environment", async ({
+  page,
+}, testInfo) => {
+  await ensureAdministrator(page);
+  const suffix = uniqueName("reexecute-environment");
+  const project = await createProject(page, suffix);
+  await selectProjectContext(page, project.id, project.versionId, project.stageId);
+  const className = `example.ReexecuteEnvironment${Date.now()}Test`;
+  await importJar(page, project, `${suffix}.jar`, className, ["verify"]);
+  const definition = await findVersionCase(
+    page,
+    project.id,
+    project.versionId,
+    project.stageId,
+    className,
+  );
+  const suite = await createVersionSuite(
+    page,
+    project.id,
+    project.versionId,
+    `批次环境复用 · ${suffix}`,
+    definition.id,
+  );
+  const runner = await registerRunner(page, suffix);
+  const adapter = {
+    enabled: true,
+    suiteName: "Batch environment suite",
+    testName: "Batch environment test",
+    environmentAddresses: ["10.0.0.21"],
+  };
+  await configureTaskExecution(page, suite.id, runner.id, { concurrency: 1, adapter });
+  const sourceAddresses = ["10.99.0.1", "2001:db8:85a3:8d3:1319:8a2e:370:7348"];
+  const source = await browserJson<{ id: string }>(page, "/api/v1/run-batches", {
+    method: "POST",
+    body: { suiteId: suite.id, environmentAddresses: sourceAddresses, concurrency: 2 },
+  });
+  expect(source.status, JSON.stringify(source.body)).toBe(201);
+  const sourceClaim = await claimDeletionAttempt(page, runner);
+  expect(sourceAddresses).toContain(
+    sourceClaim.assignment.executionSpec.adapter?.environmentAddress,
+  );
+  await uploadDeletionLog(page, runner, sourceClaim, "Source batch environment\n");
+  await completeDeletionAttempt(page, runner, sourceClaim, "succeeded");
+
+  const newDefaults = ["10.0.0.22"];
+  await configureTaskExecution(page, suite.id, runner.id, {
+    adapter: { ...adapter, environmentAddresses: newDefaults },
+  });
+  const sourcePath = `/run-batches/${source.body.id}`;
+  await page.goto(sourcePath);
+  const action = page.getByRole("button", { name: "再次执行", exact: true });
+  const environment = page.getByRole("region", { name: "本次执行环境", exact: true });
+  for (const address of sourceAddresses) await expect(environment).toContainText(address);
+  await expect(action).toBeEnabled({ timeout: 20_000 });
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await action.scrollIntoViewIfNeeded();
+    await expectUiIntegrity(page);
+    await page.screenshot({
+      path: testInfo.outputPath(`reexecute-environment-${width}.png`),
+      animations: "disabled",
+    });
+  }
+
+  const newBatchResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/api/v1/run-batches",
+  );
+  await action.click();
+  const response = await newBatchResponse;
+  expect(response.status(), await response.text()).toBe(201);
+  const rerun = (await response.json()) as { id: string };
+  expect(rerun.id).not.toBe(source.body.id);
+  await expect(page).toHaveURL((url) => url.pathname === `/run-batches/${rerun.id}`);
+  const rerunSummary = await browserJson(page, `/api/v1/run-batches/${rerun.id}?view=summary`);
+  expect(rerunSummary.status).toBe(200);
+  expect(rerunSummary.body).toMatchObject({
+    environmentAddresses: sourceAddresses,
+    policy: { concurrency: 1 },
+  });
+  for (const address of sourceAddresses) await expect(environment).toContainText(address);
+  const rerunClaim = await claimDeletionAttempt(page, runner);
+  expect(rerunClaim.assignment.executionSpec.batchId).toBe(rerun.id);
+  expect(sourceAddresses).toContain(
+    rerunClaim.assignment.executionSpec.adapter?.environmentAddress,
+  );
+  await uploadDeletionLog(page, runner, rerunClaim, "Reused source batch environment\n");
+  await completeDeletionAttempt(page, runner, rerunClaim, "succeeded");
+
+  const task = await browserJson(page, `/api/v1/case-suites/${suite.id}?view=summary`);
+  expect(task.body).toMatchObject({ policy: { adapter: { environmentAddresses: newDefaults } } });
+
+  await clearHistoricalBatchEnvironment(page, source.body.id);
+  const historical = await browserJson(page, "/api/v1/run-batches", {
+    method: "POST",
+    body: { suiteId: suite.id, environmentSourceBatchId: source.body.id, delaySeconds: 3600 },
+  });
+  expect(historical.status, JSON.stringify(historical.body)).toBe(201);
+  expect(historical.body).toMatchObject({ environmentAddresses: newDefaults });
+});
+
 test("task list and detail execution shortcuts submit the selected task through preflight with per-run concurrency", async ({
   page,
 }, testInfo) => {

@@ -69,6 +69,19 @@ export const createRunBatchInputSchema = z
 
 export type CreateRunBatchInput = z.input<typeof createRunBatchInputSchema>;
 
+export const createWorkbenchRunBatchInputSchema = createRunBatchInputSchema
+  .extend({ environmentSourceBatchId: z.string().min(1).max(128).optional() })
+  .refine(
+    ({ environmentSourceBatchId, environmentAddresses }) =>
+      !(environmentSourceBatchId && environmentAddresses),
+    {
+      path: ["environmentSourceBatchId"],
+      message: "只能复用历史批次环境或指定本次执行 IP，不能同时提交。",
+    },
+  );
+
+export type CreateWorkbenchRunBatchInput = z.input<typeof createWorkbenchRunBatchInputSchema>;
+
 /** Trusted authentication context, supplied by the HTTP boundary rather than the request body. */
 export const runBatchCreationAuditSchema = z
   .object({

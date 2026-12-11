@@ -345,6 +345,7 @@ export const executionGuides: readonly DocumentationArticle[] = [
           "最后一轮失败重跑",
           "最后失败用例",
           "重跑超时用例",
+          "再次执行复用环境 IP",
         ],
         steps: [
           {
@@ -368,9 +369,12 @@ export const executionGuides: readonly DocumentationArticle[] = [
           rows: [
             ["重新执行最后一轮", "最终失败或超时用例，直接创建新批次"],
             ["以未通过用例创建任务", "全部未通过成员，包括取消、未执行或异常，保存为可复用任务"],
-            ["再次执行", "按尚可执行的原任务当前配置运行整个任务"],
+            ["再次执行", "沿用原批次的全部环境 IP，以原任务当前的其他配置重新执行整个任务"],
           ],
         },
+        paragraphs: [
+          "拥有执行记录查看和创建执行权限时，可在已结束的批次详情点击“再次执行”。原批次没有记录环境 IP 时，使用任务当前的默认环境 IP。",
+        ],
         links: [
           { label: "以未通过用例创建任务", topic: "case-tasks", section: "rerun-task" },
           { label: "仅从公开日志重跑一个用例", topic: "case-logs", section: "rerun-ip" },

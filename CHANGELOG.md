@@ -6,6 +6,24 @@ and known limitations.
 
 ## Unreleased
 
+## 1.25.6 - 2026-12-11
+
+### Fixed
+
+- 在任务执行详情页点击「再次执行」时，新批次沿用原批次的完整环境 IP 列表，包括临时覆盖的地址。原批次没有记录地址时，使用任务当前的默认环境 IP。并发等其他参数读取任务当前配置。
+- 站内使用文档补充「再次执行」的环境 IP 规则和权限说明。
+
+### Compatibility
+
+- Lite 和 Full 支持从 v1.25.5 直接升级，复用现有数据卷、部署配置和 Runner Agent。
+- 离线资产包含 amd64、arm64 后端镜像、部署包和发布元数据。两种镜像均内置双架构 Runner Agent。
+
+### Verification
+
+- 138 项定向测试、Web 和 Worker 生产构建、测试类型检查、变更格式及 ESLint 校验通过。
+- Lite 和 Full 各通过 2 项 Playwright 回归，覆盖多 IP 复用、旧批次回退、Runner 领取配置和任务执行快捷入口。已审查 1024 × 768 和 1536 × 960 的执行详情截图。
+- 本次采用快速发布流程，执行 Release。完整标准 CI、Release checks 和发布后验收未运行。
+
 ## 1.25.5 - 2026-12-11
 
 ### Added

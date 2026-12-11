@@ -202,7 +202,7 @@ export function ExecutionBatchDetails({
       const response = await fetch("/api/v1/run-batches", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ suiteId: retrySuiteId }),
+        body: JSON.stringify({ suiteId: retrySuiteId, environmentSourceBatchId: batch.id }),
       });
       if (!response.ok) {
         throw new Error((await readApiErrorMessage(response, "重新执行失败。"))!);
@@ -280,7 +280,7 @@ export function ExecutionBatchDetails({
                     : batch.status === "failed"
                       ? "查看异常原因可定位非正常结束的用例或轮次恢复步骤。"
                       : retrySuiteId
-                        ? "再次执行会读取任务当前版本的完整配置并创建新批次。"
+                        ? "再次执行优先沿用本批次的环境 IP，其他配置以任务当前设置为准。"
                         : "本批次的执行记录与配置快照已保留，可继续查看结果和日志。"}
               </span>
             </div>

@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { DomainError } from "@autoforge/domain";
 
 vi.mock("server-only", () => ({}));
 const calls = vi.hoisted(() => ({ create: vi.fn(), audit: vi.fn(), authorize: vi.fn() }));
@@ -93,4 +94,18 @@ it("accepts temporary IPs using execution permission without requesting task edi
     undefined,
     expect.anything(),
   );
+});
+
+it("requires permission to read execution history before reusing a batch environment", async () => {
+  calls.authorize.mockImplementation((_identity, permission) => {
+    if (permission === "run.read") throw new DomainError("AUTH_FORBIDDEN", "无权查看执行记录。");
+  });
+  const response = await POST(
+    new Request("http://localhost/api/v1/run-batches", {
+      method: "POST",
+      body: JSON.stringify({ suiteId: "suite", environmentSourceBatchId: "source-batch" }),
+    }),
+  );
+  expect(response.status).toBe(403);
+  expect(calls.create).not.toHaveBeenCalled();
 });
