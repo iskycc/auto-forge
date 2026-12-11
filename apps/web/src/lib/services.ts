@@ -1399,7 +1399,7 @@ async function createPlatformServices() {
     ) => batches.readCasePageEntries(batchId, keys),
     singleCaseExecutionEntries: (batchIds: readonly string[]) =>
       batches.readSingleCaseExecutionEntries(batchIds),
-    executionBatchPage: (input: import("@autoforge/application").RunBatchListQuery) =>
+    executionBatchPage: (input: import("@autoforge/application").RunBatchMetadataQuery) =>
       readBatchPage(batches, { read: readOverviewSnapshot }, input),
     executionOverview: (batchId: string, projectIds?: readonly string[]) =>
       readExecutionOverview(batches, readModels, batchId, projectIds),

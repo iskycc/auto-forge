@@ -100,6 +100,7 @@ const readSchema = z.discriminatedUnion("method", [
             projectId: identifier.optional(),
             projectVersionId: identifier.optional(),
             executionKind: z.enum(["task", "single"]).optional(),
+            includeEnvironmentAddresses: z.boolean().optional(),
             suiteId: identifier.optional(),
             caseDefinitionId: identifier.optional(),
             runnerId: identifier.optional(),

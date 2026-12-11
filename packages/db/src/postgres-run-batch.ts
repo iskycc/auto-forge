@@ -76,6 +76,7 @@ import type {
   ReserveAssignmentsOutcome,
   ReserveSchedulingAssignmentsInput,
   RunBatchListQuery,
+  RunBatchMetadataQuery,
   RunBatchCasePageQuery,
   RunBatchDetailOverview,
   RunBatchDisplayIdentityLookupPort,
@@ -179,6 +180,14 @@ import { decodeRunBatchCursor, encodeRunBatchCursor } from "./run-batch-list";
 const activeAttemptStatuses = ["assigned", "running"] as const;
 const activeBatchStatuses = ["queued", "dispatching", "scheduled", "running"] as const;
 const SCHEDULING_RUN_WINDOW_SIZE = 4_096;
+const batchColumns = getTableColumns(pgRunBatches);
+const batchMetadataColumns = Object.fromEntries(
+  Object.entries(batchColumns).filter(([name]) => name !== "adapterRuntimeJson"),
+) as Omit<typeof batchColumns, "adapterRuntimeJson">;
+const batchEnvironmentAddressesJson = sql<string | null>`coalesce(
+  ${pgRunBatches.policyJson}::jsonb ->> 'environmentAddresses',
+  ${pgRunBatches.adapterRuntimeJson}::jsonb ->> 'environmentAddresses'
+)`;
 
 type DatabaseTimestamp = string | Date;
 
@@ -669,15 +678,14 @@ export class PostgresRunBatchRepository
     };
   }
 
-  async listMetadataPage(input: RunBatchListQuery) {
+  async listMetadataPage(input: RunBatchMetadataQuery) {
     await this.ready();
-    const columns = getTableColumns(pgRunBatches);
-    const metadataColumns = Object.fromEntries(
-      Object.entries(columns).filter(([name]) => name !== "adapterRuntimeJson"),
-    ) as Omit<typeof columns, "adapterRuntimeJson">;
     const rows = await this.handle.db
       .select({
-        ...metadataColumns,
+        ...batchMetadataColumns,
+        ...(input.includeEnvironmentAddresses
+          ? { environmentAddressesJson: batchEnvironmentAddressesJson }
+          : {}),
         selectedRunnerIds: sql<
           string[]
         >`(SELECT COALESCE(array_agg(br.runner_id ORDER BY br.runner_id), ARRAY[]::text[])
@@ -688,7 +696,15 @@ export class PostgresRunBatchRepository
       .orderBy(desc(pgRunBatches.createdAt), desc(pgRunBatches.id))
       .limit(input.limit + 1);
     const pageRows = rows.slice(0, input.limit);
-    const items = pageRows.map((row) => this.mapBatchMetadataRow(row, row.selectedRunnerIds ?? []));
+    const items = pageRows.map((row) =>
+      this.mapBatchMetadataRow(
+        row,
+        row.selectedRunnerIds ?? [],
+        input.includeEnvironmentAddresses
+          ? batchEnvironmentAddresses(row.environmentAddressesJson)
+          : undefined,
+      ),
+    );
     const last = pageRows.at(-1);
     return {
       items,
@@ -1036,16 +1052,10 @@ export class PostgresRunBatchRepository
   async getMetadata(batchId: string, projectIds?: readonly string[]) {
     await this.ready();
     if (projectIds?.length === 0) return null;
-    const batchColumns = getTableColumns(pgRunBatches);
-    const metadataColumns = Object.fromEntries(
-      Object.entries(batchColumns).filter(([column]) => column !== "adapterRuntimeJson"),
-    ) as Omit<typeof batchColumns, "adapterRuntimeJson">;
     const rows = await this.handle.db
       .select({
-        ...metadataColumns,
-        environmentAddressesJson: sql<
-          string | null
-        >`coalesce(${pgRunBatches.policyJson}::jsonb ->> 'environmentAddresses', ${pgRunBatches.adapterRuntimeJson}::jsonb ->> 'environmentAddresses')`,
+        ...batchMetadataColumns,
+        environmentAddressesJson: batchEnvironmentAddressesJson,
       })
       .from(pgRunBatches)
       .where(

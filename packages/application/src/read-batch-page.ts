@@ -1,5 +1,5 @@
 import { batchCountersSnapshotSchema, type ReadModelQuery } from "@autoforge/contracts";
-import type { RunBatchListQuery, RunBatchRepository } from "./ports";
+import type { RunBatchMetadataQuery, RunBatchRepository } from "./ports";
 import type { ReadModelSnapshotService } from "./read-model-snapshots";
 
 const emptyCounters = {
@@ -19,7 +19,7 @@ export async function readBatchPage(
     "listMetadataPage" | "readSingleCaseExecutionEntries" | "readHistorySnapshots"
   >,
   snapshots: Pick<ReadModelSnapshotService, "read">,
-  input: RunBatchListQuery,
+  input: RunBatchMetadataQuery,
 ) {
   const page = await batches.listMetadataPage({
     ...input,

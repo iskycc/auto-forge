@@ -11,6 +11,7 @@ export type ExecutionRecordRow = {
   sequenceNumber: number;
   suiteName: string;
   suiteVersion: number;
+  environmentAddresses: readonly string[];
   status: RunBatch["status"];
   totalRuns: number;
   succeededRuns: number;
@@ -30,6 +31,7 @@ export type ExecutionRecordRow = {
 export type ExecutionRecordColumnKey =
   | "id"
   | "suite"
+  | "environmentAddresses"
   | "status"
   | "total"
   | "passRate"
@@ -68,6 +70,14 @@ export const EXECUTION_RECORD_COLUMNS: readonly ExecutionRecordColumnDefinition[
     minWidth: 120,
     maxWidth: 360,
     text: (row) => `${row.suiteName} v${row.suiteVersion}`,
+  },
+  {
+    key: "environmentAddresses",
+    label: "环境 IP",
+    defaultWidth: 152,
+    minWidth: 152,
+    maxWidth: 220,
+    text: (row) => row.environmentAddresses[0] ?? "—",
   },
   {
     key: "status",

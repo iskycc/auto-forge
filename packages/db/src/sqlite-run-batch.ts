@@ -70,6 +70,7 @@ import type {
   ReserveAssignmentsOutcome,
   ReserveSchedulingAssignmentsInput,
   RunBatchListQuery,
+  RunBatchMetadataQuery,
   RunBatchCasePageQuery,
   RunBatchDetailOverview,
   RunBatchDisplayIdentityLookupPort,
@@ -179,6 +180,14 @@ import {
 const activeAttemptStatuses = ["assigned", "running"] as const;
 const activeBatchStatuses = ["queued", "dispatching", "scheduled", "running"] as const;
 const SCHEDULING_RUN_WINDOW_SIZE = 4_096;
+const batchColumns = getTableColumns(runBatches);
+const batchMetadataColumns = Object.fromEntries(
+  Object.entries(batchColumns).filter(([name]) => name !== "adapterRuntimeJson"),
+) as Omit<typeof batchColumns, "adapterRuntimeJson">;
+const batchEnvironmentAddressesJson = sql<string | null>`coalesce(
+  json_extract(${runBatches.policyJson}, '$.environmentAddresses'),
+  json_extract(${runBatches.adapterRuntimeJson}, '$.environmentAddresses')
+)`;
 
 type RoundRecoveryDetailRow = {
   rule_id: string;
@@ -662,13 +671,14 @@ export class SqliteRunBatchRepository
     };
   }
 
-  async listMetadataPage(input: RunBatchListQuery) {
-    const columns = getTableColumns(runBatches);
-    const metadataColumns = Object.fromEntries(
-      Object.entries(columns).filter(([name]) => name !== "adapterRuntimeJson"),
-    ) as Omit<typeof columns, "adapterRuntimeJson">;
+  async listMetadataPage(input: RunBatchMetadataQuery) {
     const rows = await this.handle.db
-      .select(metadataColumns)
+      .select({
+        ...batchMetadataColumns,
+        ...(input.includeEnvironmentAddresses
+          ? { environmentAddressesJson: batchEnvironmentAddressesJson }
+          : {}),
+      })
       .from(runBatches)
       .where(this.batchPageCondition(input))
       .orderBy(desc(runBatches.createdAt), desc(runBatches.id))
@@ -694,7 +704,15 @@ export class SqliteRunBatchRepository
       selected.push(runner.runnerId);
       runnerIds.set(runner.batchId, selected);
     }
-    const items = pageRows.map((row) => this.mapBatchMetadataRow(row, runnerIds.get(row.id) ?? []));
+    const items = pageRows.map((row) =>
+      this.mapBatchMetadataRow(
+        row,
+        runnerIds.get(row.id) ?? [],
+        input.includeEnvironmentAddresses
+          ? batchEnvironmentAddresses(row.environmentAddressesJson)
+          : undefined,
+      ),
+    );
     const last = pageRows.at(-1);
     return {
       items,
@@ -1047,16 +1065,10 @@ export class SqliteRunBatchRepository
 
   async getMetadata(batchId: string, projectIds?: readonly string[]) {
     if (projectIds?.length === 0) return null;
-    const batchColumns = getTableColumns(runBatches);
-    const metadataColumns = Object.fromEntries(
-      Object.entries(batchColumns).filter(([column]) => column !== "adapterRuntimeJson"),
-    ) as Omit<typeof batchColumns, "adapterRuntimeJson">;
     const rows = this.handle.db
       .select({
-        ...metadataColumns,
-        environmentAddressesJson: sql<
-          string | null
-        >`coalesce(json_extract(${runBatches.policyJson}, '$.environmentAddresses'), json_extract(${runBatches.adapterRuntimeJson}, '$.environmentAddresses'))`,
+        ...batchMetadataColumns,
+        environmentAddressesJson: batchEnvironmentAddressesJson,
       })
       .from(runBatches)
       .where(

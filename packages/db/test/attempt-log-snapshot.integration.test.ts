@@ -274,6 +274,49 @@ for (const mode of ["sqlite", "postgres"] as const) {
       }
     });
 
+    it("projects task environment IPs from saved batch snapshots when requested", async () => {
+      const fixture = await createFixture(mode);
+      try {
+        await seedSnapshot(fixture);
+        const addresses = ["192.0.2.21", "2001:db8::21"];
+        const runtime = JSON.stringify({ environmentAddresses: ["192.0.2.99"] });
+        for (const [id, policy, adapterRuntime] of [
+          ["overridden", JSON.stringify({ environmentAddresses: addresses }), runtime],
+          ["empty", JSON.stringify({ environmentAddresses: [] }), runtime],
+          ["unconfigured", null, null],
+        ] as const) {
+          await fixture.execute(
+            `INSERT INTO run_batches
+             (id,suite_id,suite_name,suite_version,status,retry_limit,total_runs,
+              environment_json,policy_json,adapter_runtime_json,created_at,updated_at)
+             VALUES (?,'suite','Same task',1,'succeeded',0,1,'[]',?,?,?,?)`,
+            [id, policy, adapterRuntime, timestamp, timestamp],
+          );
+        }
+
+        const query = { executionKind: "task", limit: 10 } as const;
+        const standard = await fixture.batches.listMetadataPage(query);
+        expect(standard.items.every((batch) => batch.environmentAddresses === undefined)).toBe(
+          true,
+        );
+
+        const page = await fixture.batches.listMetadataPage({
+          ...query,
+          includeEnvironmentAddresses: true,
+        });
+        expect(
+          Object.fromEntries(page.items.map((batch) => [batch.id, batch.environmentAddresses])),
+        ).toEqual({
+          batch: ["https://adapter.internal"],
+          overridden: addresses,
+          empty: [],
+          unconfigured: [],
+        });
+      } finally {
+        await fixture.close();
+      }
+    });
+
     it("reads a manual log target without full details, reports or unrelated attempt scans", async () => {
       const fixture = await createFixture(mode);
       try {

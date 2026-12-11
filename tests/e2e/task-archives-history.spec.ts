@@ -388,6 +388,113 @@ test("execution history reuses per-batch database snapshots through pagination a
   }
 });
 
+test("task execution records display each batch's environment IPs in a compact column", async ({
+  page,
+}, testInfo) => {
+  const scope = await hierarchy(page);
+  const suiteId = randomUUID();
+  const suiteName = "订单回归环境核对";
+  const legacyAddress = "192.0.2.41";
+  const severalAddresses = ["192.0.2.58", "2001:db8::58", "198.51.100.43", "203.0.113.70"];
+  const twoAddresses = ["192.0.2.6", "192.0.2.7"];
+  const batches = [
+    { id: randomUUID(), runtime: [legacyAddress] },
+    { id: randomUUID(), policy: severalAddresses, runtime: ["192.0.2.99"] },
+    { id: randomUUID(), policy: twoAddresses },
+    { id: randomUUID() },
+  ];
+  const postgresUrl = process.env.AUTOFORGE_E2E_POSTGRES_URL;
+  const database = await openHistoryFixtureConnection({
+    directory: postgresUrl ? undefined : process.env.AUTOFORGE_E2E_DATA_DIR,
+    postgresUrl,
+  });
+  try {
+    const recordedAt = new Date().toISOString();
+    for (const batch of batches) {
+      await database.execute(
+        `INSERT INTO run_batches
+         (id,sequence_number,suite_id,suite_name,suite_version,status,retry_limit,total_runs,
+          environment_json,project_id,policy_json,adapter_runtime_json,created_at,updated_at)
+         VALUES (?,${database.nextBatchSequence},?,?,1,'succeeded',0,1,'[]',?,?,?,?,?)`,
+        [
+          batch.id,
+          suiteId,
+          suiteName,
+          scope.projectId,
+          JSON.stringify({
+            projectVersionId: scope.projectVersionId,
+            ...(batch.policy ? { environmentAddresses: batch.policy } : {}),
+          }),
+          batch.runtime ? JSON.stringify({ environmentAddresses: batch.runtime }) : null,
+          recordedAt,
+          recordedAt,
+        ],
+      );
+    }
+  } finally {
+    await database.close();
+  }
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(`/execution-records?${new URLSearchParams({ ...scope, view: "task" })}`);
+  const table = page.locator(".execution-records-table");
+  await expect(table.getByRole("columnheader", { name: /^环境 IP/u })).toBeVisible();
+  const environmentCell = (batchId: string) =>
+    table
+      .getByRole("row")
+      .filter({ has: page.locator(`a[href^="/run-batches/${batchId}"]`) })
+      .getByRole("cell")
+      .nth(2);
+  await expect(environmentCell(batches[0]!.id)).toHaveText(legacyAddress);
+  await expect(environmentCell(batches[0]!.id).getByRole("button")).toHaveCount(0);
+  await expect(environmentCell(batches[3]!.id)).toHaveText("—");
+
+  const multi = environmentCell(batches[1]!.id);
+  const trigger = multi.getByRole("button", { name: /查看批次 #\d+ 的执行环境 IP（4 个）/u });
+  const dialog = page.getByRole("dialog", { name: /批次 #\d+ 的执行环境 IP/u });
+  const directory = process.env.AUTOFORGE_UI_SCREENSHOT_DIR ?? testInfo.outputPath("screenshots");
+  await mkdir(directory, { recursive: true });
+  for (const appearance of ["light", "dark"]) {
+    if (appearance === "dark")
+      await page.getByRole("button", { name: "切换到深色模式", exact: true }).click();
+    for (const width of [1024, 1536]) {
+      await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      await trigger.scrollIntoViewIfNeeded();
+      await expectUiIntegrity(page);
+      await page.screenshot({
+        path: resolve(directory, `execution-record-ip-column-${appearance}-${width}.png`),
+        animations: "disabled",
+      });
+      await trigger.click();
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText(suiteName);
+      for (const address of severalAddresses)
+        await expect(dialog.getByText(address, { exact: true })).toBeVisible();
+      await expect(dialog.getByText(legacyAddress, { exact: true })).toHaveCount(0);
+      await expectUiIntegrity(page);
+      await page.screenshot({
+        path: resolve(directory, `execution-record-ip-dialog-${appearance}-${width}.png`),
+        animations: "disabled",
+      });
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+      await expect(trigger).toBeFocused();
+    }
+  }
+
+  const shortList = environmentCell(batches[2]!.id);
+  await expect(shortList.getByRole("button")).toBeVisible();
+  const resize = table.getByRole("separator", { name: "调整“环境 IP”列宽" });
+  for (let index = 0; index < 3; index++) await resize.press("ArrowRight");
+  await expect(shortList.getByRole("button")).toHaveCount(0);
+  await expect(shortList).toHaveText(twoAddresses.join(", "));
+  await resize.press("Home");
+  await expect(shortList.getByRole("button")).toBeVisible();
+  await shortList.getByRole("button").press("Enter");
+  for (const address of twoAddresses)
+    await expect(dialog.getByText(address, { exact: true })).toBeVisible();
+});
+
 test("task locks persist and allow only the locking user to mutate configuration and lifecycle", async ({
   page,
   browser,

@@ -1,5 +1,8 @@
 "use client";
+import { Modal } from "antd";
 import { BatchSchedulingButton } from "./batch-scheduling-button";
+import { ExecutionEnvironmentAddresses } from "./execution-environment-addresses";
+import { ExecutionRecordEnvironmentCell } from "./execution-record-environment-cell";
 import { LoadingIcon } from "@/components/ui/loading-icon";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -125,6 +128,8 @@ export function ExecutionRecordsTable({
   const router = useRouter();
   const confirmAction = useConfirm();
   const [terminatingBatchId, setTerminatingBatchId] = useState<string>();
+  const [environmentBatchId, setEnvironmentBatchId] = useState<string>();
+  const environmentBatch = rows.find((row) => row.id === environmentBatchId);
   const [actionError, setActionError] = useState("");
   const nowMs = usePlatformNow(rows.some((row) => executionRecordIsActive(row.status)));
   const observedAt = new Date(nowMs).toISOString();
@@ -423,6 +428,13 @@ export function ExecutionRecordsTable({
                   <small> v{row.suiteVersion}</small>
                 </TableCell>
                 <TableCell>
+                  <ExecutionRecordEnvironmentCell
+                    addresses={row.environmentAddresses}
+                    sequenceNumber={row.sequenceNumber}
+                    onOpen={() => setEnvironmentBatchId(row.id)}
+                  />
+                </TableCell>
+                <TableCell>
                   {row.status === "failed" ? (
                     <ExecutionExceptionsPopover batchId={row.id}>
                       <Badge
@@ -533,6 +545,26 @@ export function ExecutionRecordsTable({
           </TableBody>
         </Table>
       </div>
+      <Modal
+        open={Boolean(environmentBatch)}
+        title={
+          environmentBatch ? `批次 #${environmentBatch.sequenceNumber} 的执行环境 IP` : undefined
+        }
+        width={520}
+        centered
+        footer={null}
+        destroyOnHidden
+        onCancel={() => setEnvironmentBatchId(undefined)}
+      >
+        {environmentBatch ? (
+          <div className="grid min-w-0 gap-3">
+            <p className="m-0 text-sm text-muted-foreground [overflow-wrap:anywhere]">
+              {environmentBatch.suiteName}
+            </p>
+            <ExecutionEnvironmentAddresses addresses={environmentBatch.environmentAddresses} />
+          </div>
+        ) : null}
+      </Modal>
     </div>
   );
 }

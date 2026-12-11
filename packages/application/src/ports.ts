@@ -1988,6 +1988,10 @@ export type RunBatchListPage = {
   nextCursor?: string;
 };
 
+export type RunBatchMetadataQuery = RunBatchListQuery & {
+  includeEnvironmentAddresses?: boolean;
+};
+
 export interface FailureAnalysisRepository {
   closeBatch(input: {
     projectId: string;
@@ -2352,7 +2356,7 @@ export interface RunBatchRepository {
     keys: readonly ExecutionCasePageKey[],
   ): Promise<RunBatchCasePage["items"]>;
   listMetadataPage(
-    input: RunBatchListQuery,
+    input: RunBatchMetadataQuery,
   ): Promise<{ items: RunBatchMetadata[]; nextCursor?: string }>;
   getMetadata(batchId: string, projectIds?: readonly string[]): Promise<RunBatchMetadata | null>;
   create(record: CreateRunBatchRecord): Promise<RunBatch>;

@@ -15,6 +15,7 @@ function row(index: number, suiteName = "日常回归任务"): ExecutionRecordRo
     sequenceNumber: index,
     suiteName,
     suiteVersion: 1,
+    environmentAddresses: [],
     status: "succeeded",
     totalRuns: 10,
     succeededRuns: 9,
@@ -94,6 +95,17 @@ describe("executionRecordColumnWidths", () => {
 
     expect(executionRecordColumnWidths(rowsWithOutliers).suite).toBe(
       executionRecordColumnWidths(ordinaryRows).suite,
+    );
+  });
+
+  it("keeps the environment column compact when most batches have multiple IPs", () => {
+    const single = { ...row(1), environmentAddresses: ["192.0.2.10"] };
+    const multiple = {
+      ...single,
+      environmentAddresses: [single.environmentAddresses[0]!, "2001:db8::20", "192.0.2.30"],
+    };
+    expect(executionRecordColumnWidths([multiple]).environmentAddresses).toBe(
+      executionRecordColumnWidths([single]).environmentAddresses,
     );
   });
 

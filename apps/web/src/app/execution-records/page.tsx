@@ -73,7 +73,10 @@ export default async function ExecutionRecordsPage({
   };
   const [batchPage, suites, runners] = await Promise.all([
     hierarchy.projectVersionId && view !== "api"
-      ? services.executionBatchPage(filter)
+      ? services.executionBatchPage({
+          ...filter,
+          ...(view === "task" ? { includeEnvironmentAddresses: true } : {}),
+        })
       : Promise.resolve({ items: [], nextCursor: undefined, statistics: undefined }),
     hierarchy.projectVersionId && view === "task"
       ? services.caseSuites.list(200, projectId ? [projectId] : [], hierarchy.projectVersionId)
@@ -98,6 +101,7 @@ export default async function ExecutionRecordsPage({
     sequenceNumber: batch.sequenceNumber,
     suiteName: batch.suiteName,
     suiteVersion: batch.suiteVersion,
+    environmentAddresses: batch.environmentAddresses ?? [],
     status: batch.status,
     totalRuns: batch.totalRuns,
     succeededRuns: batch.succeededRuns,
