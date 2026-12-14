@@ -1,0 +1,210 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1664" height="1464" viewBox="0 0 1664 1464" role="img" aria-labelledby="title description">
+  <title id="title">AutoForge 普通 TestNG 用例执行全流程</title>
+  <desc id="description">以订单服务 1.2.0 回归测试为例，按九个步骤展示创建版本、导入用例、安装 Runner、配置任务、上传 JDK 和依赖、预检执行、查看结果、可选 AI 初析与导出。每张卡片包含操作入口、检查项及完成标志。预检有问题时按提示修正后再提交，查看结果后也可以直接导出。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="#3e6292" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text { font-family: "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "WenQuanYi Zen Hei", sans-serif; }
+      .title { fill: #142b49; font-size: 43px; font-weight: 700; }
+      .subtitle { fill: #3f546f; font-size: 22px; }
+      .phase { fill: #2c4b72; font-size: 21px; font-weight: 700; }
+      .card { fill: #fff; stroke: #cedbea; stroke-width: 1.5; }
+      .number { fill: #fff; font-size: 20px; font-weight: 700; text-anchor: middle; }
+      .heading { fill: #152e4e; font-size: 27px; font-weight: 700; }
+      .entry { fill: #385d86; font-size: 19px; }
+      .body { fill: #25374f; font-size: 20px; }
+      .checkpoint { fill: #eaf5ef; }
+      .done { fill: #1d5947; font-size: 19px; font-weight: 600; }
+      .tip { fill: #884810; font-size: 20px; font-weight: 600; }
+      .line { fill: none; stroke: #3e6292; stroke-width: 3.4; stroke-linecap: round; marker-end: url(#arrow); }
+      .branch { stroke-dasharray: 8 7; }
+      .edge-text { fill: #385d86; font-size: 19px; font-weight: 600; }
+      .note-title { fill: #153956; font-size: 20px; font-weight: 700; }
+      .note { fill: #25374f; font-size: 19px; }
+    </style>
+  </defs>
+
+  <rect width="1664" height="1464" fill="#f2f6fc"/>
+  <text x="54" y="65" class="title">普通 TestNG 用例执行全流程</text>
+  <text x="56" y="106" class="subtitle">AutoForge 工作台 · 订单服务 / 1.2.0 / 回归测试 · 示例环境 10.20.30.40 · 按 01–09 顺序操作</text>
+  <text x="56" y="155" class="phase">准备版本、用例与执行节点</text>
+  <text x="56" y="532" class="phase">配置任务与提交执行</text>
+  <text x="56" y="908" class="phase">查看结果与导出</text>
+
+  <path class="line" d="M 553 322 H 579"/>
+  <path class="line" d="M 1083 322 H 1109"/>
+  <path class="line" d="M 1362 500 V 554"/>
+  <path class="line" d="M 1110 698 H 1084"/>
+  <path class="line" d="M 580 698 H 554"/>
+  <path class="line" d="M 302 876 V 930"/>
+  <text x="322" y="907" class="edge-text">预检通过并创建批次</text>
+  <path class="line" d="M 553 1074 H 579"/>
+  <path class="line" d="M 1083 1074 H 1109"/>
+  <path class="line branch" d="M 302 1252 V 1283 H 1362 V 1253"/>
+  <rect x="576" y="1263" width="512" height="37" rx="9" fill="#f2f6fc"/>
+  <text x="832" y="1288" class="edge-text" text-anchor="middle">全通过、无需初析或想先拿结果时，可直接导出</text>
+
+  <g transform="translate(54 180)">
+    <rect class="card" width="496" height="316" rx="15"/>
+    <rect x="24" y="22" width="43" height="34" rx="9" fill="#255baa"/>
+    <text class="number" x="45.5" y="46">01</text>
+    <text class="heading" x="80" y="48">创建版本与测试阶段</text>
+    <text class="entry" x="24" y="84">顶栏「项目」「版本」「阶段」</text>
+    <text class="body">
+      <tspan x="24" y="125">先选择项目，再新建版本与测试阶段。</tspan>
+      <tspan x="24" dy="32">本例在版本初始化中选「稍后配置」。</tspan>
+      <tspan x="24" dy="32">继承旧版本时，确认来源和所选内容。</tspan>
+      <tspan x="24" dy="32">没有创建入口时，核对项目管理权限。</tspan>
+    </text>
+    <rect class="checkpoint" x="20" y="260" width="456" height="40" rx="9"/>
+    <text class="done" x="33" y="286">核对顶栏　订单服务 / 1.2.0 / 回归测试</text>
+  </g>
+
+  <g transform="translate(584 180)">
+    <rect class="card" width="496" height="316" rx="15"/>
+    <rect x="24" y="22" width="43" height="34" rx="9" fill="#255baa"/>
+    <text class="number" x="45.5" y="46">02</text>
+    <text class="heading" x="80" y="48">导入 TestNG 用例 JAR</text>
+    <text class="entry" x="24" y="84">用例管理 → TestNG 用例 → 导入 JAR</text>
+    <text class="body">
+      <tspan x="24" y="125">核对版本和阶段，选择编译后的用例 JAR。</tspan>
+      <tspan x="24" dy="32">扫描预览核对类路径、方法数和警告。</tspan>
+      <tspan x="24" dy="32">点击「确认导入」，回到目录检索用例。</tspan>
+      <tspan x="24" dy="32">此处登记用例，运行所需的包在 05 绑定。</tspan>
+    </text>
+    <rect class="checkpoint" x="20" y="260" width="456" height="40" rx="9"/>
+    <text class="done" x="33" y="286">本例扫描出 7 个测试类、7 个 TestNG 方法</text>
+  </g>
+
+  <g transform="translate(1114 180)">
+    <rect class="card" width="496" height="316" rx="15"/>
+    <rect x="24" y="22" width="43" height="34" rx="9" fill="#255baa"/>
+    <text class="number" x="45.5" y="46">03</text>
+    <text class="heading" x="80" y="48">安装 Runner Agent</text>
+    <text class="entry" x="24" y="84">执行节点 → 打开自动安装</text>
+    <text class="body">
+      <tspan x="24" y="125">平台能 SSH/SFTP 到执行机，账号可 sudo。</tspan>
+      <tspan x="24" dy="29">执行机能访问平台的内部访问地址（Runner）。</tspan>
+      <tspan x="24" dy="29">核对 Linux 系统、CPU 架构和 systemd。</tspan>
+      <tspan x="24" dy="29">从可信渠道核对 SSH 指纹，再确认安装。</tspan>
+      <tspan x="24" dy="29">未上线时，查看 Agent 服务日志及回连配置。</tspan>
+    </text>
+    <rect class="checkpoint" x="20" y="260" width="456" height="40" rx="9"/>
+    <text class="done" x="33" y="286">节点在线，有最近心跳与可用槽位</text>
+  </g>
+
+  <g transform="translate(1114 556)">
+    <rect class="card" width="496" height="316" rx="15"/>
+    <rect x="24" y="22" width="43" height="34" rx="9" fill="#147176"/>
+    <text class="number" x="45.5" y="46">04</text>
+    <text class="heading" x="80" y="48">创建任务并配置 Runner</text>
+    <text class="entry" x="24" y="84">用例任务 → 创建任务 → 任务配置</text>
+    <text class="body">
+      <tspan x="24" y="125">保存默认 IP、基础并发和重跑策略。</tspan>
+      <tspan x="24" dy="29">选择执行机或机组，核对节点可用性。</tspan>
+      <tspan x="24" dy="29">在用例目录选中成员及目标任务。</tspan>
+      <tspan x="24" dy="29">填写必填的加入原因，再确认加入。</tspan>
+      <tspan x="24" dy="29">无法修改时，核对任务管理权限与锁定状态。</tspan>
+    </text>
+    <rect class="checkpoint" x="20" y="260" width="456" height="40" rx="9"/>
+    <text class="done" x="33" y="286">任务有 2 个成员、并发 1、重试 0</text>
+  </g>
+
+  <g transform="translate(584 556)">
+    <rect class="card" width="496" height="316" rx="15"/>
+    <rect x="24" y="22" width="43" height="34" rx="9" fill="#147176"/>
+    <text class="number" x="45.5" y="46">05</text>
+    <text class="heading" x="80" y="48">绑定 JDK 与用例依赖</text>
+    <text class="entry" x="24" y="84">版本下拉框 → 执行资源配置</text>
+    <text class="body">
+      <tspan x="24" y="125">JDK 匹配节点系统、架构与用例字节码版本。</tspan>
+      <tspan x="24" dy="29">依赖包包含测试类、TestNG 和运行依赖。</tspan>
+      <tspan x="24" dy="29">分别上传并启用，确认绑在任务所在版本。</tspan>
+      <tspan x="24" dy="29">类找不到时，检查依赖包内的实际类和库。</tspan>
+      <tspan x="24" dy="29">新批次使用当前绑定，已有批次按快照执行。</tspan>
+    </text>
+    <rect class="checkpoint" x="20" y="260" width="456" height="40" rx="9"/>
+    <text class="done" x="33" y="286">当前版本显示 JDK、依赖包的名称及时间</text>
+  </g>
+
+  <g transform="translate(54 556)">
+    <rect class="card" width="496" height="316" rx="15"/>
+    <rect x="24" y="22" width="43" height="34" rx="9" fill="#147176"/>
+    <text class="number" x="45.5" y="46">06</text>
+    <text class="heading" x="80" y="48">预检并启动任务</text>
+    <text class="entry" x="24" y="84">用例任务 → 立即执行／顶栏开始执行</text>
+    <text class="body">
+      <tspan x="24" y="125">核对任务、用例数、执行机与本次环境 IP。</tspan>
+      <tspan x="24" dy="29">可临时修改多个 IP 或并发，仅用于本批次。</tspan>
+      <tspan x="24" dy="29">立即或延时执行均在提交前预检。</tspan>
+      <tspan x="24" dy="29">有项目执行权限时，可提交批次进入排队。</tspan>
+    </text>
+    <text class="tip" x="24" y="241">预检未通过　核对用例、Runner、IP 与运行包</text>
+    <rect class="checkpoint" x="20" y="260" width="456" height="40" rx="9"/>
+    <text class="done" x="33" y="286">执行记录出现新批次和实际环境 IP</text>
+  </g>
+
+  <g transform="translate(54 932)">
+    <rect class="card" width="496" height="316" rx="15"/>
+    <rect x="24" y="22" width="43" height="34" rx="9" fill="#514aac"/>
+    <text class="number" x="45.5" y="46">07</text>
+    <text class="heading" x="80" y="48">查看执行详情与日志</text>
+    <text class="entry" x="24" y="84">执行记录 → 任务执行 → 详情</text>
+    <text class="body">
+      <tspan x="24" y="125">同名任务按批次编号、IP 和时间区分。</tspan>
+      <tspan x="24" dy="29">总结看每例最终结果，单轮只看本轮。</tspan>
+      <tspan x="24" dy="29">批次「执行完成」时也要核对失败数。</tspan>
+      <tspan x="24" dy="29">用例明细查看 TestNG 结果和 stdout 日志。</tspan>
+      <tspan x="24" dy="29">排队看并发诊断，超时看最后日志和诊断。</tspan>
+    </text>
+    <rect class="checkpoint" x="20" y="260" width="456" height="40" rx="9"/>
+    <text class="done" x="33" y="286">本例 2 条用例 · 1 通过 · 1 失败 · 50%</text>
+  </g>
+
+  <g transform="translate(584 932)">
+    <rect class="card" width="496" height="316" rx="15"/>
+    <rect x="24" y="22" width="43" height="34" rx="9" fill="#514aac"/>
+    <text class="number" x="45.5" y="46">08</text>
+    <text class="heading" x="80" y="48">AI 初步分析（可选）</text>
+    <text class="entry" x="24" y="84">平台设置「模型配置」／批次「AI 初步分析」</text>
+    <text class="body">
+      <tspan x="24" y="125">设置兼容端点、模型 ID、凭据和上下文。</tspan>
+      <tspan x="24" dy="29">检查连接、启用并保存。需分析与日志权限。</tspan>
+      <tspan x="24" dy="29">对整个批次或单个失败用例发起分析。</tspan>
+      <tspan x="24" dy="29">等待过久时，查看证据、限流和分析进度。</tspan>
+      <tspan x="24" dy="29">结论参考日志，由人工确认。</tspan>
+    </text>
+    <rect class="checkpoint" x="20" y="260" width="456" height="40" rx="9"/>
+    <text class="done" x="33" y="286">初析结果和原因分别展示，可查看依据</text>
+  </g>
+
+  <g transform="translate(1114 932)">
+    <rect class="card" width="496" height="316" rx="15"/>
+    <rect x="24" y="22" width="43" height="34" rx="9" fill="#514aac"/>
+    <text class="number" x="45.5" y="46">09</text>
+    <text class="heading" x="80" y="48">导出结果并核验</text>
+    <text class="entry" x="24" y="84">查看用例明细 → 导出结果</text>
+    <text class="body">
+      <tspan x="24" y="125">选当前轮次、全部轮次或最终结果。</tspan>
+      <tspan x="24" dy="29">标准表按状态筛选。导出通过项要勾「成功」。</tspan>
+      <tspan x="24" dy="29">失败分析表带已有初析，分析结束可重导。</tspan>
+      <tspan x="24" dy="29">完整失败日志使用独立的 ZIP 入口。</tspan>
+      <tspan x="24" dy="29">打开表格核对行数，有初析时核对 AI 两列。</tspan>
+    </text>
+    <rect class="checkpoint" x="20" y="260" width="456" height="40" rx="9"/>
+    <text class="done" x="33" y="286">示例标准表 2 条，最终失败分析表 1 条</text>
+  </g>
+
+  <g transform="translate(54 1320)">
+    <rect width="1556" height="112" rx="15" fill="#e5eefb"/>
+    <path d="M 778 21 V 91" stroke="#b9cde8" stroke-width="1.5"/>
+    <text x="24" y="36" class="note-title">运行中的调度控制</text>
+    <text x="24" y="65" class="note">暂停调度后，已领取的用例继续完成。继续调度后，恢复未完成的分配。</text>
+    <text x="24" y="91" class="note">并发低于预期时，在并发诊断中核对任务、项目额度与节点资源。</text>
+    <text x="802" y="36" class="note-title">批次结束后的重跑</text>
+    <text x="802" y="65" class="note">「再次执行」沿用原批次环境 IP，原记录无地址时使用任务默认 IP。</text>
+    <text x="802" y="91" class="note">只跑最终失败和超时用例时，选择「重新执行最后一轮」。</text>
+  </g>
+</svg>
