@@ -16,11 +16,77 @@ import { SqliteDdtRepository } from "../src/sqlite-ddt";
 import { PostgresDdtRepository } from "../src/postgres-ddt";
 import { SqliteProjectStructureRepository } from "../src/sqlite-project-structure";
 import { PostgresProjectStructureRepository } from "../src/postgres-project-structure";
+import { buildExportWorkbook, parseDdtUpload } from "../../ddt-import/src";
 
 const postgresUrl = process.env.AUTOFORGE_TEST_POSTGRES_URL;
 const now = "2026-10-30T00:00:00.000Z";
 for (const dialect of ["sqlite", "postgres"] as const) {
   describe.skipIf(dialect === "postgres" && !postgresUrl)(`${dialect} compact import`, () => {
+    it("reparses each journey using the CaseID source from its original preview", async () => {
+      await withRepository(dialect, async ({ repository, scope }) => {
+        const journeyScope = { ...scope, caseKind: "journey" as const };
+        const columnCaseId = "工作表里的标识";
+        const filenameCaseId = "旧工作簿";
+        const content = buildExportWorkbook([
+          { CaseId: columnCaseId, srNum: "SR", STEP1_action: "检查付款状态" },
+        ]);
+        const storage = {
+          putObject: async () => undefined,
+          read: async () => content,
+        } as unknown as JarObjectStorePort;
+        const service = new DdtImportService(
+          repository,
+          storage,
+          { parseUpload: parseDdtUpload },
+          { now: () => new Date(now) },
+          { next: randomUUID },
+        );
+        const current = await service.preview(journeyScope, [
+          { fileName: `${filenameCaseId}.xlsx`, mediaType: "application/octet-stream", content },
+        ]);
+        expect(current.validFiles).toBe(1);
+        expect(current.uploads[0]?.journeyCaseIdSource).toBe("column");
+        const { files, ...preview } = current;
+        const legacyUpload = { ...current.uploads[0]! };
+        delete legacyUpload.journeyCaseIdSource;
+        const legacyId = randomUUID();
+        await repository.createImportPreview({
+          job: { ...preview, id: legacyId, uploads: [legacyUpload] },
+          files: files.map((file) => ({ ...file, id: randomUUID() })),
+        });
+
+        for (const [jobId, caseId] of [
+          [legacyId, filenameCaseId],
+          [current.id, columnCaseId],
+        ] as const) {
+          await service.confirm(jobId, "overwrite");
+          await service.jobHandler()(
+            {
+              schemaVersion: 1,
+              messageId: randomUUID(),
+              runId: jobId,
+              attempt: 1,
+              createdAt: now,
+              priority: 0,
+              deduplicationKey: randomUUID(),
+              kind: "ddt-import",
+              payload: { jobId },
+            },
+            new AbortController().signal,
+          );
+          expect(await repository.getImportJob(jobId)).toMatchObject({
+            status: "succeeded",
+            insertedCount: 1,
+          });
+          expect(await repository.getCase(journeyScope, caseId)).toMatchObject({
+            caseId,
+            kind: "journey",
+            data: { CaseID: caseId, 用户旅程: { step1: { action: "检查付款状态" } } },
+          });
+        }
+      });
+    });
+
     it("rolls back all cases and outcomes if a later deferred row cannot be decoded", async () => {
       await withRepository(dialect, async ({ repository, scope }) => {
         const jobId = randomUUID(),

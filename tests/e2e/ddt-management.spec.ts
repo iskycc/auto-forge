@@ -3797,7 +3797,7 @@ test("public logs rerun failed Chinese DDT cases and their manual reruns without
   }
 });
 
-test("personal debug imports a journey without adding it to the formal catalog", async ({
+test("personal debug imports multiple journeys without adding them to the formal catalog", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -3807,11 +3807,14 @@ test("personal debug imports a journey without adding it to the formal catalog",
   await page.goto("/case-debug?tab=ddt");
   await page.getByRole("button", { name: "导入用户旅程", exact: true }).click();
   const importer = page.getByRole("dialog", { name: "导入 DDT 用户旅程用例", exact: true });
-  const caseId = "个人付款旅程";
+  const cases = [
+    { CaseId: "个人付款旅程", STEP1_action: "提交付款", STEP2_action: "查询回执" },
+    { CaseId: "个人退款旅程", STEP1_action: "申请退款", STEP2_action: "查询退款" },
+  ];
   await importer.locator('input[type="file"]').setInputFiles({
-    name: `${caseId}.xlsx`,
+    name: "个人调试数据.xlsx",
     mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    buffer: buildExportWorkbook([{ STEP1_action: "提交付款", STEP2_action: "查询回执" }]),
+    buffer: buildExportWorkbook(cases),
   });
   for (const width of [1024, 1536]) {
     await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
@@ -3824,14 +3827,21 @@ test("personal debug imports a journey without adding it to the formal catalog",
     timeout: 30_000,
   });
 
-  const formalPath = `${ddtPath(hierarchy, `cases/${encodeURIComponent(caseId)}`)}&caseKind=journey`;
-  const personal = await browserJson(
-    page,
-    formalPath.replace("/api/v1/ddt/", "/api/v1/case-debug/ddt/"),
-  );
-  expect(personal.status).toBe(200);
-  expect(personal.body).toMatchObject({ caseId, kind: "journey" });
-  expect((await browserJson(page, formalPath)).status).toBe(404);
+  for (const row of cases) {
+    const caseId = row.CaseId;
+    const formalPath = `${ddtPath(hierarchy, `cases/${encodeURIComponent(caseId)}`)}&caseKind=journey`;
+    const personal = await browserJson(
+      page,
+      formalPath.replace("/api/v1/ddt/", "/api/v1/case-debug/ddt/"),
+    );
+    expect(personal.status).toBe(200);
+    expect(personal.body).toMatchObject({
+      caseId,
+      kind: "journey",
+      data: { 用户旅程: { step2: { action: row.STEP2_action } } },
+    });
+    expect((await browserJson(page, formalPath)).status).toBe(404);
+  }
 });
 
 test("DDT journeys use dedicated import, steps and execution classes", async ({
@@ -3845,6 +3855,7 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
   await selectProjectContext(page, hierarchy.projectId, hierarchy.versionId, hierarchy.stageId);
   const standardId = "DDT-付款";
   const journeyId = "付款到回执";
+  const refundJourneyId = "付款/退款";
   const srNum = "PAYMENT";
   const standardClass = "com.example.ddt.PaymentTest";
   const journeyClass = "com.example.journey.PaymentJourneyTest";
@@ -3867,17 +3878,25 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
   await page.getByRole("button", { name: "导入表格", exact: true }).click();
   const importer = page.getByRole("dialog", { name: "导入 DDT 用户旅程用例" });
   const journeyFile = {
-    name: `${journeyId}.xlsx`,
+    name: "钱包旅程清单.xlsx",
     mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     buffer: buildExportWorkbook([
       {
-        CaseID: "use-the-file-name",
+        CaseId: journeyId,
+        CaseName: "付款到回执",
         srNum,
         owner: "回归测试",
         STEP1_action: "提交付款",
         STEP2_action: "查询回执",
         STEP2_expected: "付款完成",
         STEP3_action: "核对记录",
+      },
+      {
+        CaseId: refundJourneyId,
+        srNum,
+        owner: "退款回归",
+        STEP1_action: "提交退款",
+        STEP2_action: "核对退款回执",
       },
     ]),
   };
@@ -3892,6 +3911,8 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
   await expect(page.locator(".ddt-status.succeeded").first()).toBeVisible({ timeout: 30_000 });
   await page.getByRole("tab", { name: "用例", exact: true }).click();
   await expect(page.getByRole("button", { name: journeyId, exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: refundJourneyId, exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "钱包旅程清单", exact: true })).toHaveCount(0);
   const detail = page.getByRole("region", { name: "DDT 用例详情", exact: true });
   await page.getByRole("button", { name: journeyId, exact: true }).click();
   await expect(detail.getByText("提交付款", { exact: true })).toBeVisible();
@@ -3939,8 +3960,27 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
     validFiles: 0,
     files: [{ errorSummary: expect.stringContaining("已用于另一种 DDT 用例") }],
   });
-  const list = async (path: string) =>
-    (await browserJson<{ items: unknown[] }>(page, path)).body.items;
+  const list = async (path: string) => {
+    let items: unknown[] = [];
+    await expect
+      .poll(
+        async () => {
+          const response = await browserJson<{ items: unknown[]; error?: { code: string } }>(
+            page,
+            path,
+          );
+          if (response.status === 503 && response.body.error?.code === "PLATFORM_BUSY") {
+            return response.status;
+          }
+          expect(response.status).toBe(200);
+          items = response.body.items;
+          return response.status;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(200);
+    return items;
+  };
   expect(await list(standardPath("cases"))).toEqual([
     expect.objectContaining({
       caseId: standardId,
@@ -3948,18 +3988,29 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
       executionClass: expect.objectContaining({ className: standardClass }),
     }),
   ]);
-  expect(await list(journeyPath("cases"))).toEqual([
-    expect.objectContaining({
-      caseId: journeyId,
-      kind: "journey",
-      executionClass: expect.objectContaining({ className: journeyClass }),
-    }),
-  ]);
-  const publicData = await request.get(
-    `/api/v1/public/ddt/projects/${hierarchy.projectId}/versions/${hierarchy.versionId}/stages/${hierarchy.stageId}/case?${new URLSearchParams({ caseId: journeyId })}`,
+  const journeys = await list(journeyPath("cases"));
+  expect(journeys).toHaveLength(2);
+  expect(journeys).toEqual(
+    expect.arrayContaining(
+      [journeyId, refundJourneyId].map((caseId) =>
+        expect.objectContaining({
+          caseId,
+          kind: "journey",
+          executionClass: expect.objectContaining({ className: journeyClass }),
+        }),
+      ),
+    ),
   );
-  expect(publicData.status()).toBe(200);
-  expect(await publicData.json()).toMatchObject({
+  async function readPublicCase(caseId: string) {
+    const response = await request.get(
+      `/api/v1/public/ddt/projects/${hierarchy.projectId}/versions/${hierarchy.versionId}/stages/${hierarchy.stageId}/case?${new URLSearchParams({ caseId })}`,
+    );
+    expect(response.status()).toBe(200);
+    return response.json();
+  }
+  const payment = await readPublicCase(journeyId);
+  const refund = await readPublicCase(refundJourneyId);
+  expect(payment).toMatchObject({
     CaseID: journeyId,
     CaseName: journeyId,
     用户旅程: {
@@ -3968,21 +4019,37 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
       step3: { action: "核对记录" },
     },
   });
+  expect(refund).toMatchObject({
+    CaseID: refundJourneyId,
+    用户旅程: {
+      step1: { action: "提交退款" },
+      step2: { action: "核对退款回执" },
+      step3: { CaseID: refundJourneyId },
+    },
+  });
 
   const exported = await page.request.get(journeyPath("export"));
   expect(exported.status()).toBe(200);
   expect(exported.headers()["content-type"]).toBe("application/zip");
   const entries = unzipSync(await exported.body());
-  expect(Object.keys(entries)).toEqual([journeyFile.name]);
-  const exportedFile = Buffer.from(entries[journeyFile.name]!);
+  expect(Object.keys(entries)).toHaveLength(2);
+  const paymentFilename = `${journeyId}.xlsx`;
+  const refundFilename = Object.keys(entries).find((name) => name.startsWith("编号用例/"));
+  expect(refundFilename).toBeDefined();
+  const exportedFile = Buffer.from(entries[paymentFilename]!);
   const workbook = await readExportedWorkbook(exportedFile);
-  expect(readSpreadsheetWorkbook(exportedFile, journeyFile.name).SheetNames).toEqual(["data"]);
+  expect(readSpreadsheetWorkbook(exportedFile, paymentFilename).SheetNames).toEqual(["data"]);
   expect(workbook.worksheets[0]!.rowCount).toBe(2);
   expect(
-    parseSpreadsheet(exportedFile, journeyFile.name, [], {
+    parseSpreadsheet(exportedFile, "重命名后的表格.xlsx", [], {
       caseKind: "journey",
     }).rows,
-  ).toEqual([await publicData.json()]);
+  ).toEqual([payment]);
+  expect(
+    parseSpreadsheet(Buffer.from(entries[refundFilename!]!), "另一个文件名.xlsx", [], {
+      caseKind: "journey",
+    }).rows,
+  ).toEqual([refund]);
 
   const scope = new URLSearchParams({
     projectId: hierarchy.projectId,
@@ -4010,7 +4077,7 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
   const membership = await browserJson(page, `/api/v1/case-suites/${suite.id}/ddt-cases`, {
     method: "POST",
     body: {
-      caseIds: [standardId, journeyId],
+      caseIds: [standardId, journeyId, refundJourneyId],
       testStageId: hierarchy.stageId,
       remark: "验证类型隔离",
     },
@@ -4021,7 +4088,7 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
   const taskGroup = page.getByText(`SR · ${srNum}`, { exact: true });
   await expect(taskGroup).toBeVisible({ timeout: 30_000 });
   await taskGroup.click();
-  await expect(page.getByText("用户旅程用例", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("用户旅程用例", { exact: true })).toHaveCount(2, { timeout: 30_000 });
   for (const width of [1024, 1536]) {
     await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
     await expectUiIntegrity(page);
@@ -4049,7 +4116,7 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
     "x-autoforge-runner-id": runner.runnerId,
   };
   const classByCase = new Map<string, string>();
-  for (let index = 0; index < 3; index++) {
+  for (let index = 0; index < 4; index++) {
     let claim: ClaimAssignmentsResponse["assignments"][number] | undefined;
     await expect
       .poll(
@@ -4104,6 +4171,7 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
     new Map([
       [standardId, standardClass],
       [journeyId, journeyClass],
+      [refundJourneyId, journeyClass],
       ["TestNG", standardClass],
     ]),
   );
@@ -4661,7 +4729,7 @@ test("DDT public viewer opens scoped standard and journey fields without a sessi
       长响应: longValue,
     },
   ]);
-  const journeyId = "钱包付款旅程";
+  const journeyId = "钱包/付款旅程";
   const origin = new URL(page.url()).origin;
   const preview = await page.request.post(
     `${ddtPath(hierarchy, "imports/preview")}&caseKind=journey`,
@@ -4669,10 +4737,16 @@ test("DDT public viewer opens scoped standard and journey fields without a sessi
       headers: { origin },
       multipart: {
         files: {
-          name: `${journeyId}.xlsx`,
+          name: "付款流程.xlsx",
           mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
           buffer: buildExportWorkbook([
-            { srNum: "WALLET", 场景: "结账与回执", STEP1_操作: "提交付款", STEP2_操作: "核对回执" },
+            {
+              CaseId: journeyId,
+              srNum: "WALLET",
+              场景: "结账与回执",
+              STEP1_操作: "提交付款",
+              STEP2_操作: "核对回执",
+            },
           ]),
         },
       },

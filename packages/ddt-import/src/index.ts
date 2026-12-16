@@ -9,6 +9,7 @@ import type {
   DdtColumnResolution,
   DdtImportColumnConflict,
   DdtImportRowShape,
+  DdtJourneyCaseIdSource,
 } from "@autoforge/contracts";
 
 import { iterateSpreadsheetsFromZip, isZipFile } from "./archive";
@@ -17,6 +18,7 @@ import {
   assertResolvableColumnConflictLimit,
   DdtDuplicateColumnsError,
   parseSpreadsheet,
+  type DdtSpreadsheetParseOptions,
 } from "./spreadsheet";
 
 export * from "./archive";
@@ -28,6 +30,7 @@ export type DdtImportUpload = {
   content: Uint8Array;
   columnResolutions?: DdtColumnResolution[];
   caseKind?: DdtCaseKind | undefined;
+  journeyCaseIdSource?: DdtJourneyCaseIdSource | undefined;
 };
 
 export type DdtImportParseLimits = {
@@ -52,7 +55,11 @@ export async function parseDdtUpload(
   limits: DdtImportParseLimits = DEFAULT_PARSE_LIMITS,
   options: { compactRows?: boolean } = {},
 ) {
-  const parseOptions = { ...options, caseKind: upload.caseKind };
+  const parseOptions = {
+    ...options,
+    caseKind: upload.caseKind,
+    journeyCaseIdSource: upload.journeyCaseIdSource,
+  };
   if (!isZipFile(upload.fileName)) {
     return [
       await parseSpreadsheetOutcome(
@@ -97,7 +104,7 @@ async function parseSpreadsheetOutcome(
   fileName: string,
   columnResolutions: readonly DdtColumnResolution[],
   archiveEntryName?: string,
-  options: { compactRows?: boolean; caseKind?: DdtCaseKind | undefined } = {},
+  options: DdtSpreadsheetParseOptions = {},
 ): Promise<ParsedDdtUploadFile> {
   try {
     const parsed = fileName.toLocaleLowerCase("en-US").endsWith(".xlsx")

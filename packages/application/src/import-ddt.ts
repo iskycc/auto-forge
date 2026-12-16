@@ -13,6 +13,7 @@ import {
   type DdtImportColumnResolution,
   type JobEnvelope,
   type DdtImportRowShape,
+  type DdtJourneyCaseIdSource,
 } from "@autoforge/contracts";
 import {
   DomainError,
@@ -38,6 +39,7 @@ export type DdtUpload = {
   content: Uint8Array;
   columnResolutions?: DdtColumnResolution[];
   caseKind?: DdtCaseKind;
+  journeyCaseIdSource?: DdtJourneyCaseIdSource;
 };
 
 export type ParsedDdtFile = {
@@ -105,12 +107,15 @@ export class DdtImportService {
     );
     try {
       for (const upload of uploads) {
-        const uploadReference = await this.storeUpload(scope.projectId, jobId, upload);
+        const uploadReference: DdtUploadReference = {
+          ...(await this.storeUpload(scope.projectId, jobId, upload)),
+          ...(scope.caseKind === "journey" ? { journeyCaseIdSource: "column" } : {}),
+        };
         storedUploads.push(uploadReference);
         let parsedFiles: ParsedDdtFile[];
         try {
           parsedFiles = await this.spreadsheets.parseUpload(
-            { ...upload, ...(scope.caseKind ? { caseKind: scope.caseKind } : {}) },
+            storedUploadInput(uploadReference, upload.content, scope.caseKind),
             spreadsheetLimits,
           );
         } catch (error) {
@@ -242,17 +247,14 @@ export class DdtImportService {
         sha256: storedUpload.sha256,
         sizeBytes: storedUpload.sizeBytes,
         mediaType: storedUpload.mediaType,
+        ...(storedUpload.journeyCaseIdSource
+          ? { journeyCaseIdSource: storedUpload.journeyCaseIdSource }
+          : {}),
         ...(columnResolutions.length ? { columnResolutions } : {}),
       };
       try {
         const parsedFiles = await this.spreadsheets.parseUpload(
-          {
-            fileName: storedUpload.fileName,
-            ...(current.caseKind ? { caseKind: current.caseKind } : {}),
-            mediaType: storedUpload.mediaType,
-            content,
-            ...(columnResolutions.length ? { columnResolutions } : {}),
-          },
+          storedUploadInput(nextUpload, content, current.caseKind),
           spreadsheetLimits,
         );
         const columnConflicts = parsedFiles.flatMap((file) => file.columnConflicts ?? []);
@@ -707,13 +709,7 @@ export class DdtImportService {
     for (const upload of job.uploads) {
       const content = await this.objectStore.read(upload.objectKey);
       const parsed = await this.spreadsheets.parseUpload(
-        {
-          fileName: upload.fileName,
-          ...(job.caseKind ? { caseKind: job.caseKind } : {}),
-          mediaType: upload.mediaType,
-          content,
-          ...(upload.columnResolutions ? { columnResolutions: upload.columnResolutions } : {}),
-        },
+        storedUploadInput(upload, content, job.caseKind),
         spreadsheetLimits,
       );
       const validParsedFiles = parsed.filter((file) => !file.errorSummary);
@@ -783,6 +779,24 @@ export class DdtImportService {
       payload: { jobId },
     };
   }
+}
+
+function storedUploadInput(
+  upload: DdtUploadReference,
+  content: Uint8Array,
+  caseKind: DdtCaseKind | undefined,
+): DdtUpload {
+  return {
+    fileName: upload.fileName,
+    mediaType: upload.mediaType,
+    content,
+    ...(caseKind ? { caseKind } : {}),
+    // The worker reparses stored workbooks. Preserve the identity shown in the original preview.
+    ...(caseKind === "journey"
+      ? { journeyCaseIdSource: upload.journeyCaseIdSource ?? "filename" }
+      : {}),
+    ...(upload.columnResolutions ? { columnResolutions: upload.columnResolutions } : {}),
+  };
 }
 
 function decodeImportFileCursor(encoded: string, jobId: string) {
@@ -931,7 +945,11 @@ function validateRequiredIdentityColumnNames(
           columnIndex: column.columnIndex,
         });
         const resolution = resolutionsByColumn.get(key);
-        return resolution?.deleteColumn !== true && resolution?.resolvedName === requiredName;
+        if (!resolution || resolution.deleteColumn) return false;
+        if (requiredName === "CaseID" && upload.journeyCaseIdSource === "column") {
+          return resolution.resolvedName.toLocaleLowerCase("en-US") === "caseid";
+        }
+        return resolution.resolvedName === requiredName;
       });
       if (!preservesRequiredName) {
         throw new DomainError(

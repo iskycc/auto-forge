@@ -4,9 +4,9 @@ import {
   DDT_IMPORT_TOTAL_BYTES,
   type DdtColumnResolution,
 } from "@autoforge/contracts";
-import { normalizeDdtStepName, type DdtCaseKind } from "@autoforge/domain";
+import { normalizeDdtStepName } from "@autoforge/domain";
 import { openSpreadsheetZip, type SpreadsheetZip } from "./archive";
-import { parseSpreadsheetSheets } from "./spreadsheet";
+import { parseSpreadsheetSheets, type DdtSpreadsheetParseOptions } from "./spreadsheet";
 import { normalizeXlsxMatrix, readXlsxSheet, type XlsxCellFormats } from "./xlsx-sheet";
 import { localXmlName, readXlsxXml, xlsxText } from "./xlsx-xml";
 
@@ -17,7 +17,7 @@ export async function parseXlsxSpreadsheet(
   content: Uint8Array,
   fileName: string,
   columnResolutions: readonly DdtColumnResolution[],
-  options: { compactRows?: boolean; caseKind?: DdtCaseKind | undefined } = {},
+  options: DdtSpreadsheetParseOptions = {},
 ) {
   const startedAt = Date.now();
   const archive = openSpreadsheetZip(content, {
@@ -100,8 +100,7 @@ export async function parseXlsxSpreadsheet(
     sheetNames: sheets.map((sheet) => sheet.name),
     columnResolutions,
     startedAt,
-    compactRows: options.compactRows ?? false,
-    caseKind: options.caseKind,
+    ...options,
     readMatrix(sheetName) {
       const matrix = matrices.get(sheetName);
       if (!matrix) throw new Error(`找不到 ${sheetName} Sheet`);

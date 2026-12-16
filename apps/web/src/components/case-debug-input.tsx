@@ -372,7 +372,7 @@ export function CaseDebugInput({
           overwriteLabel="覆盖个人数据"
           description={
             importingJourney
-              ? "每份表格的 data 工作表填写一行，使用 STEP1_字段 等列区分步骤。数据导入个人调试库。"
+              ? "data 工作表每行一个用例，填写共享 CaseID 并按 STEP 列区分步骤。数据导入个人调试库。"
               : "仅导入个人调试库，不会修改正式用例。先预检，再选择冲突策略。"
           }
           endpoint={(path) =>

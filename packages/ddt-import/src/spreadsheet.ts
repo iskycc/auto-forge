@@ -6,6 +6,7 @@ import {
   type DdtColumnResolution,
   type DdtImportColumnConflict,
   type DdtImportRowShape,
+  type DdtJourneyCaseIdSource,
 } from "@autoforge/contracts";
 import {
   createDdtJourney as createJourneyCase,
@@ -13,6 +14,7 @@ import {
   ddtJourneyFieldLocation,
   ddtJourneySteps as getJourneySteps,
   ddtStepNames,
+  isEmptyDdtCell,
   isDdtJourney as isJourneyCase,
   normalizeDdtStepName as normalizeStepName,
   type DdtCaseKind,
@@ -39,6 +41,12 @@ export interface ParsedSpreadsheet {
   startedAt: number;
   rowShape?: DdtImportRowShape;
 }
+
+export type DdtSpreadsheetParseOptions = {
+  caseKind?: DdtCaseKind | undefined;
+  compactRows?: boolean;
+  journeyCaseIdSource?: DdtJourneyCaseIdSource | undefined;
+};
 
 export class DdtDuplicateColumnsError extends Error {
   readonly code = "DDT_DUPLICATE_COLUMNS";
@@ -320,7 +328,7 @@ function parseCaseSheet(
   sheetName: string,
   fileName: string,
   columnResolutions: readonly DdtColumnResolution[],
-  options: { compactRows?: boolean; caseKind?: DdtCaseKind | undefined } = {},
+  options: DdtSpreadsheetParseOptions,
 ): ParsedSheet {
   if (matrix.length < 2) {
     throw new Error(`${sheetName} Sheet 中没有可导入的用例数据`);
@@ -377,8 +385,7 @@ function parseCaseSheet(
     throw new DdtDuplicateColumnsError(fileName, conflicts);
   }
 
-  const retainedColumns = columns.filter((column) => column !== undefined);
-  const hasStepColumns = retainedColumns.some((column) => journeyColumn(column));
+  const hasStepColumns = columns.some((column) => column && journeyColumn(column));
   if (options.caseKind === "standard" && hasStepColumns) {
     throw new Error("表格含有 STEP 列，请在 DDT 用户旅程用例中导入。");
   }
@@ -386,14 +393,26 @@ function parseCaseSheet(
     throw new Error("用户旅程的 data Sheet 必须包含 STEP1_字段 等步骤列。");
   }
 
-  const caseIdIndex = columns.findIndex((column) => column === "CaseID");
+  const journey = options.caseKind === "journey";
+  const filenameCaseId =
+    journey && options.journeyCaseIdSource === "filename"
+      ? fileName
+          .replace(/^.*[/\\]/, "")
+          .replace(/\.[^.]+$/, "")
+          .trim()
+      : undefined;
+  const useSharedCaseId = journey && filenameCaseId === undefined;
+  const caseIdIndex = columns.findIndex((column) =>
+    useSharedCaseId ? column?.toLocaleLowerCase("en-US") === "caseid" : column === "CaseID",
+  );
   const srNumIndex = columns.findIndex((column) => column === "srNum");
-  if (options.caseKind !== "journey" && caseIdIndex < 0) {
+  if (filenameCaseId === undefined && caseIdIndex < 0) {
     throw new Error(`${sheetName} Sheet 缺少必需列 CaseID`);
   }
-  if (options.caseKind !== "journey" && srNumIndex < 0) {
+  if (!journey && srNumIndex < 0) {
     throw new Error(`${sheetName} Sheet 缺少必需列 srNum`);
   }
+  if (useSharedCaseId) columns[caseIdIndex] = "CaseID";
 
   const rows: CaseStepData[] = [];
   const seenCaseIds = new Set<string>();
@@ -403,17 +422,11 @@ function parseCaseSheet(
       continue;
     }
 
-    if (options.caseKind === "journey" && rows.length) {
+    if (filenameCaseId !== undefined && rows.length) {
       throw new Error("每个用户旅程表格的 data Sheet 必须恰好有一行用例数据。");
     }
 
-    const caseId =
-      options.caseKind === "journey"
-        ? fileName
-            .replace(/^.*[/\\]/, "")
-            .replace(/\.[^.]+$/, "")
-            .trim()
-        : String(sourceRow[caseIdIndex] ?? "").trim();
+    const caseId = filenameCaseId ?? String(sourceRow[caseIdIndex] ?? "").trim();
     const srNum = String(sourceRow[srNumIndex] ?? "").trim();
     const sheetRow = index + 1;
     if (!caseId) {
@@ -422,7 +435,7 @@ function parseCaseSheet(
     if (/[\r\n\u0085\u2028\u2029]/u.test(caseId)) {
       throw new Error(`${sheetName} Sheet 第 ${sheetRow} 行的 CaseID 不能包含换行符`);
     }
-    if (options.caseKind !== "journey" && !srNum) {
+    if (!journey && !srNum) {
       throw new Error(`${sheetName} Sheet 第 ${sheetRow} 行的 srNum 为空`);
     }
 
@@ -436,10 +449,12 @@ function parseCaseSheet(
     columns.forEach((column, columnIndex) => {
       if (column === undefined) return;
       if (options.compactRows && sourceRow[columnIndex] === undefined) return;
-      row[column] = normalizeCell(sourceRow[columnIndex]);
+      const value = normalizeCell(sourceRow[columnIndex]);
+      if (journey && isEmptyDdtCell(value)) return;
+      row[column] = value;
     });
     row.CaseID = caseId;
-    if (srNum || options.caseKind !== "journey") row.srNum = srNum;
+    if (srNum || !journey) row.srNum = srNum;
     rows.push(row);
     // Whole-sheet column comparisons are complete. Release each consumed
     // array before creating the next case rather than keeping two row models.
@@ -449,7 +464,7 @@ function parseCaseSheet(
   if (!rows.length) {
     throw new Error(`${sheetName} Sheet 中没有可导入的有效用例`);
   }
-  return { name: sheetName, columns: retainedColumns, rows };
+  return { name: sheetName, columns: columns.filter((column) => column !== undefined), rows };
 }
 
 function journeyColumn(column: string): { step: string; field: string } | undefined {
@@ -459,58 +474,47 @@ function journeyColumn(column: string): { step: string; field: string } | undefi
   return location;
 }
 
-export function ddtJourneyWorkbookName(caseId: string): string {
-  const fileName = `${caseId}.xlsx`;
-  if (
-    !caseId ||
-    /^[.]+$/u.test(caseId) ||
-    /[\\/:*?"<>|\u0000-\u001F\u007F-\u009F]/u.test(caseId) ||
-    /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/iu.test(caseId) ||
-    Buffer.byteLength(fileName) > 255
-  ) {
-    throw new Error(`用户旅程“${caseId}”的名称不能作为表格文件名。`);
-  }
-  return fileName;
-}
-
-function buildJourneyFromDataSheet(sheet: ParsedSheet): CaseData {
-  const row = sheet.rows[0]!;
-  const common: [string, CellValue][] = [];
-  const steps = new Map<string, Map<string, CellValue>>();
+function buildJourneys(sheet: ParsedSheet, caseIdSource: DdtJourneyCaseIdSource): CaseData[] {
+  const stepColumns = new Map<string, { step: string; field: string }>();
+  const fieldsByStep = new Map<string, Set<string>>();
   for (const column of sheet.columns) {
     const location = journeyColumn(column);
-    const value = row[column];
-    if (!location) {
-      if (value !== undefined) common.push([column, value]);
-      continue;
-    }
+    if (!location) continue;
     const { step, field } = location;
-    const cells = steps.get(step) ?? new Map<string, CellValue>();
-    if (cells.has(field)) throw new Error(`步骤 ${step.toUpperCase()} 的字段“${field}”重复。`);
-    cells.set(field, value ?? "");
-    steps.set(step, cells);
+    const fields = fieldsByStep.get(step) ?? new Set<string>();
+    if (fields.has(field)) throw new Error(`步骤 ${step.toUpperCase()} 的字段“${field}”重复。`);
+    fields.add(field);
+    fieldsByStep.set(step, fields);
+    stepColumns.set(column, location);
   }
-  const orderedSteps = [...steps].sort(
-    ([left], [right]) => Number(left.slice(4)) - Number(right.slice(4)),
+  const orderedSteps = [...fieldsByStep.keys()].sort(
+    (left, right) => Number(left.slice(4)) - Number(right.slice(4)),
   );
-  const stepData = Object.fromEntries(
-    orderedSteps.map(([step, cells]) => [step, Object.fromEntries(cells)]),
-  );
-  const caseId = String(row.CaseID);
-  ddtJourneyWorkbookName(caseId);
-  const stepIdentity = orderedSteps.flatMap(([, fields]) => [
-    fields.get("srNum"),
-    fields.get("SRID"),
-  ]);
-  const srNum =
-    [row.srNum, row.SRID, ...stepIdentity]
-      .map((value) => String(value ?? "").trim())
-      .find(Boolean) ?? caseId;
-  return {
-    ...Object.fromEntries(common),
-    ...createJourneyCase(caseId, srNum, stepData),
-    CaseName: caseId,
-  };
+  return sheet.rows.map((row) => {
+    const common: [string, CellValue][] = [];
+    const stepEntries = new Map<string, [string, CellValue][]>(
+      orderedSteps.map((step) => [step, []]),
+    );
+    for (const [column, value] of Object.entries(row)) {
+      const location = stepColumns.get(column);
+      if (location) stepEntries.get(location.step)!.push([location.field, value]);
+      else common.push([column, value]);
+    }
+    const steps = Object.fromEntries(
+      [...stepEntries].map(([step, entries]) => [step, Object.fromEntries(entries)]),
+    );
+    const caseId = String(row.CaseID);
+    const stepIdentity = Object.values(steps).flatMap((fields) => [fields.srNum, fields.SRID]);
+    const srNum =
+      [row.srNum, row.SRID, ...stepIdentity]
+        .map((value) => String(value ?? "").trim())
+        .find(Boolean) ?? caseId;
+    return {
+      ...Object.fromEntries(common),
+      ...createJourneyCase(caseId, srNum, steps),
+      ...(caseIdSource === "filename" ? { CaseName: caseId } : {}),
+    };
+  });
 }
 
 function fullyRemovedDuplicateColumnName(
@@ -566,7 +570,7 @@ export function parseSpreadsheet(
   buffer: Buffer,
   fileName: string,
   columnResolutions: readonly DdtColumnResolution[] = [],
-  options: { caseKind?: DdtCaseKind | undefined } = {},
+  options: DdtSpreadsheetParseOptions = {},
 ): ParsedSpreadsheet {
   const startedAt = Date.now();
   const workbook = readSpreadsheetWorkbook(buffer, fileName);
@@ -592,16 +596,16 @@ export function parseSpreadsheet(
   });
 }
 
-export function parseSpreadsheetSheets(input: {
-  fileName: string;
-  sizeBytes: number;
-  sheetNames: string[];
-  columnResolutions: readonly DdtColumnResolution[];
-  startedAt: number;
-  readMatrix(sheetName: string): unknown[][];
-  compactRows?: boolean;
-  caseKind?: DdtCaseKind | undefined;
-}): ParsedSpreadsheet {
+export function parseSpreadsheetSheets(
+  input: {
+    fileName: string;
+    sizeBytes: number;
+    sheetNames: string[];
+    columnResolutions: readonly DdtColumnResolution[];
+    startedAt: number;
+    readMatrix(sheetName: string): unknown[][];
+  } & DdtSpreadsheetParseOptions,
+): ParsedSpreadsheet {
   const { fileName, sheetNames, columnResolutions } = input;
   const extension = extensionOf(fileName);
   const dataSheetName =
@@ -643,10 +647,13 @@ export function parseSpreadsheetSheets(input: {
   const columnConflicts: DdtImportColumnConflict[] = [];
   const parseSelectedSheet = (sheetName: string): ParsedSheet | undefined => {
     try {
-      return parseCaseSheet(input.readMatrix(sheetName), sheetName, fileName, columnResolutions, {
-        compactRows: input.compactRows ?? false,
-        caseKind: input.caseKind,
-      });
+      return parseCaseSheet(
+        input.readMatrix(sheetName),
+        sheetName,
+        fileName,
+        columnResolutions,
+        input,
+      );
     } catch (error) {
       if (!(error instanceof DdtDuplicateColumnsError)) throw error;
       columnConflicts.push(...error.conflicts);
@@ -668,7 +675,7 @@ export function parseSpreadsheetSheets(input: {
       fileName,
       sizeBytes: input.sizeBytes,
       columns: sheet.columns,
-      rows: [buildJourneyFromDataSheet(sheet)],
+      rows: buildJourneys(sheet, input.journeyCaseIdSource ?? "column"),
       startedAt: input.startedAt,
     };
   }

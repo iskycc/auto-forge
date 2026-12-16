@@ -2,6 +2,7 @@ import type {
   DdtColumnResolution,
   DdtImportColumnConflict,
   DdtImportJobStatus,
+  DdtJourneyCaseIdSource,
   DdtImportFileSummary,
   DdtSearchFilter,
   DdtExecutionStatistics,
@@ -73,6 +74,7 @@ export type DdtUploadReference = {
   sha256: string;
   sizeBytes: number;
   mediaType: string;
+  journeyCaseIdSource?: DdtJourneyCaseIdSource;
   columnResolutions?: DdtColumnResolution[];
   columnConflicts?: DdtImportColumnConflict[];
 };

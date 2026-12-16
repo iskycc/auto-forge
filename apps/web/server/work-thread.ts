@@ -50,6 +50,7 @@ import {
 import {
   javaSourceReferenceSchema,
   ddtCaseKindSchema,
+  ddtJourneyCaseIdSourceSchema,
   ddtImportColumnResolutionSchema,
 } from "@autoforge/contracts";
 import { parentPort, workerData } from "node:worker_threads";
@@ -599,6 +600,7 @@ async function parseFile(task: Extract<WorkTask, { kind: "parse-file" }>): Promi
         content: z.instanceof(Uint8Array),
         compactRows: z.boolean().optional(),
         caseKind: ddtCaseKindSchema.optional(),
+        journeyCaseIdSource: ddtJourneyCaseIdSourceSchema.optional(),
         columnResolutions: ddtImportColumnResolutionSchema
           .omit({ uploadIndex: true })
           .array()
@@ -616,6 +618,7 @@ async function parseFile(task: Extract<WorkTask, { kind: "parse-file" }>): Promi
         mediaType: input.mediaType,
         content: input.content,
         ...(input.caseKind ? { caseKind: input.caseKind } : {}),
+        ...(input.journeyCaseIdSource ? { journeyCaseIdSource: input.journeyCaseIdSource } : {}),
         ...(input.columnResolutions ? { columnResolutions: input.columnResolutions } : {}),
       },
       input.parseLimits,

@@ -6,6 +6,25 @@ and known limitations.
 
 ## Unreleased
 
+## 1.25.8 - 2026-12-16
+
+### Fixed
+
+- DDT 用户旅程按每行共享的 `CaseId` 导入，一份 `data` 工作表可包含多个用例。导出和回导按表格内的 CaseID 对应，已预检的旧任务沿用预检时的标识。
+- 旅程显示名称优先取共享 `CaseName`，留空时显示 CaseID。CaseID 含斜杠等文件名不支持的字符时，导出压缩包内使用编号文件名，工作表保留原 CaseID。
+- 旅程专用入口和个人调试的导入提示、站内帮助同步说明多行格式、CaseID 校验和旧表格更新方式。
+
+### Compatibility
+
+- Lite 和 Full 可继续使用 v1.25.7 的数据卷、数据库结构和 Runner Agent。更新已有用例时，在共享列填写已保存的 CaseID。Full 的 Web 和 Worker 使用同一版本后再提交新导入。
+- 离线资产包含 amd64、arm64 后端镜像、部署包和发布元数据。两种镜像均内置双架构 Runner Agent。
+
+### Verification
+
+- 77 项定向测试通过，包含 SQLite 兼容验证。启用真实 PostgreSQL 的补充集成测试共 13 项通过。Web 和 Worker 生产构建、格式、ESLint 和类型检查通过。
+- Lite 和 Full 各通过 3 项 Playwright 场景，覆盖多行导入、个人调试、混合批跑、ZIP 回导和公开查看。已审查 1024 × 768 和 1536 × 960 界面截图。
+- 本次采用快速发布流程，执行 Release。完整标准 CI、Release checks 和发布后验收未运行。
+
 ## 1.25.7 - 2026-12-16
 
 ### Added
