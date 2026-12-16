@@ -301,7 +301,7 @@ test("TestNG directories remain browsable during a running task and a deferred r
     await expect(
       page.getByRole("checkbox", { name: "选择当前搜索结果中的全部用例", exact: true }),
     ).toBeDisabled();
-    await page.getByRole("link", { name: "DDT 管理", exact: true }).click();
+    await page.getByRole("link", { name: "DDT 用例", exact: true }).click();
     await expect(page.locator("#testng-case-panel")).toBeHidden();
     const hiddenReads = directoryReads;
     const previousRenewals = renewals;
@@ -309,7 +309,7 @@ test("TestNG directories remain browsable during a running task and a deferred r
       .poll(() => renewals, { timeout: 10000 })
       .toBeGreaterThan(previousRenewals + claims.length);
     expect(directoryReads).toBeLessThanOrEqual(hiddenReads + 1);
-    await page.getByRole("link", { name: "TestNG 用例", exact: true }).click();
+    await page.getByRole("link", { name: "普通用例", exact: true }).click();
     await expect(folder).toHaveAttribute("data-open", "true");
     await page.getByRole("button", { name: "快速预览 Directory000Test", exact: true }).click();
     const preview = page.getByLabel("用例详情与操作", { exact: true });

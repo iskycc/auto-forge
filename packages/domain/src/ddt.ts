@@ -37,6 +37,7 @@ export type DdtScope = {
   projectId: string;
   projectVersionId: string;
   testStageId: string;
+  caseKind?: DdtCaseKind | undefined;
 };
 
 /** DDT 用例实际执行时复用的 TestNG 类。来源必须与 DDT 用例处于同一项目版本和测试阶段。 */
@@ -149,6 +150,16 @@ export function normalizeDdtStepName(value: string): string | null {
   return Number.isSafeInteger(number) && number > 0 ? `step${number}` : null;
 }
 
+export function ddtJourneyFieldLocation(
+  column: string,
+): { step: string; field: string } | undefined {
+  const match = /^(step\d+)_(.+)$/i.exec(column);
+  if (!match) return undefined;
+  const step = normalizeDdtStepName(match[1]!);
+  const field = match[2]!.trim();
+  return step && field ? { step, field } : undefined;
+}
+
 export function ddtStepNames(data: DdtCaseData): string[] {
   const steps = ddtJourneySteps(data);
   return steps
@@ -162,8 +173,18 @@ export function ddtJourneySteps(data: DdtCaseData): DdtJourneySteps | null {
   return value as DdtJourneySteps;
 }
 
+export function ddtCommonFields(data: DdtCaseData): DdtCaseStep {
+  return Object.fromEntries(
+    Object.entries(data).filter(([, value]) => value === null || typeof value !== "object"),
+  ) as DdtCaseStep;
+}
+
 export function isDdtJourney(data: DdtCaseData): boolean {
   return ddtJourneySteps(data) !== null;
+}
+
+export function ddtKindOf(data: DdtCaseData): DdtCaseKind {
+  return isDdtJourney(data) ? "journey" : "standard";
 }
 
 export function ddtCaseCell(data: DdtCaseData, field: string): DdtCellValue {
@@ -171,7 +192,10 @@ export function ddtCaseCell(data: DdtCaseData, field: string): DdtCellValue {
   if (direct === null || ["string", "number", "boolean"].includes(typeof direct)) {
     return direct as DdtCellValue;
   }
-  const firstStep = ddtJourneySteps(data)?.[ddtStepNames(data)[0] ?? ""];
+  const steps = ddtJourneySteps(data);
+  const location = steps && ddtJourneyFieldLocation(field);
+  if (location) return steps[location.step]?.[location.field] ?? null;
+  const firstStep = steps?.[ddtStepNames(data)[0] ?? ""];
   const value = firstStep?.[field];
   return value === undefined ? null : value;
 }
@@ -207,7 +231,9 @@ export function normalizeDdtCaseData(input: DdtCaseData): DdtCaseData {
   if (!srNum) throw new Error("srNum 不能为空。");
   if (srNum.length > 512) throw new Error("srNum 不能超过 512 个字符。");
   const steps = ddtJourneySteps(input);
-  return steps ? createDdtJourney(caseId, srNum, steps) : { ...input, CaseID: caseId, srNum };
+  return steps
+    ? { ...input, ...createDdtJourney(caseId, srNum, steps) }
+    : { ...input, CaseID: caseId, srNum };
 }
 
 export function updateDdtCaseField(
@@ -222,18 +248,21 @@ export function updateDdtCaseField(
     return normalizeDdtCaseData({ ...input, [field]: value });
   }
   const normalizedStep = normalizeDdtStepName(stepName ?? "");
-  if (!normalizedStep || !steps[normalizedStep]) throw new Error("请选择有效的用户旅程 Step。");
+  if (stepName && (!normalizedStep || !steps[normalizedStep]))
+    throw new Error("请选择有效的用户旅程 Step。");
   if (field === "CaseID" || field === "srNum") {
     const caseId = field === "CaseID" ? String(value ?? "") : String(ddtCaseCell(input, "CaseID"));
     const srNum = field === "srNum" ? String(value ?? "") : String(ddtCaseCell(input, "srNum"));
-    return normalizeDdtCaseData(createDdtJourney(caseId, srNum, steps));
+    return normalizeDdtCaseData({ ...input, ...createDdtJourney(caseId, srNum, steps) });
   }
-  return normalizeDdtCaseData(
-    createDdtJourney(String(ddtCaseCell(input, "CaseID")), String(ddtCaseCell(input, "srNum")), {
+  if (!normalizedStep) return normalizeDdtCaseData({ ...input, [field]: value });
+  return normalizeDdtCaseData({
+    ...input,
+    [DDT_JOURNEY_FIELD]: {
       ...steps,
       [normalizedStep]: { ...steps[normalizedStep], [field]: value },
-    }),
-  );
+    },
+  });
 }
 
 export function validateDdtCaseAgainstTemplate(
@@ -258,15 +287,22 @@ export function validateDdtCaseAgainstTemplate(
   }
   if (!template) return { data, errors: [] };
   const errors: DdtValidationIssue[] = [];
+  const steps = ddtJourneySteps(data);
   for (const rule of template.rules) {
-    const current = data[rule.field];
+    const location = steps && ddtJourneyFieldLocation(rule.field);
+    const step = location && steps[location.step];
+    const current = location ? (step ? step[location.field] : undefined) : data[rule.field];
     const empty =
       current === undefined ||
       current === null ||
       (typeof current === "string" && current.trim() === "");
     if (empty && applyDefaults && Object.hasOwn(rule, "defaultValue")) {
-      data = { ...data, [rule.field]: rule.defaultValue ?? null };
-      continue;
+      if (!location || step) {
+        data = location
+          ? updateDdtCaseField(data, location.field, rule.defaultValue ?? null, location.step)
+          : { ...data, [rule.field]: rule.defaultValue ?? null };
+        continue;
+      }
     }
     if (empty) {
       if (rule.required) {

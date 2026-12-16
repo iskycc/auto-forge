@@ -461,11 +461,11 @@ export class PostgresRunBatchRepository
           INSERT INTO execution_runs
             (id, batch_id, case_definition_id, execution_case_definition_id, case_version,
              display_name, class_name, case_type, class_data_json, class_data_size_bytes,
-             class_data_sha256, ddt_sr_num, parameters_json, status, attempt_count,
+             class_data_sha256, ddt_sr_num, ddt_case_kind, parameters_json, status, attempt_count,
              queue_deadline_at, execution_timeout_ms, upload_timeout_ms, created_at, updated_at, dispatch_order_key)
           SELECT s.id, ${record.id}, s.case_definition_id, s.execution_case_definition_id,
                  s.case_version, s.display_name, s.class_name, s.case_type, s.class_data_json,
-                 s.class_data_size_bytes, s.class_data_sha256, s.ddt_sr_num,
+                 s.class_data_size_bytes, s.class_data_sha256, s.ddt_sr_num, s.ddt_case_kind,
                  s.parameters_json, 'queued', 0, ${queueDeadlineAt},
                  ${executionTimeoutMs}, ${uploadTimeoutMs}, ${record.createdAt},
                  ${record.createdAt}, s.dispatch_order_key
@@ -483,13 +483,14 @@ export class PostgresRunBatchRepository
               class_data_size_bytes: null,
               class_data_sha256: null,
               ddt_sr_num: run.ddtSrNum ?? null,
+              ddt_case_kind: run.ddtCaseKind ?? null,
               parameters_json: JSON.stringify(run.parameters ?? {}),
             })),
           )}::jsonb)
                  AS s(id text, case_definition_id text, execution_case_definition_id text,
                       case_version integer, display_name text, class_name text, case_type text,
                       class_data_json text, class_data_size_bytes integer, class_data_sha256 text,
-                      ddt_sr_num text, parameters_json text, dispatch_order_key text)`);
+                      ddt_sr_num text, ddt_case_kind text, parameters_json text, dispatch_order_key text)`);
       }
       if (record.publishedBy) {
         await transaction.execute(sql`INSERT INTO public_batch_access(batch_id,created_by,created_at)
@@ -955,6 +956,7 @@ export class PostgresRunBatchRepository
         className: run.className,
         caseType: run.caseType,
         ...(run.ddtSrNum ? { ddtSrNum: run.ddtSrNum } : {}),
+        ...(run.ddtCaseKind ? { ddtCaseKind: run.ddtCaseKind } : {}),
         parameters: stringRecord(run.parametersJson),
       })),
     };
@@ -1302,7 +1304,15 @@ export class PostgresRunBatchRepository
     const attemptIds = keys.flatMap((row) => (row.attemptId ? [row.attemptId] : []));
     const [runRows, attemptRows] = await Promise.all([
       this.handle.db
-        .select()
+        .select({
+          ...getTableColumns(pgExecutionRuns),
+          ddtCaseKind: sql<NonNullable<
+            ExecutionRun["ddtCaseKind"]
+          > | null>`COALESCE(${pgExecutionRuns.ddtCaseKind},
+            CASE WHEN ${pgExecutionRuns.caseType} = 'ddt' THEN
+              (SELECT case_kind FROM ddt_cases WHERE id = ${pgExecutionRuns.caseDefinitionId})
+            END)`,
+        })
         .from(pgExecutionRuns)
         .where(and(eq(pgExecutionRuns.batchId, batchId), inArray(pgExecutionRuns.id, runIds))),
       attemptIds.length === 0
@@ -3049,6 +3059,7 @@ function toExecutionRun(row: typeof pgExecutionRuns.$inferSelect): ExecutionRun 
     className: row.className,
     caseType: row.caseType,
     ...(row.ddtSrNum ? { ddtSrNum: row.ddtSrNum } : {}),
+    ...(row.ddtCaseKind ? { ddtCaseKind: row.ddtCaseKind } : {}),
     status: row.status,
     ...(row.assignedRunnerId ? { assignedRunnerId: row.assignedRunnerId } : {}),
     attemptCount: row.attemptCount,

@@ -47,6 +47,7 @@ export function ddtExportFilename(
   input: ExportTime & {
     versionName: string;
     stageName: string;
+    caseKind?: "standard" | "journey" | undefined;
     selection: {
       caseIds?: readonly string[] | undefined;
       categoryIds?: readonly string[] | undefined;
@@ -59,7 +60,13 @@ export function ddtExportFilename(
     : input.selection.categoryIds !== undefined || input.selection.srNum
       ? "筛选范围"
       : "全部用例";
-  return workbookFilename(`${input.versionName}-${input.stageName}`, ["DDT用例清单", scope], input);
+  const report = input.caseKind === "journey" ? "DDT用户旅程" : "DDT用例清单";
+  const filename = workbookFilename(
+    `${input.versionName}-${input.stageName}`,
+    [report, scope],
+    input,
+  );
+  return input.caseKind === "journey" ? filename.replace(/\.xlsx$/u, ".zip") : filename;
 }
 
 export function srTagExportFilename(

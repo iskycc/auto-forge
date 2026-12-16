@@ -68,7 +68,7 @@ async function handle(request: Request, context: Context) {
       result = await services.ddtDebug.copy(personalScope, input.caseId);
     } else if (path.join("/") === "imports/preview" && request.method === "POST") {
       result = await services.ddtImports.preview(
-        { ...scope, debugOwnerId: identity.user.id },
+        { ...scope, caseKind: scope.caseKind ?? "standard", debugOwnerId: identity.user.id },
         await readDdtUploads(request, services.configurationStore.read().limits.ddtImportFileLimit),
         identity.user.id,
       );
@@ -78,7 +78,8 @@ async function handle(request: Request, context: Context) {
         !job ||
         job.debugOwnerId !== identity.user.id ||
         job.projectVersionId !== scope.projectVersionId ||
-        job.testStageId !== scope.testStageId
+        job.testStageId !== scope.testStageId ||
+        (scope.caseKind && scope.caseKind !== (job.caseKind ?? "standard"))
       )
         throw new DomainError("DDT_IMPORT_NOT_FOUND", "个人导入任务不存在。");
       if (request.method === "GET" && path.length === 2) result = job;

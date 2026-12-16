@@ -19,7 +19,7 @@ export async function inheritDdtCases(
   }
   return repository.inheritCasesPage({
     source: {
-      projectId: target.projectId,
+      ...target,
       projectVersionId: input.sourceProjectVersionId,
       testStageId: input.sourceTestStageId,
     },

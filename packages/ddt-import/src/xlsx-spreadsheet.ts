@@ -4,7 +4,7 @@ import {
   DDT_IMPORT_TOTAL_BYTES,
   type DdtColumnResolution,
 } from "@autoforge/contracts";
-import { normalizeDdtStepName } from "@autoforge/domain";
+import { normalizeDdtStepName, type DdtCaseKind } from "@autoforge/domain";
 import { openSpreadsheetZip, type SpreadsheetZip } from "./archive";
 import { parseSpreadsheetSheets } from "./spreadsheet";
 import { normalizeXlsxMatrix, readXlsxSheet, type XlsxCellFormats } from "./xlsx-sheet";
@@ -17,7 +17,7 @@ export async function parseXlsxSpreadsheet(
   content: Uint8Array,
   fileName: string,
   columnResolutions: readonly DdtColumnResolution[],
-  options: { compactRows?: boolean } = {},
+  options: { compactRows?: boolean; caseKind?: DdtCaseKind | undefined } = {},
 ) {
   const startedAt = Date.now();
   const archive = openSpreadsheetZip(content, {
@@ -68,7 +68,8 @@ export async function parseXlsxSpreadsheet(
     (sheet) => sheet.name.trim().toLocaleLowerCase("en-US") === "data",
   )?.name;
   for (const sheet of sheets) {
-    if (sheet.name !== dataSheetName && !normalizeDdtStepName(sheet.name)) continue;
+    if (sheet.name !== dataSheetName && (options.caseKind || !normalizeDdtStepName(sheet.name)))
+      continue;
     const relationship = relationships.get(sheet.relationshipId);
     if (!relationship?.type.endsWith("/worksheet"))
       throw new Error(`Sheet“${sheet.name}”的内部文件关联无效`);
@@ -100,6 +101,7 @@ export async function parseXlsxSpreadsheet(
     columnResolutions,
     startedAt,
     compactRows: options.compactRows ?? false,
+    caseKind: options.caseKind,
     readMatrix(sheetName) {
       const matrix = matrices.get(sheetName);
       if (!matrix) throw new Error(`找不到 ${sheetName} Sheet`);

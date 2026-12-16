@@ -1,4 +1,6 @@
 "use client";
+
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
 import { LoadingIcon } from "@/components/ui/loading-icon";
 
 import { EmptyState } from "@/components/ui/empty-state";
@@ -69,7 +71,7 @@ export function DdtValueSearch({ scope, labels }: { scope: DdtScope; labels: Ddt
   const requestedPage = Number(parameters.get("ddtSearchPage") ?? 1);
   const urlPage = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const activeWorkspace = parameters.get("tab");
-  const scopeQuery = new URLSearchParams(scope).toString();
+  const scopeQuery = ddtScopeParameters(scope).toString();
   const cacheKey = `ddt-value-search:v4:${scopeQuery}:`;
   const [conditions, setConditions] = useState(() => searchConditions(urlKeywords));
   const nextConditionId = useRef(Math.max(urlKeywords.length, DDT_VALUE_SEARCH_MAX_KEYWORDS));

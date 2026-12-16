@@ -4,6 +4,7 @@ import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { uiPatterns } from "@/components/ui/patterns";
 import { DatabaseZap } from "lucide-react";
+import { redirect } from "next/navigation";
 
 import { CachedCaseDirectory } from "@/components/cached-case-directory";
 import { caseDirectoryManifestSchema, DIRECTORY_CHUNK_SIZE } from "@autoforge/contracts";
@@ -20,17 +21,14 @@ import {
   canEditCaseSuiteLock,
   hasCaseSuitePermission,
   hasPermission,
+  isDomainError,
   projectIdsForPermission,
 } from "@autoforge/domain";
 
 export const dynamic = "force-dynamic";
 
 type CasesPageProps = {
-  searchParams: Promise<{
-    query?: string | string[];
-    tab?: string | string[];
-    targetSuiteId?: string | string[];
-  }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
 
 function single(value: string | string[] | undefined): string | undefined {
@@ -60,6 +58,39 @@ export default async function CasesPage({ searchParams }: CasesPageProps) {
     (version) => version.id === hierarchy.projectVersionId,
   );
   const testStage = projectVersion?.stages.find((stage) => stage.id === hierarchy.testStageId);
+  const linkedDdtCaseId = single(parameters.ddtCaseId);
+  if (
+    single(parameters.tab) === "ddt" &&
+    linkedDdtCaseId &&
+    linkedDdtCaseId.length <= 512 &&
+    projectId &&
+    projectVersion &&
+    testStage
+  ) {
+    // Links from the former mixed DDT directory still open the matching case.
+    const item = await services.ddtCases
+      .getSummary(
+        {
+          projectId,
+          projectVersionId: projectVersion.id,
+          testStageId: testStage.id,
+        },
+        linkedDdtCaseId,
+      )
+      .catch((error: unknown) => {
+        if (isDomainError(error) && error.code === "DDT_CASE_NOT_FOUND") return null;
+        throw error;
+      });
+    if (item?.kind === "journey") {
+      const query = new URLSearchParams();
+      for (const [key, value] of Object.entries(parameters)) {
+        for (const part of Array.isArray(value) ? value : value ? [value] : [])
+          query.append(key, part);
+      }
+      query.set("tab", "ddt-journey");
+      redirect(`/cases?${query}`);
+    }
+  }
   const [directoryProjection, suites] = await Promise.all([
     projectId && projectVersion && testStage
       ? services.readModels.read({
@@ -100,62 +131,64 @@ export default async function CasesPage({ searchParams }: CasesPageProps) {
     ? caseDirectoryManifestSchema.parse(directoryProjection.payload)
     : null;
 
+  const ddtContent = (caseKind: "standard" | "journey") =>
+    projectId && projectVersion && testStage ? (
+      <DdtManagementWorkspace
+        versions={(structure?.versions ?? []).map((version) => ({
+          id: version.id,
+          name: version.name,
+          stages: version.stages.map((stage) => ({ id: stage.id, name: stage.name })),
+        }))}
+        scopeLabels={{
+          project: projects.find((project) => project.id === projectId)?.name ?? projectId,
+          version: projectVersion.name,
+          stage: testStage.name,
+        }}
+        canRun={hasPermission(identity, "run.create", projectId)}
+        key={`${projectId}:${projectVersion.id}:${testStage.id}:${caseKind}`}
+        scope={{
+          projectId,
+          projectVersionId: projectVersion.id,
+          testStageId: testStage.id,
+          caseKind,
+        }}
+        canManage={
+          caseManagementProjectIds === undefined || caseManagementProjectIds.includes(projectId)
+        }
+        canManageSuites={canEditAnySuite}
+        suites={editableSuites.map((suite) => ({ id: suite.id, name: suite.name }))}
+      />
+    ) : (
+      <Card
+        as="section"
+        className={cn(
+          "card case-library-empty-card",
+          uiPatterns["card"],
+          pageStyles["case-library-empty-card"],
+        )}
+      >
+        <EmptyState
+          className={cn(
+            "empty-state case-library-empty",
+            uiPatterns["empty-state"],
+            pageStyles["case-library-empty"],
+          )}
+        >
+          <span className={cn("empty-icon", uiPatterns["empty-icon"])}>
+            <DatabaseZap size={27} />
+          </span>
+          <strong>请先选择完整的项目层级</strong>
+          <p>DDT 用例严格绑定项目、项目版本和测试阶段，配置完整后即可开始导入。</p>
+        </EmptyState>
+      </Card>
+    );
+
   return (
     <div className={cn("page-stack", uiPatterns["page-stack"])}>
       <CaseManagementTabs
         canImport={canImport}
-        ddtContent={
-          projectId && projectVersion && testStage ? (
-            <DdtManagementWorkspace
-              versions={(structure?.versions ?? []).map((version) => ({
-                id: version.id,
-                name: version.name,
-                stages: version.stages.map((stage) => ({ id: stage.id, name: stage.name })),
-              }))}
-              scopeLabels={{
-                project: projects.find((project) => project.id === projectId)?.name ?? projectId,
-                version: projectVersion.name,
-                stage: testStage.name,
-              }}
-              canRun={hasPermission(identity, "run.create", projectId)}
-              key={`${projectId}:${projectVersion.id}:${testStage.id}`}
-              scope={{
-                projectId,
-                projectVersionId: projectVersion.id,
-                testStageId: testStage.id,
-              }}
-              canManage={
-                caseManagementProjectIds === undefined ||
-                caseManagementProjectIds.includes(projectId)
-              }
-              canManageSuites={canEditAnySuite}
-              suites={editableSuites.map((suite) => ({ id: suite.id, name: suite.name }))}
-            />
-          ) : (
-            <Card
-              as="section"
-              className={cn(
-                "card case-library-empty-card",
-                uiPatterns["card"],
-                pageStyles["case-library-empty-card"],
-              )}
-            >
-              <EmptyState
-                className={cn(
-                  "empty-state case-library-empty",
-                  uiPatterns["empty-state"],
-                  pageStyles["case-library-empty"],
-                )}
-              >
-                <span className={cn("empty-icon", uiPatterns["empty-icon"])}>
-                  <DatabaseZap size={27} />
-                </span>
-                <strong>请先选择完整的项目层级</strong>
-                <p>DDT 用例严格绑定项目、项目版本和测试阶段，配置完整后即可开始导入。</p>
-              </EmptyState>
-            </Card>
-          )
-        }
+        ddtContent={ddtContent("standard")}
+        journeyContent={ddtContent("journey")}
         scopeContent={
           <Card
             as="section"

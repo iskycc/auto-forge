@@ -1989,7 +1989,11 @@ function RoundCaseRow({
                 `execution-case-type ${run.caseType === "ddt" ? "ddt" : "testng"}`,
               )}
             >
-              {run.caseType === "ddt" ? "DDT" : "普通用例"}
+              {run.ddtCaseKind === "journey"
+                ? "用户旅程用例"
+                : run.caseType === "ddt"
+                  ? "DDT"
+                  : "普通用例"}
             </span>
             <small className="min-w-0 truncate text-xs text-muted-foreground" title={run.className}>
               {run.className}

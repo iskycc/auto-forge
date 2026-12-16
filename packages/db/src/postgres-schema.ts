@@ -1015,6 +1015,7 @@ export const pgExecutionRuns = pgTable(
     classDataSizeBytes: integer("class_data_size_bytes"),
     classDataSha256: text("class_data_sha256"),
     ddtSrNum: text("ddt_sr_num"),
+    ddtCaseKind: text("ddt_case_kind", { enum: ["standard", "journey"] }),
     parametersJson: text("parameters_json").notNull().default("{}"),
     status: text("status", {
       enum: ["queued", "assigned", "running", "succeeded", "failed", "cancelled"],
@@ -1675,6 +1676,7 @@ export const pgCaseImportJobs = pgTable(
 export const pgDdtImportJobs = pgTable(
   "ddt_import_jobs",
   {
+    caseKind: text("case_kind", { enum: ["standard", "journey"] }),
     overwriteReason: text("overwrite_reason"),
     id: text("id").primaryKey(),
     projectId: text("project_id").notNull(),
@@ -1762,6 +1764,9 @@ export const pgDdtExecutionConfiguration = pgTable(
 export const pgDdtExecutionClassRange = pgTable(
   "ddt_execution_class_range",
   {
+    caseKind: text("case_kind", { enum: ["standard", "journey"] })
+      .notNull()
+      .default("standard"),
     projectId: text("project_id").notNull(),
     projectVersionId: text("project_version_id").notNull(),
     testStageId: text("test_stage_id").notNull(),
@@ -1783,6 +1788,9 @@ export const pgDdtExecutionClassRange = pgTable(
 export const pgDdtRequirementCategories = pgTable(
   "ddt_requirement_categories",
   {
+    caseKind: text("case_kind", { enum: ["standard", "journey"] })
+      .notNull()
+      .default("standard"),
     id: text("id").primaryKey(),
     projectId: text("project_id").notNull(),
     projectVersionId: text("project_version_id").notNull(),
@@ -1801,6 +1809,7 @@ export const pgDdtRequirementCategories = pgTable(
       table.projectId,
       table.projectVersionId,
       table.testStageId,
+      table.caseKind,
       table.normalizedName,
     ),
     index("ddt_category_class_idx").on(table.executionCaseDefinitionId),
@@ -1810,6 +1819,9 @@ export const pgDdtRequirementCategories = pgTable(
 export const pgDdtSrExecutionMappings = pgTable(
   "ddt_sr_execution_mappings",
   {
+    caseKind: text("case_kind", { enum: ["standard", "journey"] })
+      .notNull()
+      .default("standard"),
     projectId: text("project_id").notNull(),
     projectVersionId: text("project_version_id").notNull(),
     testStageId: text("test_stage_id").notNull(),
@@ -1826,7 +1838,13 @@ export const pgDdtSrExecutionMappings = pgTable(
   },
   (table) => [
     primaryKey({
-      columns: [table.projectId, table.projectVersionId, table.testStageId, table.srNumNormalized],
+      columns: [
+        table.projectId,
+        table.projectVersionId,
+        table.testStageId,
+        table.caseKind,
+        table.srNumNormalized,
+      ],
     }),
   ],
 );
@@ -1856,6 +1874,13 @@ export const pgDdtCases = pgTable(
     updatedAt: text("updated_at").notNull(),
   },
   (table) => [
+    index("ddt_cases_kind_case_id_idx").on(
+      table.projectId,
+      table.projectVersionId,
+      table.testStageId,
+      table.caseKind,
+      table.caseIdNormalized,
+    ),
     uniqueIndex("ddt_cases_scope_case_id_uq").on(
       table.projectId,
       table.projectVersionId,
@@ -1971,6 +1996,9 @@ export const pgDdtDeletedCases = pgTable(
 export const pgDdtCaseTemplates = pgTable(
   "ddt_case_templates",
   {
+    caseKind: text("case_kind", { enum: ["standard", "journey"] })
+      .notNull()
+      .default("standard"),
     id: text("id").primaryKey(),
     projectId: text("project_id").notNull(),
     projectVersionId: text("project_version_id").notNull(),
@@ -1991,6 +2019,7 @@ export const pgDdtCaseTemplates = pgTable(
       table.projectId,
       table.projectVersionId,
       table.testStageId,
+      table.caseKind,
       table.srNumNormalized,
     ),
     index("ddt_case_templates_scope_updated_idx").on(

@@ -27,6 +27,12 @@ import {
 } from "./ddt-dashboard";
 import {
   ddtCasesInCategoriesSql,
+  ddtCaseKindFilter,
+  ddtCaseKindConflict,
+  ddtClassAvailableForKindSql,
+  ddtClassKindConflict,
+  ddtConfigurationKindSql,
+  ddtImportKindFilter,
   ddtExecutionClassIdSql,
   mapDdtExecutionClass,
   mapDdtRequirementCategory,
@@ -48,7 +54,9 @@ import {
   DomainError,
   ddtCaseCell,
   diffDdtCaseData,
-  isDdtJourney,
+  ddtKindOf,
+  ddtJourneyFieldLocation,
+  DDT_JOURNEY_FIELD,
   type DdtCase,
   type DdtCaseData,
   type DdtCaseHistory,
@@ -152,7 +160,7 @@ export class PostgresDdtRepository implements DdtRepository {
       const { rows } = await client.query<{ id: string; cursor: string }>(
         `WITH candidates AS MATERIALIZED (
         SELECT id, case_id_normalized, octet_length(data_json) AS bytes
-        FROM ddt_cases WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3
+        FROM ddt_cases WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3${ddtCaseKindFilter(input.source)}
           AND case_id_normalized > $4 ORDER BY case_id_normalized LIMIT $5
       ), bounded AS (
         SELECT id, row_number() OVER (ORDER BY case_id_normalized) AS ordinal,
@@ -207,7 +215,7 @@ export class PostgresDdtRepository implements DdtRepository {
       `
       WITH candidates AS MATERIALIZED (
         SELECT id, case_id_normalized, octet_length(data_json) AS bytes
-        FROM ddt_cases WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3
+        FROM ddt_cases WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3${ddtCaseKindFilter(scope)}
           AND case_id_normalized > $4 ORDER BY case_id_normalized LIMIT 256
       ), bounded AS (
         SELECT id, row_number() OVER (ORDER BY case_id_normalized) AS ordinal,
@@ -240,7 +248,7 @@ export class PostgresDdtRepository implements DdtRepository {
     if (query.srNum) builder.add("sr_num_normalized =", normalize(query.srNum));
     if (query.sourceName) builder.add("source_name LIKE", `%${escapeLike(query.sourceName)}%`);
     if (query.categoryIds) builder.addCategories(query, query.categoryIds);
-    for (const filter of query.filters) builder.addFilter(filter);
+    for (const filter of query.filters) builder.addFilter(filter, query);
     const limit = builder.value(query.limit + 1);
     const result = await this.handle.pool.query<DdtCaseSummaryRow>(
       ddtCaseListPageSql(builder.sql, limit, "postgres"),
@@ -260,7 +268,7 @@ export class PostgresDdtRepository implements DdtRepository {
       `SELECT id, project_id, project_version_id, test_stage_id, case_id,
        case_id_normalized, sr_num, case_kind, source_name, revision, updated_at,
        ${executionClassColumns} FROM ddt_cases
-       WHERE project_id=$1 AND project_version_id=$2 AND test_stage_id=$3
+       WHERE project_id=$1 AND project_version_id=$2 AND test_stage_id=$3${ddtCaseKindFilter(scope)}
        AND case_id_normalized=$4 LIMIT 1`,
       [...scopeValues(scope), normalize(caseId)],
     );
@@ -302,7 +310,7 @@ export class PostgresDdtRepository implements DdtRepository {
        JOIN case_sources source ON source.id = definition.source_id
        WHERE definition.project_id = $1 AND definition.project_version_id = $2
          AND definition.test_stage_id = $3 AND source.project_id = definition.project_id
-         AND source.status = 'ready' AND source.lifecycle_status = 'active'
+         AND source.status = 'ready' AND source.lifecycle_status = 'active' AND ${ddtClassAvailableForKindSql(scope)}
          AND ($4 = '' OR lower(definition.class_name) LIKE $5 ESCAPE '\\'
                       OR lower(definition.display_name) LIKE $5 ESCAPE '\\')
        ORDER BY definition.class_name, definition.id LIMIT $6`,
@@ -322,7 +330,7 @@ export class PostgresDdtRepository implements DdtRepository {
        WHERE definition.project_id = $1 AND definition.project_version_id = $2
          AND definition.test_stage_id = $3 AND definition.class_name = $4
          AND source.project_id = definition.project_id AND source.status = 'ready'
-         AND source.lifecycle_status = 'active' LIMIT 1`,
+         AND source.lifecycle_status = 'active' AND ${ddtClassAvailableForKindSql(scope)} LIMIT 1`,
       [...scopeValues(scope), className.trim()],
     );
     return result.rows[0] ? mapExecutionClassRow(result.rows[0]) : null;
@@ -351,7 +359,7 @@ export class PostgresDdtRepository implements DdtRepository {
  CASE WHEN definition.archived THEN 1 ELSE 0 END AS archived
          FROM ddt_execution_class_range candidate
          JOIN case_definitions definition ON definition.id = candidate.execution_case_definition_id
-         WHERE candidate.project_id = $1 AND candidate.project_version_id = $2 AND candidate.test_stage_id = $3 AND definition.class_name > $4 AND (lower(definition.class_name) LIKE $5 ESCAPE '\\' OR lower(definition.display_name) LIKE $6 ESCAPE '\\')
+         WHERE candidate.project_id = $1 AND candidate.project_version_id = $2 AND candidate.test_stage_id = $3 AND candidate.case_kind = ${ddtConfigurationKindSql(scope)} AND definition.class_name > $4 AND (lower(definition.class_name) LIKE $5 ESCAPE '\\' OR lower(definition.display_name) LIKE $6 ESCAPE '\\')
          ORDER BY definition.class_name, definition.id
          LIMIT $7`,
         [...scopeValues(scope), query.cursor ?? "", pattern, pattern, query.limit + 1],
@@ -375,13 +383,13 @@ export class PostgresDdtRepository implements DdtRepository {
         `WITH sr_names AS (
  SELECT sr_num_normalized
          FROM ddt_cases
-         WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND sr_num_normalized > $4 AND sr_num_normalized LIKE $5 ESCAPE '\\'
+         WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND case_kind = ${ddtConfigurationKindSql(scope)} AND sr_num_normalized > $4 AND sr_num_normalized LIKE $5 ESCAPE '\\'
 
          GROUP BY sr_num_normalized
  UNION
  SELECT sr_num_normalized
          FROM ddt_sr_execution_mappings
-         WHERE project_id = $6 AND project_version_id = $7 AND test_stage_id = $8 AND sr_num_normalized > $9 AND sr_num_normalized LIKE $10 ESCAPE '\\'
+         WHERE project_id = $6 AND project_version_id = $7 AND test_stage_id = $8 AND case_kind = ${ddtConfigurationKindSql(scope)} AND sr_num_normalized > $9 AND sr_num_normalized LIKE $10 ESCAPE '\\'
 
          ORDER BY sr_num_normalized
  ), sr_window AS (
@@ -393,9 +401,9 @@ export class PostgresDdtRepository implements DdtRepository {
 
          FROM sr_names names
          LEFT JOIN ddt_sr_execution_mappings mapping
- ON mapping.project_id = $18 AND mapping.project_version_id = $19 AND mapping.test_stage_id = $20 AND mapping.sr_num_normalized = names.sr_num_normalized
+ ON mapping.project_id = $18 AND mapping.project_version_id = $19 AND mapping.test_stage_id = $20 AND mapping.case_kind = ${ddtConfigurationKindSql(scope)} AND mapping.sr_num_normalized = names.sr_num_normalized
 
-         LEFT JOIN ddt_requirement_categories category ON category.id = mapping.category_id
+         LEFT JOIN ddt_requirement_categories category ON category.id = mapping.category_id AND category.case_kind = mapping.case_kind
          LEFT JOIN case_definitions definition ON definition.id = CASE WHEN mapping.category_id IS NOT NULL THEN category.execution_case_definition_id ELSE mapping.execution_case_definition_id END
 
          ${query.onlyUnlinked ? "WHERE definition.id IS NULL OR mapping.legacy_conflict = 1" : ""}
@@ -403,11 +411,11 @@ export class PostgresDdtRepository implements DdtRepository {
  ) SELECT selected.*,
  COALESCE(selected."mappedSrNum", (SELECT sr_num
          FROM ddt_cases
-         WHERE project_id = $12 AND project_version_id = $13 AND test_stage_id = $14 AND sr_num_normalized = selected.cursor
+         WHERE project_id = $12 AND project_version_id = $13 AND test_stage_id = $14 AND case_kind = ${ddtConfigurationKindSql(scope)} AND sr_num_normalized = selected.cursor
          LIMIT 1)) AS "srNum",
  (SELECT COUNT(*)
          FROM ddt_cases
-         WHERE project_id = $15 AND project_version_id = $16 AND test_stage_id = $17 AND sr_num_normalized = selected.cursor) AS "caseCount"
+         WHERE project_id = $15 AND project_version_id = $16 AND test_stage_id = $17 AND case_kind = ${ddtConfigurationKindSql(scope)} AND sr_num_normalized = selected.cursor) AS "caseCount"
  FROM sr_window selected ORDER BY selected.cursor`,
         [
           ...scopeValues(scope),
@@ -451,8 +459,8 @@ export class PostgresDdtRepository implements DdtRepository {
       if (configuration?.revision !== input.expectedRevision) throw ddtMappingConflict();
       if (input.included) {
         const available = (
-          await client.query<{ id: string }>(
-            `SELECT definition.id
+          await client.query<{ availableForKind: boolean }>(
+            `SELECT ${ddtClassAvailableForKindSql(input.scope)} AS "availableForKind"
          FROM case_definitions definition
          JOIN case_sources source ON source.id = definition.source_id
 
@@ -467,16 +475,19 @@ export class PostgresDdtRepository implements DdtRepository {
             "DDT_EXECUTION_CLASS_UNAVAILABLE",
             "测试类已不可执行，请刷新候选列表。",
           );
-        await client.query(
-          `INSERT INTO ddt_execution_class_range (project_id, project_version_id, test_stage_id, execution_case_definition_id)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT DO NOTHING`,
+        if (!available.availableForKind) throw ddtClassKindConflict();
+        const inserted = await client.query(
+          `INSERT INTO ddt_execution_class_range (project_id, project_version_id, test_stage_id, execution_case_definition_id, case_kind)
+         VALUES ($1, $2, $3, $4, ${ddtConfigurationKindSql(input.scope)})
+         ON CONFLICT (project_id, project_version_id, test_stage_id, execution_case_definition_id)
+         DO UPDATE SET case_kind = excluded.case_kind WHERE ddt_execution_class_range.case_kind = excluded.case_kind`,
           [...scopeValues(input.scope), input.executionCaseDefinitionId],
         );
+        if (!inserted.rowCount) throw ddtClassKindConflict();
       } else {
         const category = (
           await client.query<{ name: string }>(
-            `SELECT name FROM ddt_requirement_categories WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND execution_case_definition_id = $4 LIMIT 1`,
+            `SELECT name FROM ddt_requirement_categories WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND execution_case_definition_id = $4 LIMIT 1`,
             [...scopeValues(input.scope), input.executionCaseDefinitionId],
           )
         ).rows[0];
@@ -490,7 +501,7 @@ export class PostgresDdtRepository implements DdtRepository {
           await client.query<{ sr_num: string }>(
             `SELECT sr_num
          FROM ddt_sr_execution_mappings
-         WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND execution_case_definition_id = $4
+         WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND execution_case_definition_id = $4
          LIMIT 1`,
             [...scopeValues(input.scope), input.executionCaseDefinitionId],
           )
@@ -503,7 +514,7 @@ export class PostgresDdtRepository implements DdtRepository {
         await client.query(
           `DELETE
          FROM ddt_execution_class_range
-         WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND execution_case_definition_id = $4`,
+         WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND execution_case_definition_id = $4`,
           [...scopeValues(input.scope), input.executionCaseDefinitionId],
         );
       }
@@ -537,7 +548,7 @@ export class PostgresDdtRepository implements DdtRepository {
         await client.query<{ revision: number }>(
           `SELECT revision
          FROM ddt_sr_execution_mappings
-         WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND sr_num_normalized = $4`,
+         WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND sr_num_normalized = $4`,
           [...scopeValues(input.scope), normalize(input.srNum)],
         )
       ).rows[0];
@@ -546,7 +557,7 @@ export class PostgresDdtRepository implements DdtRepository {
         await client.query<{ id: string }>(
           `SELECT id
          FROM ddt_cases
-         WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND sr_num_normalized = $4
+         WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND sr_num_normalized = $4
          LIMIT 1`,
           [...scopeValues(input.scope), normalize(input.srNum)],
         )
@@ -558,7 +569,7 @@ export class PostgresDdtRepository implements DdtRepository {
       if (input.categoryId) {
         const category = (
           await client.query<{ executionCaseDefinitionId: string | null }>(
-            `SELECT execution_case_definition_id AS "executionCaseDefinitionId" FROM ddt_requirement_categories WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND id = $4`,
+            `SELECT execution_case_definition_id AS "executionCaseDefinitionId" FROM ddt_requirement_categories WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND id = $4`,
             [...scopeValues(input.scope), input.categoryId],
           )
         ).rows[0];
@@ -579,7 +590,7 @@ export class PostgresDdtRepository implements DdtRepository {
           await client.query<{ execution_case_definition_id: string }>(
             `SELECT execution_case_definition_id
          FROM ddt_execution_class_range
-         WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND execution_case_definition_id = $4`,
+         WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND execution_case_definition_id = $4`,
             [...scopeValues(input.scope), executionCaseDefinitionId],
           )
         ).rows[0];
@@ -607,9 +618,9 @@ export class PostgresDdtRepository implements DdtRepository {
           );
       }
       await client.query(
-        `INSERT INTO ddt_sr_execution_mappings (project_id, project_version_id, test_stage_id, sr_num_normalized, sr_num, execution_case_definition_id, revision, legacy_conflict, updated_at, category_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, $9)
-         ON CONFLICT (project_id, project_version_id, test_stage_id, sr_num_normalized)
+        `INSERT INTO ddt_sr_execution_mappings (project_id, project_version_id, test_stage_id, sr_num_normalized, sr_num, execution_case_definition_id, revision, legacy_conflict, updated_at, category_id, case_kind)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, $9, ${ddtConfigurationKindSql(input.scope)})
+         ON CONFLICT (project_id, project_version_id, test_stage_id, case_kind, sr_num_normalized)
          DO UPDATE SET sr_num = excluded.sr_num, execution_case_definition_id = excluded.execution_case_definition_id, category_id = excluded.category_id, revision = excluded.revision, legacy_conflict = 0, updated_at = excluded.updated_at`,
         [
           ...scopeValues(input.scope),
@@ -639,14 +650,14 @@ export class PostgresDdtRepository implements DdtRepository {
       );
       const current = (
         await client.query<{ revision: number }>(
-          `SELECT revision FROM ddt_requirement_categories WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND id = $4`,
+          `SELECT revision FROM ddt_requirement_categories WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND id = $4`,
           [...scopeValues(input.scope), input.id],
         )
       ).rows[0];
       if ((current?.revision ?? 0) !== input.expectedRevision) throw ddtMappingConflict();
       const duplicate = (
         await client.query<{ id: string }>(
-          `SELECT id FROM ddt_requirement_categories WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND normalized_name = $4 AND id <> $5`,
+          `SELECT id FROM ddt_requirement_categories WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND normalized_name = $4 AND id <> $5`,
           [...scopeValues(input.scope), normalize(input.name), input.id],
         )
       ).rows[0];
@@ -657,7 +668,7 @@ export class PostgresDdtRepository implements DdtRepository {
           `SELECT definition.id FROM ddt_execution_class_range candidate
  JOIN case_definitions definition ON definition.id = candidate.execution_case_definition_id
  JOIN case_sources source ON source.id = definition.source_id
- WHERE candidate.project_id = $1 AND candidate.project_version_id = $2 AND candidate.test_stage_id = $3
+ WHERE candidate.project_id = $1 AND candidate.project_version_id = $2 AND candidate.test_stage_id = $3 AND candidate.case_kind = ${ddtConfigurationKindSql(input.scope)}
  AND definition.project_id = candidate.project_id AND definition.project_version_id = candidate.project_version_id AND definition.test_stage_id = candidate.test_stage_id
  AND candidate.execution_case_definition_id = $4 AND definition.enabled = TRUE AND definition.archived = FALSE AND source.project_id = definition.project_id AND source.status = 'ready' AND source.lifecycle_status = 'active'`,
           [...scopeValues(input.scope), input.executionCaseDefinitionId],
@@ -670,7 +681,7 @@ export class PostgresDdtRepository implements DdtRepository {
         );
       if (current) {
         await client.query(
-          `UPDATE ddt_requirement_categories SET name = $1, normalized_name = $2, execution_case_definition_id = $3, revision = revision + 1, updated_at = $4 WHERE project_id = $5 AND project_version_id = $6 AND test_stage_id = $7 AND id = $8`,
+          `UPDATE ddt_requirement_categories SET name = $1, normalized_name = $2, execution_case_definition_id = $3, revision = revision + 1, updated_at = $4 WHERE project_id = $5 AND project_version_id = $6 AND test_stage_id = $7 AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND id = $8`,
           [
             input.name,
             normalize(input.name),
@@ -682,7 +693,7 @@ export class PostgresDdtRepository implements DdtRepository {
         );
       } else {
         await client.query(
-          `INSERT INTO ddt_requirement_categories (id,project_id,project_version_id,test_stage_id,name,normalized_name,execution_case_definition_id,revision,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,1,$8)`,
+          `INSERT INTO ddt_requirement_categories (id,project_id,project_version_id,test_stage_id,name,normalized_name,execution_case_definition_id,revision,updated_at,case_kind) VALUES ($1,$2,$3,$4,$5,$6,$7,1,$8,${ddtConfigurationKindSql(input.scope)})`,
           [
             input.id,
             ...scopeValues(input.scope),
@@ -711,7 +722,7 @@ export class PostgresDdtRepository implements DdtRepository {
       );
       const current = (
         await client.query<{ revision: number }>(
-          `SELECT revision FROM ddt_requirement_categories WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND id = $4`,
+          `SELECT revision FROM ddt_requirement_categories WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND id = $4`,
           [...scopeValues(input.scope), input.id],
         )
       ).rows[0];
@@ -728,7 +739,7 @@ export class PostgresDdtRepository implements DdtRepository {
           `SR ${assigned.sr_num} 仍使用此分类，请先更换或解除分类。`,
         );
       await client.query(
-        `DELETE FROM ddt_requirement_categories WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND id = $4`,
+        `DELETE FROM ddt_requirement_categories WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND id = $4`,
         [...scopeValues(input.scope), input.id],
       );
     });
@@ -756,7 +767,7 @@ export class PostgresDdtRepository implements DdtRepository {
  definition.id AS "caseDefinitionId", definition.class_name AS "className", definition.display_name AS "displayName", definition.source_id AS "sourceId", definition.current_version AS "currentVersion",
  CASE WHEN definition.enabled THEN 1 ELSE 0 END AS enabled, CASE WHEN definition.archived THEN 1 ELSE 0 END AS archived
  FROM ddt_requirement_categories category LEFT JOIN case_definitions definition ON definition.id = category.execution_case_definition_id
- WHERE category.project_id = $1 AND category.project_version_id = $2 AND category.test_stage_id = $3 AND category.id > $4 AND category.normalized_name ${query.exactName === undefined ? "LIKE $5 ESCAPE '\\'" : "= $5"}
+ WHERE category.project_id = $1 AND category.project_version_id = $2 AND category.test_stage_id = $3 AND category.case_kind = ${ddtConfigurationKindSql(scope)} AND category.id > $4 AND category.normalized_name ${query.exactName === undefined ? "LIKE $5 ESCAPE '\\'" : "= $5"}
  ${query.categoryIds ? "AND category.id = ANY($7::text[])" : ""}
  ORDER BY category.id LIMIT $6`,
         [
@@ -800,27 +811,27 @@ export class PostgresDdtRepository implements DdtRepository {
                 COUNT(*) FILTER (WHERE LEFT(created_at, 10) = LEFT($4, 10))::text AS imported_today,
                 COUNT(*) FILTER (WHERE LEFT(updated_at, 10) = LEFT($4, 10)
                                   AND updated_at <> created_at)::text AS updated_today
-         FROM ddt_cases WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3`,
+         FROM ddt_cases WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3${ddtCaseKindFilter(scope)}`,
         [...scopeValues(scope), today],
       ),
       this.handle.pool.query<{ value: string }>(
         `SELECT COUNT(*)::text AS value FROM ddt_import_files f
          JOIN ddt_import_jobs j ON j.id = f.job_id
          WHERE j.project_id = $1 AND j.project_version_id = $2 AND j.test_stage_id = $3
-           AND f.status = 'succeeded'`,
+           ${ddtImportKindFilter(scope, "j.")} AND f.status = 'succeeded'`,
         scopeValues(scope),
       ),
       this.listGroups(scope, "", 8),
       this.handle.pool.query<{ date: string; count: string }>(
         `SELECT LEFT(created_at, 10) AS date, COUNT(*)::text AS count
          FROM ddt_cases
-         WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3
+         WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3${ddtCaseKindFilter(scope)}
            AND created_at >= $4
          GROUP BY LEFT(created_at, 10) ORDER BY date`,
         [...scopeValues(scope), since],
       ),
       this.handle.pool.query<DdtExecutionDayRow>(
-        ddtExecutionTimelineSql((index) => `$${index}`),
+        ddtExecutionTimelineSql((index) => `$${index}`, scope),
         [...scopeValues(scope), ...scopeValues(scope), scope.projectId, since, generatedAt],
       ),
     ]);
@@ -913,7 +924,7 @@ export class PostgresDdtRepository implements DdtRepository {
           revision: number;
         }>(
           `SELECT id, case_id, data_json, revision FROM ddt_cases
-           WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3
+           WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3${ddtCaseKindFilter(record.scope)}
              AND case_id_normalized = $4 FOR UPDATE`,
           [...scopeValues(record.scope), normalize(record.caseId)],
         );
@@ -921,6 +932,8 @@ export class PostgresDdtRepository implements DdtRepository {
         if (!current) throw new DomainError("DDT_CASE_NOT_FOUND", "指定的 DDT 用例不存在。");
         if (current.revision !== record.expectedRevision) revisionConflict();
         const before = parseCaseData(current.data_json);
+        if (ddtKindOf(before) !== ddtKindOf(record.nextData))
+          throw ddtCaseKindConflict(record.caseId);
         const nextCaseId = String(ddtCaseCell(record.nextData, "CaseID"));
         const nextSrNum = String(ddtCaseCell(record.nextData, "srNum"));
         const duplicate = await client.query(
@@ -944,7 +957,7 @@ export class PostgresDdtRepository implements DdtRepository {
             normalize(nextCaseId),
             nextSrNum,
             normalize(nextSrNum),
-            isDdtJourney(record.nextData) ? "journey" : "standard",
+            ddtKindOf(record.nextData),
             JSON.stringify(record.nextData),
             record.actorId ?? null,
             record.updatedAt,
@@ -1015,11 +1028,11 @@ export class PostgresDdtRepository implements DdtRepository {
         : "";
     const [totals, groups] = await Promise.all([
       this.handle.pool.query<DdtRecycleTotalsRow>(
-        `SELECT COUNT(*) AS total_cases, COUNT(DISTINCT sr_num_normalized) AS total_groups FROM ddt_deleted_cases WHERE project_id=$1 AND project_version_id=$2 AND test_stage_id=$3`,
+        `SELECT COUNT(*) AS total_cases, COUNT(DISTINCT sr_num_normalized) AS total_groups FROM ddt_deleted_cases WHERE project_id=$1 AND project_version_id=$2 AND test_stage_id=$3${ddtCaseKindFilter(input)}`,
         scopeValues(input),
       ),
       this.handle.pool.query<DdtRecycleGroupRow>(
-        `SELECT MIN(sr_num COLLATE "C") AS sr_num, sr_num_normalized, COUNT(*) AS case_count FROM ddt_deleted_cases WHERE project_id=$1 AND project_version_id=$2 AND test_stage_id=$3 ${cursor} GROUP BY sr_num_normalized ORDER BY sr_num_normalized COLLATE "C" LIMIT $${values.push(input.limit + 1)}`,
+        `SELECT MIN(sr_num COLLATE "C") AS sr_num, sr_num_normalized, COUNT(*) AS case_count FROM ddt_deleted_cases WHERE project_id=$1 AND project_version_id=$2 AND test_stage_id=$3${ddtCaseKindFilter(input)} ${cursor} GROUP BY sr_num_normalized ORDER BY sr_num_normalized COLLATE "C" LIMIT $${values.push(input.limit + 1)}`,
         values,
       ),
     ]);
@@ -1054,7 +1067,7 @@ export class PostgresDdtRepository implements DdtRepository {
     await transaction(this.handle, async (client) => {
       const result = await client.query<DeletedCaseRow>(
         `SELECT * FROM ddt_deleted_cases WHERE id = $1 AND project_id = $2
-         AND project_version_id = $3 AND test_stage_id = $4 FOR UPDATE`,
+         AND project_version_id = $3 AND test_stage_id = $4${ddtCaseKindFilter(input.scope)} FOR UPDATE`,
         [input.recycleId, ...scopeValues(input.scope)],
       );
       const row = result.rows[0];
@@ -1105,7 +1118,7 @@ export class PostgresDdtRepository implements DdtRepository {
     const result = await retryPostgresWrite(() =>
       this.handle.pool.query(
         `DELETE FROM ddt_deleted_cases WHERE id = $1 AND project_id = $2
-       AND project_version_id = $3 AND test_stage_id = $4`,
+       AND project_version_id = $3 AND test_stage_id = $4${ddtCaseKindFilter(scope)}`,
         [recycleId, ...scopeValues(scope)],
       ),
     );
@@ -1117,11 +1130,11 @@ export class PostgresDdtRepository implements DdtRepository {
     return transaction(this.handle, async (client) => {
       const values = [...scopeValues(input), input.deletedBefore];
       const removed = await client.query(
-        `WITH candidates AS (SELECT id FROM ddt_deleted_cases WHERE project_id=$1 AND project_version_id=$2 AND test_stage_id=$3 AND deleted_at <= $4 ORDER BY deleted_at,id LIMIT $5 FOR UPDATE SKIP LOCKED) DELETE FROM ddt_deleted_cases AS deleted USING candidates WHERE deleted.id=candidates.id RETURNING deleted.id`,
+        `WITH candidates AS (SELECT id FROM ddt_deleted_cases WHERE project_id=$1 AND project_version_id=$2 AND test_stage_id=$3${ddtCaseKindFilter(input)} AND deleted_at <= $4 ORDER BY deleted_at,id LIMIT $5 FOR UPDATE SKIP LOCKED) DELETE FROM ddt_deleted_cases AS deleted USING candidates WHERE deleted.id=candidates.id RETURNING deleted.id`,
         [...values, DDT_RECYCLE_PURGE_PAGE_SIZE],
       );
       const remaining = await client.query(
-        `SELECT 1 FROM ddt_deleted_cases WHERE project_id=$1 AND project_version_id=$2 AND test_stage_id=$3 AND deleted_at <= $4 LIMIT 1`,
+        `SELECT 1 FROM ddt_deleted_cases WHERE project_id=$1 AND project_version_id=$2 AND test_stage_id=$3${ddtCaseKindFilter(input)} AND deleted_at <= $4 LIMIT 1`,
         values,
       );
       return { deletedCount: removed.rowCount ?? 0, hasMore: remaining.rows.length > 0 };
@@ -1160,7 +1173,7 @@ export class PostgresDdtRepository implements DdtRepository {
   async listTemplates(scope: DdtScope): Promise<DdtCaseTemplate[]> {
     await this.ready();
     const result = await this.handle.pool.query<TemplateRow>(
-      `${templateSelect()} WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3
+      `${templateSelect()} WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND case_kind = ${ddtConfigurationKindSql(scope)}
        ORDER BY sr_num_normalized`,
       scopeValues(scope),
     );
@@ -1170,7 +1183,7 @@ export class PostgresDdtRepository implements DdtRepository {
   async getTemplateForSrNum(scope: DdtScope, srNum: string) {
     await this.ready();
     const result = await this.handle.pool.query<TemplateRow>(
-      `${templateSelect()} WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3
+      `${templateSelect()} WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3 AND case_kind = ${ddtConfigurationKindSql(scope)}
        AND sr_num_normalized = $4 LIMIT 1`,
       [...scopeValues(scope), normalize(srNum)],
     );
@@ -1186,7 +1199,7 @@ export class PostgresDdtRepository implements DdtRepository {
            description = $4, rules_json = $5, revision = revision + 1,
            updated_by = $6, updated_at = $7
          WHERE id = $8 AND project_id = $9 AND project_version_id = $10
-           AND test_stage_id = $11 AND revision = $12`,
+           AND test_stage_id = $11 AND case_kind = ${ddtConfigurationKindSql(record)} AND revision = $12`,
           [
             record.srNum,
             normalize(record.srNum),
@@ -1211,8 +1224,8 @@ export class PostgresDdtRepository implements DdtRepository {
         this.handle.pool.query(
           `INSERT INTO ddt_case_templates
          (id, project_id, project_version_id, test_stage_id, sr_num, sr_num_normalized,
-          name, description, rules_json, revision, created_by, updated_by, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,1,$10,$10,$11,$11)`,
+          name, description, rules_json, revision, created_by, updated_by, created_at, updated_at, case_kind)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,1,$10,$10,$11,$11, ${ddtConfigurationKindSql(record)})`,
           [
             record.id,
             ...scopeValues(record),
@@ -1237,7 +1250,7 @@ export class PostgresDdtRepository implements DdtRepository {
     const result = await retryPostgresWrite(() =>
       this.handle.pool.query(
         `DELETE FROM ddt_case_templates WHERE id = $1 AND project_id = $2
-       AND project_version_id = $3 AND test_stage_id = $4 AND revision = $5`,
+       AND project_version_id = $3 AND test_stage_id = $4 AND case_kind = ${ddtConfigurationKindSql(scope)} AND revision = $5`,
         [templateId, ...scopeValues(scope), expectedRevision],
       ),
     );
@@ -1253,8 +1266,8 @@ export class PostgresDdtRepository implements DdtRepository {
          (id, project_id, project_version_id, test_stage_id, status, uploads_json,
           progress_percent, total_files, valid_files, total_rows, inserted_count,
           updated_count, unchanged_count, skipped_count, failed_files, requested_by,
-          created_at, updated_at, debug_owner_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+          created_at, updated_at, debug_owner_id, case_kind)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
         [
           job.id,
           ...scopeValues(job),
@@ -1273,6 +1286,7 @@ export class PostgresDdtRepository implements DdtRepository {
           job.createdAt,
           job.updatedAt,
           job.debugOwnerId ?? null,
+          job.caseKind ?? null,
         ],
       );
       for (const file of input.files) {
@@ -1434,7 +1448,7 @@ export class PostgresDdtRepository implements DdtRepository {
     const cursor = input.cursor ? `AND id < $${values.push(input.cursor)}` : "";
     const result = await this.handle.pool.query<ImportJobRow>(
       `SELECT * FROM ddt_import_jobs WHERE debug_owner_id IS NULL AND project_id = $1 AND project_version_id = $2
-       AND test_stage_id = $3 ${cursor} ORDER BY id DESC LIMIT $${values.push(input.limit + 1)}`,
+       AND test_stage_id = $3${ddtImportKindFilter(input)} ${cursor} ORDER BY id DESC LIMIT $${values.push(input.limit + 1)}`,
       values,
     );
     const items = await Promise.all(
@@ -1450,7 +1464,7 @@ export class PostgresDdtRepository implements DdtRepository {
     const cursor = input.cursor ? `AND id < $${values.push(input.cursor)}` : "";
     const result = await this.handle.pool.query<DdtImportJobSummaryRow>(
       `SELECT ${ddtImportJobSummaryColumns} FROM ddt_import_jobs
-       WHERE debug_owner_id IS NULL AND project_id = $1 AND project_version_id = $2 AND test_stage_id = $3
+       WHERE debug_owner_id IS NULL AND project_id = $1 AND project_version_id = $2 AND test_stage_id = $3${ddtImportKindFilter(input)}
        ${cursor} ORDER BY id DESC LIMIT $${values.push(input.limit + 1)}`,
       values,
     );
@@ -1464,7 +1478,7 @@ export class PostgresDdtRepository implements DdtRepository {
     const result = await this.handle.pool.query<DdtImportJobSummaryRow>(
       `SELECT ${ddtImportJobSummaryColumns} FROM ddt_import_jobs
        WHERE id = $1 AND debug_owner_id IS NULL
-         AND project_id = $2 AND project_version_id = $3 AND test_stage_id = $4`,
+         AND project_id = $2 AND project_version_id = $3 AND test_stage_id = $4${ddtImportKindFilter(input)}`,
       [input.jobId, ...scopeValues(input)],
     );
     return result.rows[0] ? mapDdtImportJobSummary(result.rows[0]) : null;
@@ -1479,7 +1493,7 @@ export class PostgresDdtRepository implements DdtRepository {
     const result = await this.handle.pool.query<DdtImportFileSummaryRow>(
       `SELECT f.* FROM ddt_import_files f WHERE f.job_id = $1
        AND EXISTS (SELECT 1 FROM ddt_import_jobs j WHERE j.id = f.job_id AND j.debug_owner_id IS NULL
-         AND j.project_id = $2 AND j.project_version_id = $3 AND j.test_stage_id = $4)
+         AND j.project_id = $2 AND j.project_version_id = $3 AND j.test_stage_id = $4${ddtImportKindFilter(input, "j.")})
        ${cursor} ORDER BY f.created_at, f.id LIMIT $${values.push(input.limit)}`,
       values,
     );
@@ -1610,6 +1624,9 @@ export class PostgresDdtRepository implements DdtRepository {
         );
       for (const { row, index, normalizedCaseId } of orderedRows) {
         const caseData = readDdtImportedRow(row);
+        const kind = ddtKindOf(caseData);
+        if (input.scope.caseKind && kind !== input.scope.caseKind)
+          throw ddtCaseKindConflict(row.caseId);
         const inserted = await client.query(
           `INSERT INTO ddt_cases
              (id, project_id, project_version_id, test_stage_id, case_id, case_id_normalized,
@@ -1625,7 +1642,7 @@ export class PostgresDdtRepository implements DdtRepository {
             normalizedCaseId,
             row.srNum,
             normalize(row.srNum),
-            isDdtJourney(caseData) ? "journey" : "standard",
+            kind,
             JSON.stringify(caseData),
             input.fileId,
             input.sourceName,
@@ -1650,6 +1667,7 @@ export class PostgresDdtRepository implements DdtRepository {
               "用例在导入期间被删除，请重新预览后导入。",
             );
           const before = parseCaseData(existing.data_json);
+          if (ddtKindOf(before) !== kind) throw ddtCaseKindConflict(row.caseId);
           if (JSON.stringify(before) === JSON.stringify(caseData)) {
             result.unchangedCount += 1;
             outcome = "unchanged";
@@ -1667,7 +1685,7 @@ export class PostgresDdtRepository implements DdtRepository {
                 row.caseId,
                 row.srNum,
                 normalize(row.srNum),
-                isDdtJourney(caseData) ? "journey" : "standard",
+                kind,
                 JSON.stringify(caseData),
                 input.fileId,
                 input.sourceName,
@@ -1752,6 +1770,7 @@ export class PostgresDdtRepository implements DdtRepository {
       projectId: row.project_id,
       projectVersionId: row.project_version_id,
       testStageId: row.test_stage_id,
+      ...(row.case_kind ? { caseKind: row.case_kind } : {}),
       status: row.status,
       ...(row.conflict_strategy ? { conflictStrategy: row.conflict_strategy } : {}),
       ...(row.overwrite_reason ? { overwriteReason: row.overwrite_reason } : {}),
@@ -1854,6 +1873,7 @@ type ImportFileRow = {
 };
 
 type ImportJobRow = {
+  case_kind: DdtScope["caseKind"] | null;
   debug_owner_id: string | null;
   id: string;
   project_id: string;
@@ -1943,7 +1963,7 @@ const caseSelect = `SELECT id, project_id, project_version_id, test_stage_id, ca
 
 async function getCaseWith(executor: PgExecutor, scope: DdtScope, caseId: string) {
   const result = await executor.query<DdtCaseRow>(
-    `${caseSelect} WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3
+    `${caseSelect} WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3${ddtCaseKindFilter(scope)}
      AND case_id_normalized = $4 LIMIT 1`,
     [...scopeValues(scope), normalize(caseId)],
   );
@@ -1980,7 +2000,7 @@ async function getCasesWith(
     RELATIONAL_ID_QUERY_BATCH_SIZE,
   )) {
     const result = await executor.query<DdtCaseRow>(
-      `${caseSelect} WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3
+      `${caseSelect} WHERE project_id = $1 AND project_version_id = $2 AND test_stage_id = $3${ddtCaseKindFilter(scope)}
        AND case_id_normalized = ANY($4::text[]) ORDER BY case_id_normalized ${lock ? "FOR UPDATE" : ""}`,
       [...scopeValues(scope), ids],
     );
@@ -2222,6 +2242,7 @@ class PgWhereBuilder {
     this.add("project_id =", scope.projectId);
     this.add("project_version_id =", scope.projectVersionId);
     this.add("test_stage_id =", scope.testStageId);
+    if (scope.caseKind) this.add("case_kind =", scope.caseKind);
   }
 
   get sql(): string {
@@ -2254,13 +2275,16 @@ class PgWhereBuilder {
     );
   }
 
-  addFilter(filter: DdtCaseListQuery["filters"][number]): void {
+  addFilter(filter: DdtCaseListQuery["filters"][number], scope: DdtScope): void {
+    const location = scope.caseKind === "journey" && ddtJourneyFieldLocation(filter.field);
     const expression =
       filter.field === "CaseID"
         ? "case_id"
         : filter.field === "srNum"
           ? "sr_num"
-          : `data_json::jsonb ->> ${this.value(filter.field)}`;
+          : location
+            ? `data_json::jsonb #>> ${this.value([DDT_JOURNEY_FIELD, location.step, location.field])}::text[]`
+            : `data_json::jsonb ->> ${this.value(filter.field)}`;
     if (filter.operator === "exists") {
       this.raw(`${expression} IS NOT NULL`);
       return;

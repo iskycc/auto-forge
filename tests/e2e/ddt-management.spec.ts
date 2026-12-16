@@ -18,6 +18,7 @@ import {
   buildExportWorkbook,
   parseSpreadsheet,
   parseSrTagSpreadsheet,
+  readSpreadsheetWorkbook,
 } from "../../packages/ddt-import/src";
 import { buildClassFile } from "../../packages/testng-discovery/test/class-fixture";
 import { selectJarForInspection } from "./support/jar-import";
@@ -898,7 +899,7 @@ test("DDT import resolves duplicate column names before background import", asyn
   const hierarchy = await createHierarchy(page);
   await selectProjectContext(page, hierarchy.projectId, hierarchy.versionId, hierarchy.stageId);
   await page.goto("/cases?tab=testng");
-  await page.getByRole("link", { name: "DDT 管理" }).click();
+  await page.getByRole("link", { name: "DDT 用例", exact: true }).click();
 
   await page.getByRole("button", { name: "导入表格" }).click();
   const importDialog = page.getByRole("dialog", { name: "导入 DDT 用例" });
@@ -1955,14 +1956,17 @@ test("DDT workspace imports, edits, validates and recovers version-scoped cases"
     }
   };
   page.on("request", observeCasePageReload);
-  await page.getByRole("link", { name: "DDT 管理" }).click();
+  await page.getByRole("link", { name: "DDT 用例", exact: true }).click();
   await expect(page.getByText("CaseID 在当前项目版本与测试阶段内唯一")).toBeVisible();
-  await page.getByRole("link", { name: "TestNG 用例" }).click();
+  await page.getByRole("link", { name: "普通用例", exact: true }).click();
   await expect(testngSearch).toHaveValue(executionClassName);
-  await page.getByRole("link", { name: "DDT 管理" }).click();
+  await page.getByRole("link", { name: "DDT 用例", exact: true }).click();
   page.off("request", observeCasePageReload);
   expect(casePageDocumentRequests).toEqual([]);
-  await expect(page.getByRole("link", { name: "DDT 管理" })).toHaveClass(/(?:^|\s)active(?:\s|$)/u);
+  await expect(page).toHaveURL(/tab=ddt(?:&|$)/u);
+  await expect(page.getByRole("link", { name: "DDT 用例", exact: true })).toHaveClass(
+    /(?:^|\s)active(?:\s|$)/u,
+  );
   await expect(page.getByText("CaseID 在当前项目版本与测试阶段内唯一")).toBeVisible();
 
   await page.getByRole("button", { name: "导入表格" }).click();
@@ -1977,18 +1981,7 @@ test("DDT workspace imports, edits, validates and recovers version-scoped cases"
     {
       CaseID: `ORDER-${hierarchy.suffix}`,
       srNum: "ORDER",
-      用户旅程: {
-        step1: {
-          CaseID: `ORDER-${hierarchy.suffix}`,
-          srNum: "ORDER",
-          action: "create",
-        },
-        step2: {
-          CaseID: `ORDER-${hierarchy.suffix}`,
-          srNum: "ORDER",
-          action: "pay",
-        },
-      },
+      action: "pay",
     },
   ]);
   const workbookFile = {
@@ -2024,7 +2017,6 @@ test("DDT workspace imports, edits, validates and recovers version-scoped cases"
   await expect(
     page.getByRole("button", { name: `LOGIN-${hierarchy.suffix}`, exact: true }),
   ).toBeVisible();
-  await expect(page.getByText("用户旅程", { exact: true })).toBeVisible();
 
   const orderCaseId = `ORDER-${hierarchy.suffix}`;
   await associateDdtSr(page, "ORDER", executionClassName);
@@ -2080,8 +2072,8 @@ test("DDT workspace imports, edits, validates and recovers version-scoped cases"
   });
   await page.goto(`/case-suites/${encodeURIComponent(suite.id)}`);
   // Task membership uses a background snapshot; resource protection may defer its refresh.
-  await expect(page.getByText("普通用例", { exact: true })).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText("DDT 用例", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "普通用例树" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("region", { name: "DDT 用例树" })).toBeVisible();
   await page.getByText("com.example", { exact: true }).click();
   await page.getByText("SR · ORDER", { exact: true }).click();
   await expect(page.getByText(orderCaseId, { exact: true })).toBeVisible();
@@ -2152,7 +2144,6 @@ test("DDT workspace imports, edits, validates and recovers version-scoped cases"
   await page.unroute(ddtCaseMutationUrl);
   await page.getByRole("button", { name: orderCaseId, exact: true }).click();
   await expect(caseDetail.getByRole("heading", { name: orderCaseId, exact: true })).toBeVisible();
-  await caseDetail.getByRole("tab", { name: "step2", exact: true }).click();
   await expect(caseDetail.locator(".ddt-field-card", { hasText: "action" })).toContainText("pay");
   await caseDetail.getByRole("button", { name: "编辑字段 action", exact: true }).click();
   await caseDetail.getByLabel("action 的值").fill("paid");
@@ -2164,21 +2155,16 @@ test("DDT workspace imports, edits, validates and recovers version-scoped cases"
   await expect(
     caseDetail.getByRole("button", { name: "编辑字段 srNum", exact: true }),
   ).toBeEnabled();
-  const journey = await browserJson<{
-    data: { srNum: string; 用户旅程: Record<string, { srNum: string; action: string }> };
-  }>(page, ddtPath(hierarchy, `cases/${encodeURIComponent(orderCaseId)}`));
-  expect(journey.body.data).toMatchObject({
-    srNum: "ORDER-UPDATED",
-    用户旅程: {
-      step1: { srNum: "ORDER-UPDATED", action: "create" },
-      step2: { srNum: "ORDER-UPDATED", action: "paid" },
-    },
-  });
+  const savedOrder = await browserJson<{ data: { srNum: string; action: string } }>(
+    page,
+    ddtPath(hierarchy, `cases/${encodeURIComponent(orderCaseId)}`),
+  );
+  expect(savedOrder.body.data).toMatchObject({ srNum: "ORDER-UPDATED", action: "paid" });
   for (const width of [1024, 1536]) {
     await page.setViewportSize({ width, height: width === 1024 ? 768 : 1024 });
     await page.locator(".ddt-case-browser").scrollIntoViewIfNeeded();
     await expectUiIntegrity(page);
-    await captureDdtUi(page, `ddt-case-workspace-journey-${width}`);
+    await captureDdtUi(page, `ddt-case-workspace-fields-${width}`);
     const navigation = await page.locator(".ddt-case-navigation").boundingBox();
     const detail = await caseDetail.boundingBox();
     expect(navigation!.x + navigation!.width).toBeLessThanOrEqual(detail!.x);
@@ -3002,13 +2988,13 @@ async function expectResponsiveDdtSidebar(page: Page): Promise<void> {
   await expect.poll(sidebarWidth).toBe(beforeDrag);
   await page
     .getByRole("navigation", { name: "用例类型" })
-    .getByRole("link", { name: "TestNG 用例" })
+    .getByRole("link", { name: "普通用例", exact: true })
     .click();
   await expect(workspace).toBeHidden();
   await page.setViewportSize({ width: 1024, height: 768 });
   await page
     .getByRole("navigation", { name: "用例类型" })
-    .getByRole("link", { name: "DDT 管理" })
+    .getByRole("link", { name: "DDT 用例", exact: true })
     .click();
   await expect(workspace).toBeVisible();
   await expect.poll(async () => (await navigation.boundingBox())!.width).toBe(sizes[0]!.width);
@@ -3811,6 +3797,334 @@ test("public logs rerun failed Chinese DDT cases and their manual reruns without
   }
 });
 
+test("personal debug imports a journey without adding it to the formal catalog", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await ensureAdministrator(page);
+  const hierarchy = await createHierarchy(page);
+  await selectProjectContext(page, hierarchy.projectId, hierarchy.versionId, hierarchy.stageId);
+  await page.goto("/case-debug?tab=ddt");
+  await page.getByRole("button", { name: "导入用户旅程", exact: true }).click();
+  const importer = page.getByRole("dialog", { name: "导入 DDT 用户旅程用例", exact: true });
+  const caseId = "个人付款旅程";
+  await importer.locator('input[type="file"]').setInputFiles({
+    name: `${caseId}.xlsx`,
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: buildExportWorkbook([{ STEP1_action: "提交付款", STEP2_action: "查询回执" }]),
+  });
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await expectUiIntegrity(page);
+    await captureDdtUi(page, `journey-personal-import-${width}`);
+  }
+  await importer.getByRole("button", { name: "开始预检", exact: true }).click();
+  await importer.getByRole("button", { name: "确认并后台导入", exact: true }).click();
+  await expect(page.getByLabel("调试表格导入进度")).toContainText("导入完成", {
+    timeout: 30_000,
+  });
+
+  const formalPath = `${ddtPath(hierarchy, `cases/${encodeURIComponent(caseId)}`)}&caseKind=journey`;
+  const personal = await browserJson(
+    page,
+    formalPath.replace("/api/v1/ddt/", "/api/v1/case-debug/ddt/"),
+  );
+  expect(personal.status).toBe(200);
+  expect(personal.body).toMatchObject({ caseId, kind: "journey" });
+  expect((await browserJson(page, formalPath)).status).toBe(404);
+});
+
+test("DDT journeys use dedicated import, steps and execution classes", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(180_000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await ensureAdministrator(page);
+  const hierarchy = await createHierarchy(page);
+  await selectProjectContext(page, hierarchy.projectId, hierarchy.versionId, hierarchy.stageId);
+  const standardId = "DDT-付款";
+  const journeyId = "付款到回执";
+  const srNum = "PAYMENT";
+  const standardClass = "com.example.ddt.PaymentTest";
+  const journeyClass = "com.example.journey.PaymentJourneyTest";
+  const standardDefinition = await importExecutionClass(page, hierarchy, standardClass);
+  await importExecutionClass(page, hierarchy, journeyClass);
+  const suite = await createDdtSuite(page, hierarchy, standardDefinition.id);
+  await importDdtApiFixture(page, hierarchy, standardId, 1, [
+    { CaseID: standardId, srNum, amount: 42 },
+  ]);
+
+  await page.goto("/cases?tab=ddt&ddtView=cases");
+  const nav = page.getByRole("navigation", { name: "用例类型" });
+  await expect(nav.getByRole("tab")).toHaveCount(3);
+  await expect(nav.getByRole("link", { name: "普通用例", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: standardId, exact: true })).toBeVisible();
+  await associateDdtSr(page, srNum, standardClass);
+  await nav.getByRole("link", { name: "DDT 用户旅程用例", exact: true }).click();
+  await expect(page).toHaveURL(/tab=ddt-journey/u);
+  await expect(page.getByRole("button", { name: standardId, exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "导入表格", exact: true }).click();
+  const importer = page.getByRole("dialog", { name: "导入 DDT 用户旅程用例" });
+  const journeyFile = {
+    name: `${journeyId}.xlsx`,
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: buildExportWorkbook([
+      {
+        CaseID: "use-the-file-name",
+        srNum,
+        owner: "回归测试",
+        STEP1_action: "提交付款",
+        STEP2_action: "查询回执",
+        STEP2_expected: "付款完成",
+        STEP3_action: "核对记录",
+      },
+    ]),
+  };
+  await importer.locator('input[type="file"]').setInputFiles(journeyFile);
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await expectUiIntegrity(page);
+    await captureDdtUi(page, `journey-import-${width}`);
+  }
+  await importer.getByRole("button", { name: "开始预检" }).click();
+  await importer.getByRole("button", { name: "确认并后台导入" }).click();
+  await expect(page.locator(".ddt-status.succeeded").first()).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("tab", { name: "用例", exact: true }).click();
+  await expect(page.getByRole("button", { name: journeyId, exact: true })).toBeVisible();
+  const detail = page.getByRole("region", { name: "DDT 用例详情", exact: true });
+  await page.getByRole("button", { name: journeyId, exact: true }).click();
+  await expect(detail.getByText("提交付款", { exact: true })).toBeVisible();
+  await detail.getByRole("tab", { name: "STEP2", exact: true }).click();
+  await expect(detail.getByText("查询回执", { exact: true })).toBeVisible();
+  await expect(detail.getByText("提交付款", { exact: true })).toHaveCount(0);
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await expectUiIntegrity(page);
+    await detail.getByText("查询回执", { exact: true }).scrollIntoViewIfNeeded();
+    await captureDdtUi(page, `journey-step-details-${width}`);
+  }
+  await detail.getByRole("tab", { name: "共享字段", exact: true }).click();
+  await expect(detail.getByText("回归测试", { exact: true })).toBeVisible();
+
+  const journeyPath = (path: string) => `${ddtPath(hierarchy, path)}&caseKind=journey`;
+  const standardPath = (path: string) => `${ddtPath(hierarchy, path)}&caseKind=standard`;
+  const range = await browserJson<{ revision: number; items: unknown[] }>(
+    page,
+    journeyPath("execution-range"),
+  );
+  expect(range.body.items).toEqual([]);
+  const rejected = await browserJson(page, journeyPath("execution-range"), {
+    method: "POST",
+    body: {
+      caseDefinitionId: standardDefinition.id,
+      className: standardClass,
+      included: true,
+      expectedRevision: range.body.revision,
+    },
+  });
+  expect(rejected.status).toBeGreaterThanOrEqual(400);
+  await associateDdtSr(page, srNum, journeyClass, "journey");
+  const duplicate = await page.request.post(standardPath("imports/preview"), {
+    headers: { origin: new URL(page.url()).origin },
+    multipart: {
+      files: {
+        ...journeyFile,
+        buffer: buildExportWorkbook([{ CaseID: journeyId, srNum, owner: "另一个用例" }]),
+      },
+    },
+  });
+  expect(duplicate.status()).toBe(201);
+  expect(await duplicate.json()).toMatchObject({
+    validFiles: 0,
+    files: [{ errorSummary: expect.stringContaining("已用于另一种 DDT 用例") }],
+  });
+  const list = async (path: string) =>
+    (await browserJson<{ items: unknown[] }>(page, path)).body.items;
+  expect(await list(standardPath("cases"))).toEqual([
+    expect.objectContaining({
+      caseId: standardId,
+      kind: "standard",
+      executionClass: expect.objectContaining({ className: standardClass }),
+    }),
+  ]);
+  expect(await list(journeyPath("cases"))).toEqual([
+    expect.objectContaining({
+      caseId: journeyId,
+      kind: "journey",
+      executionClass: expect.objectContaining({ className: journeyClass }),
+    }),
+  ]);
+  const publicData = await request.get(
+    `/api/v1/public/ddt/projects/${hierarchy.projectId}/versions/${hierarchy.versionId}/stages/${hierarchy.stageId}/case?${new URLSearchParams({ caseId: journeyId })}`,
+  );
+  expect(publicData.status()).toBe(200);
+  expect(await publicData.json()).toMatchObject({
+    CaseID: journeyId,
+    CaseName: journeyId,
+    用户旅程: {
+      step1: { action: "提交付款" },
+      step2: { action: "查询回执" },
+      step3: { action: "核对记录" },
+    },
+  });
+
+  const exported = await page.request.get(journeyPath("export"));
+  expect(exported.status()).toBe(200);
+  expect(exported.headers()["content-type"]).toBe("application/zip");
+  const entries = unzipSync(await exported.body());
+  expect(Object.keys(entries)).toEqual([journeyFile.name]);
+  const exportedFile = Buffer.from(entries[journeyFile.name]!);
+  const workbook = await readExportedWorkbook(exportedFile);
+  expect(readSpreadsheetWorkbook(exportedFile, journeyFile.name).SheetNames).toEqual(["data"]);
+  expect(workbook.worksheets[0]!.rowCount).toBe(2);
+  expect(
+    parseSpreadsheet(exportedFile, journeyFile.name, [], {
+      caseKind: "journey",
+    }).rows,
+  ).toEqual([await publicData.json()]);
+
+  const scope = new URLSearchParams({
+    projectId: hierarchy.projectId,
+    projectVersionId: hierarchy.versionId,
+    testStageId: hierarchy.stageId,
+    caseId: journeyId,
+  });
+  await page.goto(`/cases/ddt?${scope}`);
+  await page.getByRole("button", { name: "查看旅程字段" }).click();
+  const fieldsDialog = page.getByRole("dialog", { name: "用户旅程用例数据" });
+  await expect(fieldsDialog).toContainText("提交付款");
+  await fieldsDialog.getByRole("combobox", { name: "用户旅程步骤" }).click();
+  await page.getByRole("option", { name: "STEP3", exact: true }).click();
+  await expect(fieldsDialog).toContainText("核对记录");
+  await expect(fieldsDialog).not.toContainText("提交付款");
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await expectUiIntegrity(page);
+    await captureDdtUi(page, `journey-full-detail-${width}`);
+  }
+  await page.keyboard.press("Escape");
+  await page.getByRole("link", { name: "返回用户旅程用例" }).click();
+  await expect(page).toHaveURL(/tab=ddt-journey/u);
+
+  const membership = await browserJson(page, `/api/v1/case-suites/${suite.id}/ddt-cases`, {
+    method: "POST",
+    body: {
+      caseIds: [standardId, journeyId],
+      testStageId: hierarchy.stageId,
+      remark: "验证类型隔离",
+    },
+  });
+  expect(membership.status, JSON.stringify(membership.body)).toBe(200);
+  await page.goto(`/case-suites/${suite.id}`);
+  await expect(page.getByRole("link", { name: "添加用户旅程", exact: true })).toBeVisible();
+  const taskGroup = page.getByText(`SR · ${srNum}`, { exact: true });
+  await expect(taskGroup).toBeVisible({ timeout: 30_000 });
+  await taskGroup.click();
+  await expect(page.getByText("用户旅程用例", { exact: true })).toBeVisible({ timeout: 30_000 });
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await expectUiIntegrity(page);
+    await captureDdtUi(page, `journey-task-${width}`);
+  }
+  await uploadDdtTaskDependencies(page, hierarchy.projectId);
+  const runner = await registerDdtTaskRunner(page);
+  await configureTaskExecution(page, suite.id, runner.runnerId, {
+    concurrency: 4,
+    retryLimit: 0,
+    adapter: {
+      enabled: true,
+      suiteName: "DDT cases",
+      testName: "Journey",
+      environmentAddresses: ["127.0.0.1"],
+    },
+  });
+  const batch = await browserJson<{ id: string }>(page, "/api/v1/run-batches", {
+    method: "POST",
+    body: { suiteId: suite.id },
+  });
+  expect(batch.status, JSON.stringify(batch.body)).toBe(201);
+  const runnerHeaders = {
+    authorization: `Bearer ${runner.credential}`,
+    "x-autoforge-runner-id": runner.runnerId,
+  };
+  const classByCase = new Map<string, string>();
+  for (let index = 0; index < 3; index++) {
+    let claim: ClaimAssignmentsResponse["assignments"][number] | undefined;
+    await expect
+      .poll(
+        async () => {
+          const response = await page.request.post(
+            `/api/v1/runner-agents/${runner.runnerId}/claims`,
+            {
+              headers: runnerHeaders,
+              data: {
+                schemaVersion: 1,
+                requestId: randomUUID(),
+                availableSlots: 1,
+                labels: ["linux", "java", "testng"],
+                capabilities: ddtTaskCapabilities,
+                waitSeconds: 0,
+              },
+            },
+          );
+          expect(response.status()).toBe(200);
+          claim = ((await response.json()) as ClaimAssignmentsResponse).assignments[0];
+          return Boolean(claim);
+        },
+        { timeout: 20_000 },
+      )
+      .toBe(true);
+    const execution = claim!.assignment;
+    classByCase.set(
+      execution.executionSpec.adapter?.caseId ?? "TestNG",
+      execution.executionSpec.className,
+    );
+    const completed = await page.request.post(
+      `/api/v1/run-attempts/${execution.attemptId}/complete`,
+      {
+        headers: runnerHeaders,
+        data: {
+          schemaVersion: 1,
+          completionId: randomUUID(),
+          leaseToken: claim!.lease.token,
+          result: {
+            status: "succeeded",
+            resultCode: "TESTNG_SUCCEEDED",
+            summary: "Journey protocol acceptance",
+            durationMs: 12,
+            artifacts: [],
+          },
+        },
+      },
+    );
+    expect(completed.status()).toBe(200);
+  }
+  expect(classByCase).toEqual(
+    new Map([
+      [standardId, standardClass],
+      [journeyId, journeyClass],
+      ["TestNG", standardClass],
+    ]),
+  );
+  await expect
+    .poll(async () => {
+      return (await browserJson<{ status: string }>(page, `/api/v1/run-batches/${batch.body.id}`))
+        .body.status;
+    })
+    .toBe("succeeded");
+  await page.goto(`/run-batches/${batch.body.id}`);
+  await openExecutionCaseDetails(page);
+  await expect(page.getByRole("row", { name: new RegExp(journeyId, "u") })).toContainText(
+    "用户旅程用例",
+  );
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await expectUiIntegrity(page);
+    await captureDdtUi(page, `journey-batch-${width}`);
+  }
+});
+
 test("mixed and DDT-only tasks share execution and reject unbound members", async ({ page }) => {
   test.setTimeout(240_000);
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -4218,20 +4532,20 @@ test("DDT public API reads raw cases within URL scope and provides a responsive 
   ).toBe(401);
 
   const current = await browserJson<{ revision: number }>(page, managementPath);
-  const journey = {
+  const updatedData = {
     CaseID: caseId,
     srNum: "API-SR",
-    用户旅程: {
-      step1: { CaseID: caseId, srNum: "API-SR", amount: 12, enabled: false, note: null },
-      step2: { CaseID: caseId, srNum: "API-SR", Action: "确认支付" },
-    },
+    amount: 12,
+    enabled: false,
+    note: null,
+    Action: "确认支付",
   };
   const update = await browserJson(page, managementPath, {
     method: "PATCH",
-    body: { expectedRevision: current.body.revision, data: journey },
+    body: { expectedRevision: current.body.revision, data: updatedData },
   });
   expect(update.status).toBe(200);
-  expect(await (await request.get(publicUrl(hierarchy))).json()).toEqual(journey);
+  expect(await (await request.get(publicUrl(hierarchy))).json()).toEqual(updatedData);
 
   await selectProjectContext(page, hierarchy.projectId, hierarchy.versionId, hierarchy.stageId);
   const managementReads: string[] = [];
@@ -4253,7 +4567,7 @@ test("DDT public API reads raw cases within URL scope and provides a responsive 
   await api.getByLabel("CaseID", { exact: true }).fill(caseId);
   await api.getByRole("button", { name: "查询用例", exact: true }).click();
   await expect(api.getByRole("region", { name: "查询结果" })).toContainText("HTTP 200");
-  await expect(api.getByRole("region", { name: "查询结果" })).toContainText('"step2"');
+  await expect(api.getByRole("region", { name: "查询结果" })).toContainText('"Action"');
   await api.getByRole("button", { name: "复制查询参数形式地址" }).click();
   await expect(page.locator(".toast-viewport")).toContainText("已复制到剪贴板");
   await page.getByRole("button", { name: "关闭通知", exact: true }).last().click();
@@ -4309,7 +4623,7 @@ test("DDT public API reads raw cases within URL scope and provides a responsive 
   await page.goto("/cases?tab=ddt&ddtView=api");
   await expect(api.locator(".ddt-api-endpoint").first()).toContainText(publicBase(otherProject));
   // A previously copied address remains independent of the browser's selected scope.
-  expect(await (await request.get(publicUrl(hierarchy))).json()).toEqual(journey);
+  expect(await (await request.get(publicUrl(hierarchy))).json()).toEqual(updatedData);
 
   const deleted = await browserJson(page, managementPath, { method: "DELETE" });
   expect(deleted.status).toBe(200);
@@ -4324,7 +4638,154 @@ test("DDT public API reads raw cases within URL scope and provides a responsive 
     { method: "POST", body: {} },
   );
   expect(restored.status).toBe(200);
-  expect(await (await request.get(publicUrl(hierarchy))).json()).toEqual(journey);
+  expect(await (await request.get(publicUrl(hierarchy))).json()).toEqual(updatedData);
+});
+
+test("DDT public viewer opens scoped standard and journey fields without a session", async ({
+  page,
+  browser,
+}) => {
+  await ensureAdministrator(page);
+  const hierarchy = await createHierarchy(page);
+  const caseId = "支付确认 /?#%2F";
+  const caseName = "钱包支付与订单回执";
+  const longValue = `回执前缀${"字段内容".repeat(2_100)}回执末尾`;
+  await importDdtApiFixture(page, hierarchy, caseId, 0, [
+    {
+      CaseID: caseId,
+      CaseName: caseName,
+      srNum: "WALLET",
+      支付方式: "钱包余额",
+      期望结果: "支付成功，订单状态更新为已支付",
+      备注: "验证支付通知和订单回执\n核对金额及交易流水",
+      长响应: longValue,
+    },
+  ]);
+  const journeyId = "钱包付款旅程";
+  const origin = new URL(page.url()).origin;
+  const preview = await page.request.post(
+    `${ddtPath(hierarchy, "imports/preview")}&caseKind=journey`,
+    {
+      headers: { origin },
+      multipart: {
+        files: {
+          name: `${journeyId}.xlsx`,
+          mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          buffer: buildExportWorkbook([
+            { srNum: "WALLET", 场景: "结账与回执", STEP1_操作: "提交付款", STEP2_操作: "核对回执" },
+          ]),
+        },
+      },
+    },
+  );
+  expect(preview.status()).toBe(201);
+  const { id: jobId } = (await preview.json()) as { id: string };
+  const jobPath = ddtPath(hierarchy, `imports/${jobId}`);
+  const confirmation = await page.request.post(
+    `${ddtPath(hierarchy, `imports/${jobId}/confirm`)}&caseKind=journey`,
+    {
+      headers: { origin },
+      data: { conflictStrategy: "overwrite" },
+    },
+  );
+  expect(confirmation.status()).toBe(200);
+  await expect
+    .poll(async () => (await (await page.request.get(jobPath)).json()).status, { timeout: 30_000 })
+    .toBe("succeeded");
+
+  const base = `${origin}/api/v1/public/ddt/projects/${hierarchy.projectId}/versions/${hierarchy.versionId}/stages/${hierarchy.stageId}`;
+  const caseQuery = new URLSearchParams({ caseId });
+  const viewUrl = `${base}/case/view?${caseQuery}`;
+  await selectProjectContext(page, hierarchy.projectId, hierarchy.versionId, hierarchy.stageId);
+  await page.goto("/cases?tab=ddt&ddtView=api");
+  const api = page.getByRole("region", { name: "DDT 开放 API" });
+  await api.getByLabel("CaseID", { exact: true }).fill(caseId);
+  const viewerLink = api.getByRole("link", { name: "打开查看页" });
+  await expect(viewerLink).toHaveAttribute("href", viewUrl);
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await alignDdtSectionBelowTopbar(api.locator("form"));
+    await expectUiIntegrity(page);
+    await captureDdtUi(page, `ddt-open-api-view-entry-${width}`);
+  }
+  const popupReady = page.waitForEvent("popup");
+  await viewerLink.click();
+  const popup = await popupReady;
+  try {
+    await expect(popup.getByRole("heading", { name: caseName })).toBeVisible();
+    await expect(popup.getByRole("navigation", { name: "主导航" })).toHaveCount(0);
+  } finally {
+    await popup.close();
+  }
+
+  const anonymous = await browser.newContext({ reducedMotion: "reduce" });
+  try {
+    const view = await anonymous.newPage();
+    const response = await view.goto(viewUrl);
+    expect(response?.status()).toBe(200);
+    expect(response?.headers()["content-type"]).toContain("text/html");
+    expect(response?.headers()["cache-control"]).toContain("no-store");
+    expect(response?.headers()["content-security-policy"]).toContain("frame-ancestors 'none'");
+    await expect(view.getByRole("heading", { name: caseName })).toBeVisible();
+    await expect(view.getByRole("link", { name: "原始 JSON" })).toHaveAttribute(
+      "href",
+      `${new URL(base).pathname}/case?${caseQuery}`,
+    );
+    await expect(view.getByRole("link", { name: "使用说明" })).toHaveAttribute(
+      "href",
+      "/docs/ddt-cases#open-api-view",
+    );
+    const search = view.getByRole("textbox", { name: "搜索字段名" });
+    await search.fill("长响应");
+    const longRow = view.getByRole("row", { name: /长响应/u });
+    await expect(longRow).not.toContainText("回执末尾");
+    await longRow.getByRole("button", { name: /显示更多内容/u }).click();
+    await expect(longRow).toContainText("回执末尾");
+    await search.fill("期望结果");
+    await expect(view.getByRole("cell", { name: "支付成功，订单状态更新为已支付" })).toBeVisible();
+    await expect(view.getByRole("cell", { name: "支付方式" })).toHaveCount(0);
+    await search.clear();
+    await search.blur();
+    await view.mouse.move(1, 1);
+    for (const width of [1024, 1536]) {
+      await view.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      await expectUiIntegrity(view);
+      await captureDdtUi(view, `ddt-public-view-${width}`);
+    }
+
+    expect((await view.goto(`${base}/cases/${encodeURIComponent(caseId)}/view`))?.status()).toBe(
+      200,
+    );
+    await expect(view.getByRole("heading", { name: caseName })).toBeVisible();
+    await view.goto(`${base}/case/view?${new URLSearchParams({ caseId: journeyId })}`);
+    await expect(view.getByRole("heading", { name: journeyId })).toBeVisible();
+    await expect(view.getByRole("cell", { name: "提交付款" })).toBeVisible();
+    await view.getByRole("tab", { name: "STEP2" }).click();
+    await expect(view.getByRole("cell", { name: "核对回执" })).toBeVisible();
+    await expect(view.getByRole("cell", { name: "提交付款" })).toHaveCount(0);
+    for (const width of [1024, 1536]) {
+      await view.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      await expectUiIntegrity(view);
+      await captureDdtUi(view, `ddt-public-journey-${width}`);
+    }
+    await view.getByRole("tab", { name: "共享字段" }).click();
+    await expect(view.getByRole("cell", { name: "结账与回执" })).toBeVisible();
+    await view.getByRole("button", { name: "切换到深色模式" }).click();
+    await expect(view.locator("html")).toHaveAttribute("data-color-mode", "dark");
+    await expectUiIntegrity(view);
+    await captureDdtUi(view, "ddt-public-journey-dark-1536");
+
+    const wrongScopeUrl =
+      viewUrl.replace(`/stages/${hierarchy.stageId}/`, "/stages/unknown-stage/") +
+      `&testStageId=${hierarchy.stageId}`;
+    for (const invalidUrl of [`${base}/case/view`, wrongScopeUrl]) {
+      const unavailable = await view.goto(invalidUrl);
+      expect(unavailable?.headers()["content-type"]).toContain("text/html");
+      await expect(view.getByRole("heading", { name: "找不到 DDT 用例" })).toBeVisible();
+    }
+  } finally {
+    await anonymous.close();
+  }
 });
 
 async function alignDdtSectionBelowTopbar(section: Locator) {
@@ -4623,23 +5084,9 @@ test("DDT full-scope export merges column aliases and can be imported again", as
   const hierarchy = await createHierarchy(page);
   await importDdtApiFixture(page, hierarchy, "EXPORT-A", 0, [
     { CaseID: "EXPORT-A", srNum: "EXPORT", CaseName: "First", owner: "Alice" },
-    {
-      CaseID: "EXPORT-C",
-      srNum: "EXPORT",
-      用户旅程: {
-        step1: { CaseID: "EXPORT-C", srNum: "EXPORT", action: "create" },
-      },
-    },
   ]);
   await importDdtApiFixture(page, hierarchy, "EXPORT-B", 0, [
     { CaseID: "EXPORT-B", srNum: "EXPORT", casename: "Second", Owner: "Bob" },
-    {
-      CaseID: "EXPORT-D",
-      srNum: "EXPORT",
-      用户旅程: {
-        step1: { CaseID: "EXPORT-D", srNum: "EXPORT", Action: "cancel" },
-      },
-    },
   ]);
   await selectProjectContext(page, hierarchy.projectId, hierarchy.versionId, hierarchy.stageId);
   await page.goto("/cases?tab=ddt&ddtView=cases");
@@ -4649,32 +5096,10 @@ test("DDT full-scope export merges column aliases and can be imported again", as
   expect(await download.failure()).toBeNull();
   const content = await readFile((await download.path())!);
   const exported = parseSpreadsheet(content, download.suggestedFilename());
-  expect(exported.columns).toEqual([
-    "CaseID",
-    "srNum",
-    "CaseName",
-    "owner",
-    "step1.CaseID",
-    "step1.srNum",
-    "step1.action",
-  ]);
+  expect(exported.columns).toEqual(["CaseID", "srNum", "CaseName", "owner"]);
   const expectedRows = [
     { CaseID: "EXPORT-A", srNum: "EXPORT", CaseName: "First", owner: "Alice" },
     { CaseID: "EXPORT-B", srNum: "EXPORT", CaseName: "Second", owner: "Bob" },
-    {
-      CaseID: "EXPORT-C",
-      srNum: "EXPORT",
-      用户旅程: {
-        step1: { CaseID: "EXPORT-C", srNum: "EXPORT", action: "create" },
-      },
-    },
-    {
-      CaseID: "EXPORT-D",
-      srNum: "EXPORT",
-      用户旅程: {
-        step1: { CaseID: "EXPORT-D", srNum: "EXPORT", action: "cancel" },
-      },
-    },
   ];
   expect(exported.rows).toEqual(expectedRows);
 
@@ -4697,7 +5122,7 @@ test("DDT full-scope export merges column aliases and can be imported again", as
   });
   expect(preview.status()).toBe(201);
   const job = (await preview.json()) as { id: string; validFiles: number; totalRows: number };
-  expect(job).toMatchObject({ validFiles: 1, totalRows: 4 });
+  expect(job).toMatchObject({ validFiles: 1, totalRows: 2 });
   expect(
     (
       await page.request.post(ddtPath(target, `imports/${job.id}/confirm`), {
@@ -4770,25 +5195,14 @@ test("DDT advanced search submits explicitly, searches only values and handles s
       data: {
         ...rows[0],
         [longKey]: "开始".repeat(80) + "钱包支付" + "结束".repeat(100),
-        用户旅程: {
-          step1: {
-            CaseName: longCaseName,
-            nestedKey: "钱包确认",
-            KEY_ONLY: "different",
-            [longKey]: "开始".repeat(80) + "钱包支付" + "结束".repeat(100),
-          },
-          step2: {
-            description: "交易已确认",
-            enabled: false,
-            amount: 0,
-            optional: null,
-            longValue: "内容".repeat(5_000) + "正文终点",
-            ...Object.fromEntries(
-              Array.from({ length: 55 }, (_, index) => [`field${index}`, index]),
-            ),
-            tailMarker: "字段末尾",
-          },
-        },
+        CaseName: longCaseName,
+        nestedKey: "钱包确认",
+        enabled: false,
+        amount: 0,
+        optional: null,
+        longValue: "内容".repeat(5_000) + "正文终点",
+        ...Object.fromEntries(Array.from({ length: 55 }, (_, index) => [`field${index}`, index])),
+        tailMarker: "字段末尾",
       },
     },
   });
@@ -4833,7 +5247,7 @@ test("DDT advanced search submits explicitly, searches only values and handles s
   );
   await panel.getByRole("button", { name: "搜索", exact: true }).click();
   await expectSearchResultsAfterPriorityDeferral(panel, 20);
-  await expect(panel.locator("article").first()).toContainText("用户旅程 › step1 › nestedKey");
+  await expect(panel.locator("article").first()).toContainText("nestedKey");
   await expect(panel.locator("article").first()).toContainText(longKey);
   await expect(panel.locator("article").first().locator("header")).toContainText(
     `CaseName · ${longCaseName}`,
@@ -4984,7 +5398,7 @@ test("DDT advanced search submits explicitly, searches only values and handles s
   await panel.getByRole("button", { name: "搜索", exact: true }).click();
   await expect(panel.getByRole("alert")).toContainText("检索繁忙");
   await panel.getByRole("button", { name: "重试检索" }).click();
-  await expect(panel.locator("article")).toHaveCount(20);
+  await expectSearchResultsAfterPriorityDeferral(panel, 20);
   await expect(panel.getByRole("alert")).toBeHidden();
   let heldRequest: Route | undefined;
   await page.route(
@@ -5001,7 +5415,7 @@ test("DDT advanced search submits explicitly, searches only values and handles s
   await expect(panel.getByRole("button", { name: "搜索", exact: true })).toBeEnabled();
   await expect(panel.getByRole("status")).toContainText("检索尚未完成");
   await panel.getByRole("button", { name: "搜索", exact: true }).click();
-  await expect(panel.locator("article")).toHaveCount(20);
+  await expectSearchResultsAfterPriorityDeferral(panel, 20);
   const selectedPreview = panel.locator("article").nth(1).getByRole("button", { name: "查看用例" });
   await selectedPreview.scrollIntoViewIfNeeded();
   await selectedPreview.focus();
@@ -5074,11 +5488,9 @@ test("DDT advanced search submits explicitly, searches only values and handles s
     expect(await dataDialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
       true,
     );
-    await captureDdtUi(page, `value-search-data-journey-${viewport.width}`);
-    await dataDialog.getByRole("combobox", { name: "用户旅程步骤", exact: true }).click();
-    await page.getByRole("option", { name: "step2", exact: true }).click();
-    await expect(dataDialog).toContainText("交易已确认");
-    await expect(dataDialog.locator("dd")).toContainText(["交易已确认", "false", "0", "空值"]);
+    await captureDdtUi(page, `value-search-data-long-fields-${viewport.width}`);
+    await expect(dataDialog).toContainText("false");
+    await expect(dataDialog).toContainText("空值");
     await expect(dataDialog).not.toContainText("字段末尾");
     await expect(dataDialog).not.toContainText("正文终点");
     await dataDialog.getByRole("button", { name: /^显示更多字段/ }).click();

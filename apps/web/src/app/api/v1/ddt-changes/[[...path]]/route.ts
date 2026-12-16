@@ -85,7 +85,13 @@ async function handle(request: Request, context: Context) {
         resourceType: "ddt_change_request",
         projectId: scope.projectId,
         requestId: currentRequestId,
-        details: { ...scope, changeRequestId: (result as { id: string }).id },
+        details: {
+          projectId: scope.projectId,
+          projectVersionId: scope.projectVersionId,
+          testStageId: scope.testStageId,
+          ...(scope.caseKind ? { caseKind: scope.caseKind } : {}),
+          changeRequestId: (result as { id: string }).id,
+        },
       });
     return NextResponse.json(result, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {

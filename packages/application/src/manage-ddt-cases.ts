@@ -39,6 +39,7 @@ export class DdtCaseService {
       projectId: input.projectId,
       projectVersionId: input.projectVersionId,
       testStageId: input.testStageId,
+      ...(input.caseKind ? { caseKind: input.caseKind } : {}),
       ...(input.caseIds !== undefined ? { caseIds: input.caseIds } : {}),
       ...(input.categoryIds !== undefined ? { categoryIds: input.categoryIds } : {}),
       ...(input.query ? { query: input.query } : {}),
@@ -222,7 +223,7 @@ export class DdtCaseService {
       throw new DomainError("DDT_CASE_REVISION_CONFLICT", "DDT 用例已被他人修改，请刷新后重试。");
     }
     const template = await this.repository.getTemplateForSrNum(
-      scope,
+      { ...scope, caseKind: current.kind },
       String(nextInput.srNum ?? current.srNum),
     );
     const validated = validateDdtCaseAgainstTemplate(nextInput, template);
@@ -378,7 +379,10 @@ export class DdtCaseService {
     ]);
     if (!history) throw new DomainError("DDT_HISTORY_NOT_FOUND", "历史版本不存在。");
     const target = normalizeDdtCaseData(snapshot === "after" ? history.after : history.before);
-    const template = await this.repository.getTemplateForSrNum(scope, String(target.srNum ?? ""));
+    const template = await this.repository.getTemplateForSrNum(
+      { ...scope, caseKind: current.kind },
+      String(target.srNum ?? ""),
+    );
     const validated = validateDdtCaseAgainstTemplate(target, template, false);
     if (validated.errors.length > 0) {
       throw new DomainError(

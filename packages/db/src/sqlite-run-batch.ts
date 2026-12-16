@@ -478,6 +478,7 @@ export class SqliteRunBatchRepository
                 classDataSizeBytes: null,
                 classDataSha256: null,
                 ddtSrNum: run.ddtSrNum ?? null,
+                ddtCaseKind: run.ddtCaseKind ?? null,
                 parametersJson: JSON.stringify(run.parameters ?? {}),
                 batchId: record.id,
                 status: "queued" as const,
@@ -969,6 +970,7 @@ export class SqliteRunBatchRepository
         className: run.className,
         caseType: run.caseType,
         ...(run.ddtSrNum ? { ddtSrNum: run.ddtSrNum } : {}),
+        ...(run.ddtCaseKind ? { ddtCaseKind: run.ddtCaseKind } : {}),
         parameters: stringRecord(run.parametersJson),
       })),
     };
@@ -1249,7 +1251,15 @@ export class SqliteRunBatchRepository
     const runIds = [...new Set(keys.map((row) => row.runId))];
     const attemptIds = keys.flatMap((row) => (row.attemptId ? [row.attemptId] : []));
     const runRows = this.handle.db
-      .select()
+      .select({
+        ...getTableColumns(executionRuns),
+        ddtCaseKind: sql<NonNullable<
+          ExecutionRun["ddtCaseKind"]
+        > | null>`COALESCE(${executionRuns.ddtCaseKind},
+            CASE WHEN ${executionRuns.caseType} = 'ddt' THEN
+              (SELECT case_kind FROM ddt_cases WHERE id = ${executionRuns.caseDefinitionId})
+            END)`,
+      })
       .from(executionRuns)
       .where(and(eq(executionRuns.batchId, batchId), inArray(executionRuns.id, runIds)))
       .all();
@@ -2867,6 +2877,7 @@ function toExecutionRun(row: typeof executionRuns.$inferSelect): ExecutionRun {
     className: row.className,
     caseType: row.caseType,
     ...(row.ddtSrNum ? { ddtSrNum: row.ddtSrNum } : {}),
+    ...(row.ddtCaseKind ? { ddtCaseKind: row.ddtCaseKind } : {}),
     status: row.status,
     ...(row.assignedRunnerId ? { assignedRunnerId: row.assignedRunnerId } : {}),
     attemptCount: row.attemptCount,

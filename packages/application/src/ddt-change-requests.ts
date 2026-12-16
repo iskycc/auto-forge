@@ -5,6 +5,7 @@ import {
 } from "@autoforge/contracts";
 import {
   DomainError,
+  ddtKindOf,
   diffDdtCaseData,
   validateDdtCaseAgainstTemplate,
   ddtCaseCell,
@@ -240,8 +241,15 @@ export class DdtChangeRequestService {
   }
 
   private async validate(scope: DdtScope, item: DdtChangeItem) {
+    const caseKind = ddtKindOf(item.after);
+    if (item.baseId && ddtKindOf(item.before) !== caseKind) {
+      throw new DomainError(
+        "DDT_CASE_KIND_CONFLICT",
+        `CaseID“${item.caseId}”已用于另一种 DDT 用例。`,
+      );
+    }
     const template = await this.formal.getTemplateForSrNum(
-      scope,
+      { ...scope, caseKind },
       String(ddtCaseCell(item.after, "srNum") ?? ""),
     );
     const validated = validateDdtCaseAgainstTemplate(item.after, template, false);

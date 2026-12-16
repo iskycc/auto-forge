@@ -1,4 +1,6 @@
 "use client";
+
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
 import { Notice } from "@/components/ui/notice";
 
 import { Tabs } from "@/components/ui/tabs";
@@ -34,7 +36,7 @@ export function DdtCaseInspector({
   const [detail, setDetail] = useState<DdtCaseDetailView>();
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
-  const endpoint = `/api/v1/ddt/cases/${encodeURIComponent(caseId)}/workspace?${new URLSearchParams(scope)}`;
+  const endpoint = `/api/v1/ddt/cases/${encodeURIComponent(caseId)}/workspace?${ddtScopeParameters(scope)}`;
   useEffect(() => {
     const controller = new AbortController();
     void fetch(endpoint, { cache: "no-store", signal: controller.signal })

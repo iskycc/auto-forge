@@ -1,3 +1,9 @@
+import {
+  ddtCaseSrMappingSql,
+  ddtMappingCategorySql,
+  ddtMappedExecutionClassSql,
+} from "./ddt-execution-sql";
+
 /** Resolve each SR/category/class only after selecting one bounded summary page. */
 export function ddtCaseListPageSql(where: string, limit: string, dialect: "sqlite" | "postgres") {
   const fields = [
@@ -36,14 +42,8 @@ export function ddtCaseListPageSql(where: string, limit: string, dialect: "sqlit
       sr_num, sr_num_normalized, case_kind, source_name, revision, updated_at
     FROM ddt_cases WHERE ${where} ORDER BY case_id_normalized LIMIT ${limit}
   ) SELECT ${columns} FROM ddt_page ddt_cases
-    LEFT JOIN ddt_sr_execution_mappings mapping ON mapping.project_id = ddt_cases.project_id
-      AND mapping.project_version_id = ddt_cases.project_version_id
-      AND mapping.test_stage_id = ddt_cases.test_stage_id
-      AND mapping.sr_num_normalized = ddt_cases.sr_num_normalized
-    LEFT JOIN ddt_requirement_categories category ON category.id = mapping.category_id
-      AND category.project_id = mapping.project_id AND category.project_version_id = mapping.project_version_id
-      AND category.test_stage_id = mapping.test_stage_id
-    LEFT JOIN case_definitions execution_class ON execution_class.id =
-      CASE WHEN mapping.category_id IS NOT NULL THEN category.execution_case_definition_id ELSE mapping.execution_case_definition_id END
+    LEFT JOIN ddt_sr_execution_mappings mapping ON ${ddtCaseSrMappingSql}
+    LEFT JOIN ddt_requirement_categories category ON ${ddtMappingCategorySql}
+    LEFT JOIN case_definitions execution_class ON execution_class.id = ${ddtMappedExecutionClassSql}
     ORDER BY ddt_cases.case_id_normalized`;
 }

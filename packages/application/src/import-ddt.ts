@@ -18,8 +18,10 @@ import {
   DomainError,
   ddtCaseCell,
   omitEmptyDdtFields,
+  ddtKindOf,
   validateDdtCaseAgainstTemplate,
   type DdtCaseData,
+  type DdtCaseKind,
   type DdtCaseTemplate,
   type DdtScope,
 } from "@autoforge/domain";
@@ -35,6 +37,7 @@ export type DdtUpload = {
   mediaType: string;
   content: Uint8Array;
   columnResolutions?: DdtColumnResolution[];
+  caseKind?: DdtCaseKind;
 };
 
 export type ParsedDdtFile = {
@@ -106,7 +109,10 @@ export class DdtImportService {
         storedUploads.push(uploadReference);
         let parsedFiles: ParsedDdtFile[];
         try {
-          parsedFiles = await this.spreadsheets.parseUpload(upload, spreadsheetLimits);
+          parsedFiles = await this.spreadsheets.parseUpload(
+            { ...upload, ...(scope.caseKind ? { caseKind: scope.caseKind } : {}) },
+            spreadsheetLimits,
+          );
         } catch (error) {
           const duplicateColumns = duplicateColumnError(error);
           if (duplicateColumns) {
@@ -242,6 +248,7 @@ export class DdtImportService {
         const parsedFiles = await this.spreadsheets.parseUpload(
           {
             fileName: storedUpload.fileName,
+            ...(current.caseKind ? { caseKind: current.caseKind } : {}),
             mediaType: storedUpload.mediaType,
             content,
             ...(columnResolutions.length ? { columnResolutions } : {}),
@@ -536,11 +543,23 @@ export class DdtImportService {
   }
 
   private async findCaseData(scope: DdtScope & { debugOwnerId?: string }, caseIds: string[]) {
-    if (!scope.debugOwnerId) return this.repository.findCaseData(scope, caseIds);
-    return this.requireDebugRepository().findCaseData(
-      { ...scope, ownerUserId: scope.debugOwnerId },
-      caseIds,
-    );
+    const unfiltered = { ...scope, caseKind: undefined };
+    const existing = scope.debugOwnerId
+      ? await this.requireDebugRepository().findCaseData(
+          { ...unfiltered, ownerUserId: scope.debugOwnerId },
+          caseIds,
+        )
+      : await this.repository.findCaseData(unfiltered, caseIds);
+    const conflict =
+      scope.caseKind &&
+      caseIds.find((caseId) => {
+        const data = existing.get(caseId.toLocaleLowerCase("en-US"));
+        return data && ddtKindOf(data) !== scope.caseKind;
+      });
+    if (conflict) {
+      throw new DomainError("DDT_CASE_KIND_CONFLICT", `CaseID“${conflict}”已用于另一种 DDT 用例。`);
+    }
+    return existing;
   }
 
   private requireDebugRepository(): DdtDebugRepository {
@@ -690,6 +709,7 @@ export class DdtImportService {
       const parsed = await this.spreadsheets.parseUpload(
         {
           fileName: upload.fileName,
+          ...(job.caseKind ? { caseKind: job.caseKind } : {}),
           mediaType: upload.mediaType,
           content,
           ...(upload.columnResolutions ? { columnResolutions: upload.columnResolutions } : {}),

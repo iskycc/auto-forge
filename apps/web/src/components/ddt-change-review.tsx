@@ -1,4 +1,6 @@
 "use client";
+
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
@@ -97,7 +99,7 @@ export function DdtChangeReview({
   const [loadedQuery, setLoadedQuery] = useState("");
   const [error, setError] = useState("");
   const [selectedId, setSelectedId] = useState<string>();
-  const endpoint = `/api/v1/ddt-changes?${new URLSearchParams(scope)}`;
+  const endpoint = `/api/v1/ddt-changes?${ddtScopeParameters(scope)}`;
   const filterKey = `${endpoint}:${mine}:${status}`;
   const [previousFilterKey, setPreviousFilterKey] = useState(filterKey);
   // URL history navigation changes filters without invoking Select.onChange.
@@ -286,7 +288,7 @@ function DdtChangeReviewDialog({
   const [comment, setComment] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const endpoint = `/api/v1/ddt-changes/${id}?${new URLSearchParams(scope)}`;
+  const endpoint = `/api/v1/ddt-changes/${id}?${ddtScopeParameters(scope)}`;
   const confirm = useConfirm();
   const toast = useToast();
   useEffect(() => {

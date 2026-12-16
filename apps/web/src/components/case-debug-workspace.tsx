@@ -1,4 +1,6 @@
 "use client";
+
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
 import { EnvironmentAddressesField } from "./environment-addresses-dialog";
 
 import { DdtDebugChangeActions } from "./ddt-change-review";
@@ -130,7 +132,7 @@ function DebugPanel({
   } = draft;
   const [runners, setRunners] = useState<Runner[]>([]);
   const [groups, setGroups] = useState<RunnerGroup[]>([]);
-  const batchScope = new URLSearchParams(scope).toString();
+  const batchScope = ddtScopeParameters(scope).toString();
   const [batchId, setBatchId] = useState(
     parameters.get(`${kind}Scope`) === batchScope ? (parameters.get(`${kind}Batch`) ?? "") : "",
   );
@@ -186,7 +188,7 @@ function DebugPanel({
     setSubmitting(true);
     try {
       const batch = await debugRequest<RunBatch>(
-        `/api/v1/case-debug/runs?${new URLSearchParams(scope)}`,
+        `/api/v1/case-debug/runs?${ddtScopeParameters(scope)}`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },

@@ -13,7 +13,13 @@ import {
 } from "@/lib/selected-project";
 
 export const dynamic = "force-dynamic";
-export default async function DdtAssociationsPage() {
+export default async function DdtAssociationsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ caseKind?: string }>;
+}) {
+  const caseKind = (await searchParams).caseKind === "journey" ? "journey" : "standard";
+  const isJourney = caseKind === "journey";
   const { identity } = await requirePageProjectScope("case.read");
   const services = await getPlatformServices();
   const projects = await services.identities.listProjects(selectableProjectIds(identity));
@@ -27,7 +33,9 @@ export default async function DdtAssociationsPage() {
     <div className={cn("page-stack", uiPatterns["page-stack"])}>
       <header className={cn("page-header", uiPatterns["page-header"])}>
         <div>
-          <p className={cn("eyebrow", uiPatterns["eyebrow"])}>DDT / SR</p>
+          <p className={cn("eyebrow", uiPatterns["eyebrow"])}>
+            {isJourney ? "DDT 用户旅程用例" : "DDT 用例"}
+          </p>
           <h1>SR 测试类关联</h1>
           <p>为 SR 设置需求分类，统一使用分类的执行类；现有及后续导入用例自动继承。</p>
         </div>
@@ -37,9 +45,9 @@ export default async function DdtAssociationsPage() {
             uiPatterns["button"],
             uiPatterns["button-secondary"],
           )}
-          href="/cases?tab=ddt&ddtView=cases"
+          href={`/cases?tab=${isJourney ? "ddt-journey" : "ddt"}&ddtView=cases`}
         >
-          返回 DDT 用例
+          {isJourney ? "返回用户旅程用例" : "返回 DDT 用例"}
         </LinkButton>
       </header>
       {projectId && version && stage ? (
@@ -48,11 +56,11 @@ export default async function DdtAssociationsPage() {
             <strong>
               {version.name} / {stage.name}
             </strong>
-            <span>候选测试类范围和 SR 关联仅在当前项目版本、测试阶段生效。</span>
+            <span>候选测试类、需求分类和 SR 关联按用例类型、项目版本及测试阶段管理。</span>
           </div>
           <DdtSrAssociations
-            key={`${projectId}:${version.id}:${stage.id}`}
-            scope={{ projectId, projectVersionId: version.id, testStageId: stage.id }}
+            key={`${projectId}:${version.id}:${stage.id}:${caseKind}`}
+            scope={{ projectId, projectVersionId: version.id, testStageId: stage.id, caseKind }}
             canManage={hasPermission(identity, "case.manage", projectId)}
           />
         </>

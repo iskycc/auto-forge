@@ -1,3 +1,4 @@
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
 import { hasPermissionInAnyScope } from "@autoforge/domain";
 import { failureAnalysisHistoryPageSchema } from "@autoforge/contracts";
 import { hasPermission, type AuthenticatedIdentity, type DdtScope } from "@autoforge/domain";
@@ -20,7 +21,7 @@ export async function loadDdtCaseDetail(
 ): Promise<DdtCaseDetailView> {
   const item = await services.ddtCases.getSummary(scope, caseId);
   const base = `/api/v1/ddt/cases/${encodeURIComponent(item.caseId)}`;
-  const query = new URLSearchParams(scope);
+  const query = ddtScopeParameters(scope);
   const historyContext = {
     caseDefinitionId: item.id,
     executionHistoryUrl: `${base}/executions?${query}`,

@@ -1,4 +1,6 @@
 import type { DdtExecutionStatistics } from "@autoforge/contracts";
+import type { DdtScope } from "@autoforge/domain";
+import { ddtCaseKindFilter } from "./ddt-execution-sql";
 
 const DAY_MS = 86_400_000;
 
@@ -19,13 +21,16 @@ export type DdtExecutionDayRow = {
 };
 
 /** Aggregate only compact execution columns; never load attempts, logs or case JSON. */
-export function ddtExecutionTimelineSql(parameter: (index: number) => string): string {
+export function ddtExecutionTimelineSql(
+  parameter: (index: number) => string,
+  scope: DdtScope,
+): string {
   return `WITH scoped_cases AS (
     SELECT id FROM ddt_cases
-    WHERE project_id=${parameter(1)} AND project_version_id=${parameter(2)} AND test_stage_id=${parameter(3)}
+    WHERE project_id=${parameter(1)} AND project_version_id=${parameter(2)} AND test_stage_id=${parameter(3)}${ddtCaseKindFilter(scope)}
     UNION
     SELECT ddt_case_id AS id FROM ddt_deleted_cases
-    WHERE project_id=${parameter(4)} AND project_version_id=${parameter(5)} AND test_stage_id=${parameter(6)}
+    WHERE project_id=${parameter(4)} AND project_version_id=${parameter(5)} AND test_stage_id=${parameter(6)}${ddtCaseKindFilter(scope)}
   )
   SELECT SUBSTR(r.created_at,1,10) AS date, COUNT(*) AS total,
     SUM(CASE WHEN r.terminal_outcome='succeeded' THEN 1 ELSE 0 END) AS passed,

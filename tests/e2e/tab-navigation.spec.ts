@@ -162,7 +162,7 @@ test("case tabs keep their navigation in place across all DDT views", async ({ p
     const caseTabs = page.getByRole("navigation", { name: "用例类型", exact: true });
     await expect(caseTabs.getByRole("tab").first()).not.toHaveAttribute("aria-disabled", "true");
     const initialPosition = await position(caseTabs);
-    await caseTabs.getByRole("link", { name: "DDT 管理", exact: true }).click();
+    await caseTabs.getByRole("link", { name: "DDT 用例", exact: true }).click();
     const ddtTabs = page.getByRole("tablist", { name: "DDT 功能", exact: true });
     await expect(ddtTabs).toBeVisible();
     await expect.poll(() => position(caseTabs)).toEqual(initialPosition);
@@ -191,7 +191,7 @@ test("case tabs keep their navigation in place across all DDT views", async ({ p
       await expectUiIntegrity(page);
       await capture(page, `ddt-${tab}-${width}`);
     }
-    await caseTabs.getByRole("link", { name: "TestNG 用例", exact: true }).click();
+    await caseTabs.getByRole("link", { name: "普通用例", exact: true }).click();
     await expect(page.locator("#testng-case-panel")).toBeVisible();
     await expect.poll(() => position(caseTabs)).toEqual(initialPosition);
     await capture(page, `testng-${width}`);

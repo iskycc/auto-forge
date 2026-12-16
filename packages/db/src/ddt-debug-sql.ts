@@ -1,6 +1,7 @@
 import {
   DomainError,
   ddtCaseCell,
+  ddtKindOf,
   isDdtJourney,
   type DdtCase,
   type DdtCaseSummary,
@@ -71,9 +72,19 @@ export function debugWriteOutcome(
 ): DdtImportCaseOutcome {
   if (input.expectedRevision !== undefined && existing?.revision !== input.expectedRevision)
     throw new DomainError("DDT_CASE_CONFLICT", "调试数据已修改或删除，请重新打开后再保存。");
+  const before = existing ? ddtCaseDataSchema.parse(JSON.parse(existing.data_json)) : undefined;
+  if (
+    input.scope.caseKind &&
+    (input.scope.caseKind !== ddtKindOf(input.data) ||
+      (before && input.scope.caseKind !== ddtKindOf(before)))
+  ) {
+    throw new DomainError(
+      "DDT_CASE_KIND_CONFLICT",
+      `个人调试用例“${input.caseId}”属于另一种 DDT 用例类型。`,
+    );
+  }
   if (!existing) return "inserted";
-  if (JSON.stringify(JSON.parse(existing.data_json)) === JSON.stringify(input.data))
-    return "unchanged";
+  if (JSON.stringify(before) === JSON.stringify(input.data)) return "unchanged";
   if (input.strategy === "skip") return "skipped";
   if (input.strategy === "error")
     throw new DomainError("DDT_IMPORT_CONFLICT", `个人调试用例“${input.caseId}”已存在。`);

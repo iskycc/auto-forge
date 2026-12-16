@@ -1,3 +1,4 @@
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
 import { Descriptions, Tag } from "antd";
 import { ddtCaseLookupSchema } from "@autoforge/contracts";
 import { isDomainError } from "@autoforge/domain";
@@ -7,6 +8,7 @@ import { notFound } from "next/navigation";
 
 import { CaseHistoryContent } from "@/components/case-detail-content";
 import { OpenRunDialogButton } from "@/components/global-run-dialog";
+import { DdtJourneyFieldsButton } from "@/components/ddt-case-data-dialog";
 import { requirePagePermission } from "@/lib/auth";
 import { loadDdtCaseDetail } from "@/lib/load-ddt-case-detail";
 import { getPlatformServices } from "@/lib/services";
@@ -31,29 +33,45 @@ export default async function DdtCaseDetailPage({
     throw error;
   }
   const { item, executionDetail } = detail;
+  const isJourney = item.kind === "journey";
+  const back = ddtScopeParameters(scope);
+  back.set("tab", isJourney ? "ddt-journey" : "ddt");
+  back.set("ddtView", "cases");
+  back.set("ddtCaseId", item.caseId);
   return (
     <div className="page-stack grid min-w-0 gap-5">
       <section className="grid min-w-0 gap-3">
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
           <Link
             className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-primary"
-            href={`/cases?${new URLSearchParams({ tab: "ddt", ...scope })}`}
+            href={`/cases?${back}`}
             prefetch={false}
           >
-            <ArrowLeft size={15} aria-hidden="true" /> 返回 DDT 用例管理
+            <ArrowLeft size={15} aria-hidden="true" />{" "}
+            {isJourney ? "返回用户旅程用例" : "返回 DDT 用例管理"}
           </Link>
-          {executionDetail?.canRun &&
-          executionDetail.executable &&
-          executionDetail.definition.enabled &&
-          !executionDetail.definition.archived ? (
-            <OpenRunDialogButton ddtCase={item} variant="primary" />
-          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {isJourney ? (
+              <DdtJourneyFieldsButton
+                caseId={item.caseId}
+                scope={{ ...scope, caseKind: "journey" }}
+              />
+            ) : null}
+            {executionDetail?.canRun &&
+            executionDetail.executable &&
+            executionDetail.definition.enabled &&
+            !executionDetail.definition.archived ? (
+              <OpenRunDialogButton ddtCase={item} variant="primary" />
+            ) : null}
+          </div>
         </div>
         <h1 className="m-0 text-2xl font-semibold leading-snug [overflow-wrap:anywhere]">
           {item.caseId}
         </h1>
         <div>
-          <Tag color="blue">DDT 用例 · r{item.revision}</Tag>
+          <Tag color="blue">
+            {isJourney ? "用户旅程用例" : "DDT 用例"} · r{item.revision}
+          </Tag>
         </div>
         <Descriptions
           size="small"

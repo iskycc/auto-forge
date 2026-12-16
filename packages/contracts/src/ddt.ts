@@ -67,10 +67,13 @@ export const ddtImportRowShapeSchema = z
   .strict();
 export type DdtImportRowShape = z.infer<typeof ddtImportRowShapeSchema>;
 
+export const ddtCaseKindSchema = z.enum(["standard", "journey"]);
+
 export const ddtScopeSchema = z.object({
   projectId: z.string().min(1).max(128),
   projectVersionId: z.string().min(1).max(128),
   testStageId: z.string().min(1).max(128),
+  caseKind: ddtCaseKindSchema.optional(),
 });
 
 export const inheritDdtCasesInputSchema = z.object({

@@ -38,6 +38,7 @@ import { DomainError } from "@autoforge/domain";
 import { prepareDdtExportFile } from "@/lib/ddt-export-file";
 import { readRunBatchExportFile } from "@/lib/run-batch-export-file";
 import { ddtExportSelectionSchema as exportSchema } from "@/lib/ddt-case-reads";
+import { prepareDdtJourneyExport } from "@/lib/ddt-journey-export";
 import { ddtExportFilename, exportContentDisposition } from "@/lib/export-filename";
 import { Readable } from "node:stream";
 import { join } from "node:path";
@@ -316,6 +317,7 @@ export async function GET(request: Request, context: Context): Promise<NextRespo
         request.signal,
         join(services.configurationStore.paths.dataDirectory, "tmp", "exports"),
         ddtExportFilename({
+          caseKind: scope.caseKind,
           versionName: labels.version,
           stageName: labels.stage,
           selection,
@@ -524,7 +526,7 @@ export async function POST(request: Request, context: Context): Promise<NextResp
       if (matches(path, "imports", "preview")) {
         const maximumFiles = services.configurationStore.read().limits.ddtImportFileLimit;
         const job = await services.ddtImports.preview(
-          scope,
+          { ...scope, caseKind: scope.caseKind ?? "standard" },
           await readDdtUploads(request, maximumFiles),
           ddtActorId(identity),
         );
@@ -612,6 +614,7 @@ export async function POST(request: Request, context: Context): Promise<NextResp
           request.signal,
           join(services.configurationStore.paths.dataDirectory, "tmp", "exports"),
           ddtExportFilename({
+            caseKind: scope.caseKind,
             versionName: labels.version,
             stageName: labels.stage,
             selection,
@@ -805,7 +808,8 @@ function assertJobScope(
     job.debugOwnerId ||
     job.projectId !== scope.projectId ||
     job.projectVersionId !== scope.projectVersionId ||
-    job.testStageId !== scope.testStageId
+    job.testStageId !== scope.testStageId ||
+    (scope.caseKind && scope.caseKind !== (job.caseKind ?? "standard"))
   )
     throw new DomainError("DDT_IMPORT_NOT_FOUND", "导入任务不存在。");
 }
@@ -816,11 +820,15 @@ async function exportResponse(
   directory: string,
   filename: string,
 ): Promise<NextResponse> {
-  const prepared = await prepareDdtExportFile(pages, signal, directory);
+  const journeyExport = filename.endsWith(".zip");
+  const prepare = journeyExport ? prepareDdtJourneyExport : prepareDdtExportFile;
+  const prepared = await prepare(pages, signal, directory);
   const stream = readRunBatchExportFile(prepared, signal);
   return new NextResponse(Readable.toWeb(stream) as ReadableStream<Uint8Array<ArrayBuffer>>, {
     headers: {
-      "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "content-type": journeyExport
+        ? "application/zip"
+        : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "content-disposition": exportContentDisposition(filename),
       "content-length": String(prepared.sizeBytes),
       "cache-control": "no-store",

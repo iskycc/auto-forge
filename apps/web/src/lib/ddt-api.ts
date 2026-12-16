@@ -1,7 +1,10 @@
 import "server-only";
 
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
+
 import type { AuthenticatedIdentity, DdtScope, Permission } from "@autoforge/domain";
 import { DomainError } from "@autoforge/domain";
+import { ddtCaseKindSchema } from "@autoforge/contracts";
 
 import { authorizedProjectScope } from "./auth";
 import { getPlatformServices, type PlatformServices } from "./services";
@@ -13,7 +16,9 @@ export function ddtScopeFromUrl(url: URL): DdtScope {
   if (!projectId || !projectVersionId || !testStageId) {
     throw new DomainError("DDT_SCOPE_REQUIRED", "DDT 操作必须指定项目、项目版本和测试阶段。");
   }
-  return { projectId, projectVersionId, testStageId };
+  const requestedKind = url.searchParams.get("caseKind");
+  const caseKind = requestedKind === null ? undefined : ddtCaseKindSchema.parse(requestedKind);
+  return { projectId, projectVersionId, testStageId, ...(caseKind ? { caseKind } : {}) };
 }
 
 export async function authorizeDdtScope(
@@ -41,5 +46,5 @@ export async function authorizeDdtScope(
 }
 
 export function ddtScopeQuery(scope: DdtScope): string {
-  return new URLSearchParams(scope).toString();
+  return ddtScopeParameters(scope).toString();
 }

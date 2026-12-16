@@ -3,6 +3,7 @@ import type {
   ExecutionEnvironmentSecretBinding,
   ExecutionEnvironmentVariable,
 } from "./environment";
+import type { DdtCaseKind } from "./ddt";
 import type { RetryConcurrencyRule } from "./case-suite";
 
 export type RunBatchStatus =
@@ -191,6 +192,7 @@ export type ExecutionRun = {
   className: string;
   caseType?: "testng" | "ddt";
   ddtSrNum?: string;
+  ddtCaseKind?: DdtCaseKind;
   status: ExecutionRunStatus;
   assignedRunnerId?: string;
   attemptCount: number;

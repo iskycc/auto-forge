@@ -57,4 +57,21 @@ describe("anonymous page routing", () => {
     expect(isPublicPath("/CaseLogs")).toBe(false);
     expect(isPublicPath("/CaseLog/private")).toBe(false);
   });
+
+  it("allows the formal DDT viewer page under the API prefix", () => {
+    const scopePath = "/api/v1/public/ddt/projects/project-a/versions/version-a/stages/stage-a";
+    const viewPath = `${scopePath}/case/view`;
+    expect(isPublicPath(viewPath)).toBe(true);
+    const response = proxy(new NextRequest(`http://platform.local${viewPath}`));
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+    for (const path of [
+      `${scopePath}/case`,
+      `${scopePath}/case/view/history`,
+      `${scopePath}/users/user-a/debug/token-a/case/view`,
+      "/api/v1/ddt/cases/case-a/view",
+    ]) {
+      expect(isPublicPath(path)).toBe(false);
+    }
+  });
 });

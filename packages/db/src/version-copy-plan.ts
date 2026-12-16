@@ -115,7 +115,13 @@ export const VERSION_COPY_TABLES: readonly VersionCopyTable[] = [
   },
   {
     name: "ddt_sr_execution_mappings",
-    primaryKey: ["project_id", "project_version_id", "test_stage_id", "sr_num_normalized"],
+    primaryKey: [
+      "project_id",
+      "project_version_id",
+      "test_stage_id",
+      "case_kind",
+      "sr_num_normalized",
+    ],
     predicate: "c.project_version_id=(SELECT version_id FROM scope)",
   },
   {

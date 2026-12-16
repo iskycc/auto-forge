@@ -36,6 +36,7 @@ export function readDdtCases(repository: DdtRepository, value: unknown): Promise
     projectId: input.projectId,
     projectVersionId: input.projectVersionId,
     testStageId: input.testStageId,
+    ...(input.caseKind ? { caseKind: input.caseKind } : {}),
     ...(input.caseIds !== undefined ? { caseIds: input.caseIds } : {}),
     ...(input.categoryIds !== undefined ? { categoryIds: input.categoryIds } : {}),
     ...(input.srNum !== undefined ? { srNum: input.srNum } : {}),

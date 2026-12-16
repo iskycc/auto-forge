@@ -146,6 +146,20 @@ export default async function CaseSuitePage({ params }: Props) {
                 >
                   <BookOpenText size={17} /> 添加 DDT 用例
                 </LinkButton>
+                <LinkButton
+                  variant="default"
+                  className={cn(
+                    "button button-secondary",
+                    uiPatterns["button"],
+                    uiPatterns["button-secondary"],
+                  )}
+                  href={workspaceHref(
+                    `/cases?tab=ddt-journey&ddtView=cases&targetSuiteId=${encodeURIComponent(suite.id)}`,
+                    scope,
+                  )}
+                >
+                  <BookOpenText size={17} /> 添加用户旅程
+                </LinkButton>
               </>
             ) : null}
             {canExecute ? (

@@ -1,4 +1,6 @@
 "use client";
+
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
 import { Badge } from "./ui/badge";
 import { Switch } from "antd";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -50,7 +52,11 @@ export function DdtSrAssociations({ scope, canManage }: { scope: DdtScope; canMa
   const [dialog, setDialog] = useState<DdtSrExecutionMapping | "range" | "categories" | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
   const endpoint: Endpoint = useCallback(
-    (path, extra = {}) => `/api/v1/ddt/${path}?${new URLSearchParams({ ...scope, ...extra })}`,
+    (path, extra = {}) => {
+      const query = ddtScopeParameters(scope);
+      for (const [key, value] of Object.entries(extra)) query.set(key, value);
+      return `/api/v1/ddt/${path}?${query}`;
+    },
     [scope],
   );
   const toast = useToast();

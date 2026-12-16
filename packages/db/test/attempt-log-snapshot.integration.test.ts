@@ -18,7 +18,7 @@ type SnapshotFixture = {
   batches: RunBatchRepository;
   statements(): string[];
   sqliteQueryPlan?(statement: string, parameters: Array<string | number>): string[];
-  execute(statement: string, parameters?: Array<string | number>): Promise<void>;
+  execute(statement: string, parameters?: Array<string | number | null>): Promise<void>;
   close(): Promise<void>;
 };
 

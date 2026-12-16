@@ -21,6 +21,7 @@ export function ddtClearCondition(
   return sql`${sql.raw(alias)}.project_id=${scope.projectId}
     AND ${sql.raw(alias)}.project_version_id=${scope.projectVersionId}
     AND ${sql.raw(alias)}.test_stage_id=${scope.testStageId}
+    ${scope.caseKind ? sql`AND ${sql.raw(alias)}.case_kind=${scope.caseKind}` : sql``}
     AND ${sql.raw(alias)}.${sql.raw(timeColumn)}<=${clearedBefore}`;
 }
 
@@ -115,7 +116,10 @@ export function ddtClearAudit(input: DdtScopeClearWrite, phase: string, count: n
       operation: "clear_scope",
       phase,
       count,
-      ...input.scope,
+      projectId: input.scope.projectId,
+      projectVersionId: input.scope.projectVersionId,
+      testStageId: input.scope.testStageId,
+      ...(input.scope.caseKind ? { caseKind: input.scope.caseKind } : {}),
       clearedBefore: input.clearedBefore,
     },
   });

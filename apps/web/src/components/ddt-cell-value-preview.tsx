@@ -6,8 +6,14 @@ import { Button } from "./ui";
 
 const PREVIEW_CHARACTERS = 8_192;
 
-export function DdtCellValuePreview({ value }: { value: DdtCaseData[string] }) {
-  const [visibleLength, setVisibleLength] = useState(PREVIEW_CHARACTERS);
+export function DdtCellValuePreview({
+  value,
+  previewCharacters = PREVIEW_CHARACTERS,
+}: {
+  value: DdtCaseData[string];
+  previewCharacters?: number;
+}) {
+  const [visibleLength, setVisibleLength] = useState(previewCharacters);
   const text =
     value === null
       ? "空值"

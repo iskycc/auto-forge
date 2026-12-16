@@ -1,5 +1,7 @@
 "use client";
 
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
+
 import { Flex, Progress, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
 import type { DdtScope } from "@autoforge/domain";
@@ -34,7 +36,7 @@ export function CaseDebugImportProgress({
   const [refresh, setRefresh] = useState(0);
   const [cancelling, setCancelling] = useState(false);
   const completed = useRef(false);
-  const url = `/api/v1/case-debug/ddt/imports/${encodeURIComponent(jobId)}?${new URLSearchParams(scope)}`;
+  const url = `/api/v1/case-debug/ddt/imports/${encodeURIComponent(jobId)}?${ddtScopeParameters(scope)}`;
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();

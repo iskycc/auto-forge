@@ -2056,6 +2056,7 @@ function ddtExecutionRun(
     className: executionClass.className,
     caseType: "ddt",
     ddtSrNum: ddtCase.srNum,
+    ddtCaseKind: ddtCase.kind,
     parameters: {},
   };
 }

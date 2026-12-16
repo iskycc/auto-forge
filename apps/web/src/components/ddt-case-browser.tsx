@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 import { uiPatterns } from "@/components/ui/patterns";
 
 import {
+  ddtCommonFields,
   ddtJourneySteps,
   ddtStepNames,
   isEmptyDdtCell,
@@ -344,8 +345,11 @@ export function DdtCaseDetail({
   const [error, setError] = useState("");
   const steps = ddtJourneySteps(item.data);
   const stepNames = ddtStepNames(item.data);
-  const resolvedStep = steps && steps[activeStep] ? activeStep : (stepNames[0] ?? "");
-  const fields = Object.entries(steps?.[resolvedStep] ?? item.data);
+  const resolvedStep =
+    steps && (activeStep === "common" || steps[activeStep]) ? activeStep : (stepNames[0] ?? "");
+  const stepData = steps?.[resolvedStep];
+  const fieldGroup = stepData ? resolvedStep.toUpperCase() : steps ? "共享" : "";
+  const fields = Object.entries(steps ? (stepData ?? ddtCommonFields(item.data)) : item.data);
   const [fieldWindow, setFieldWindow] = useState({
     step: "",
     query: "",
@@ -411,7 +415,7 @@ export function DdtCaseDetail({
             item.data,
             editor.field,
             parseFieldValue(editor.text, editor.valueType),
-            resolvedStep || undefined,
+            stepData ? resolvedStep : undefined,
           )
         : ddtCaseDataSchema.parse(JSON.parse(editor.text));
       await onSave(next);
@@ -475,7 +479,7 @@ export function DdtCaseDetail({
             <p>来自 {item.sourceName || "人工维护"}</p>
           </div>
           <Badge className={cn(ddtCaseBrowserStyles["ddt-kind"], `ddt-kind ${item.kind}`)}>
-            {item.kind === "journey" ? "用户旅程" : "普通用例"}
+            {item.kind === "journey" ? "用户旅程用例" : "DDT 用例"}
           </Badge>
         </div>
         <dl className={cn("ddt-detail-summary", ddtCaseBrowserStyles["ddt-detail-summary"])}>
@@ -554,21 +558,24 @@ export function DdtCaseDetail({
             <Tabs
               label="用户旅程步骤"
               value={resolvedStep}
-              items={stepNames.map((step) => ({
-                key: step,
-                label: step,
-                disabled: Boolean(editor) || saving,
-              }))}
+              items={[
+                ...stepNames.map((step) => ({
+                  key: step,
+                  label: step.toUpperCase(),
+                  disabled: Boolean(editor) || saving,
+                })),
+                { key: "common", label: "共享字段", disabled: Boolean(editor) || saving },
+              ]}
               onChange={setActiveStep}
             />
           </div>
         ) : null}
         <header className={cn("ddt-fields-heading", ddtCaseBrowserStyles["ddt-fields-heading"])}>
           <div>
-            <h3>{steps ? `${resolvedStep} 字段内容` : "字段内容"}</h3>
+            <h3>{fieldGroup ? `${fieldGroup} 字段内容` : "字段内容"}</h3>
             <p>
               {steps
-                ? "切换 Step 查看字段；修改 CaseID 或 srNum 会同步所有步骤。"
+                ? "各步骤分别展示字段。CaseID 和 srNum 的变更同步到所有步骤。"
                 : canManage
                   ? "逐项查看用例数据，字段支持独立编辑和复制。"
                   : "逐项查看用例数据，支持复制字段内容。"}

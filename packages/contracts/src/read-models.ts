@@ -1,6 +1,7 @@
 import { jarInspectionSchema } from "./testng";
 import { z } from "zod";
 import { analyticsBatchComparisonSchema, analyticsFilterSchema } from "./operations";
+import { ddtCaseKindSchema } from "./ddt";
 
 const identifier = z.string().min(1).max(160);
 const scope = z.object({ projectId: identifier, projectVersionId: identifier });
@@ -108,6 +109,7 @@ export const readModelQuerySchema = z.discriminatedUnion("kind", [
   scope.extend({
     kind: z.literal("ddt_dashboard"),
     testStageId: identifier,
+    caseKind: ddtCaseKindSchema.optional(),
     statisticsVersion: z.literal(2).optional(),
   }),
   page.extend({

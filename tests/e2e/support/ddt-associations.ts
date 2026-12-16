@@ -9,7 +9,12 @@ export async function setUnlinkedSrFilter(page: Page, onlyUnlinked: boolean): Pr
   await expect(filter).toHaveAttribute("aria-checked", expectedState);
 }
 
-export async function associateDdtSr(page: Page, srNum: string, className: string): Promise<void> {
+export async function associateDdtSr(
+  page: Page,
+  srNum: string,
+  className: string,
+  caseKind: "standard" | "journey" = "standard",
+): Promise<void> {
   await page.getByRole("button", { name: "SR 测试类关联", exact: true }).click();
   await expect(page.getByRole("heading", { name: "SR 测试类关联", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "配置测试类范围" }).click();
@@ -38,5 +43,10 @@ export async function associateDdtSr(page: Page, srNum: string, className: strin
   await expect(
     page.locator(".ddt-sr-row").filter({ has: page.getByText(srNum, { exact: true }) }),
   ).toContainText(className);
-  await page.getByRole("link", { name: "返回 DDT 用例", exact: true }).click();
+  await page
+    .getByRole("link", {
+      name: caseKind === "journey" ? "返回用户旅程用例" : "返回 DDT 用例",
+      exact: true,
+    })
+    .click();
 }

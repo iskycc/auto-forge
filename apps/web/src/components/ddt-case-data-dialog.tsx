@@ -1,4 +1,6 @@
 "use client";
+
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
 import { LoadingStateMessage } from "@/components/ui/loading-state-message";
 
 import { EmptyState } from "@/components/ui/empty-state";
@@ -10,13 +12,31 @@ import { uiPatterns } from "@/components/ui/patterns";
 
 import { useEffect, useState } from "react";
 import { ddtCaseDataSchema } from "@autoforge/contracts";
-import { ddtJourneySteps, ddtStepNames, type DdtCaseData, type DdtScope } from "@autoforge/domain";
+import {
+  ddtCommonFields,
+  ddtJourneySteps,
+  ddtStepNames,
+  type DdtCaseData,
+  type DdtScope,
+} from "@autoforge/domain";
 import { DdtCellValuePreview } from "./ddt-cell-value-preview";
 import { ActionDialog } from "./action-dialog";
 import { Button, Select } from "./ui";
 import { readApiErrorMessage } from "@/lib/client-api";
 
 const FIELDS_PER_WINDOW = 50;
+
+export function DdtJourneyFieldsButton({ caseId, scope }: { caseId: string; scope: DdtScope }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>查看旅程字段</Button>
+      {open ? (
+        <DdtCaseDataDialog caseId={caseId} scope={scope} onClose={() => setOpen(false)} />
+      ) : null}
+    </>
+  );
+}
 
 export function DdtCaseDataDialog({
   caseId,
@@ -31,7 +51,7 @@ export function DdtCaseDataDialog({
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [activeStep, setActiveStep] = useState("");
-  const scopeQuery = new URLSearchParams(scope).toString();
+  const scopeQuery = ddtScopeParameters(scope).toString();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -65,12 +85,13 @@ export function DdtCaseDataDialog({
 
   const steps = data ? ddtJourneySteps(data) : null;
   const stepNames = data ? ddtStepNames(data) : [];
-  const selectedStep = steps?.[activeStep] ? activeStep : (stepNames[0] ?? "");
+  const selectedStep =
+    steps && (activeStep === "common" || steps[activeStep]) ? activeStep : (stepNames[0] ?? "");
 
   return (
     <ActionDialog
       open
-      title="DDT 用例数据"
+      title={scope.caseKind === "journey" ? "用户旅程用例数据" : "DDT 用例数据"}
       description="只读查看；关闭后保留搜索结果和查看位置。"
       className={cn("ddt-case-data-dialog", ddtCaseDataDialogStyles["ddt-case-data-dialog"])}
       onClose={onClose}
@@ -107,13 +128,17 @@ export function DdtCaseDataDialog({
               >
                 {stepNames.map((step) => (
                   <option key={step} value={step}>
-                    {step}
+                    {step.toUpperCase()}
                   </option>
                 ))}
+                <option value="common">共享字段</option>
               </Select>
             </label>
           ) : null}
-          <CaseDataFields key={selectedStep} fields={steps?.[selectedStep] ?? data} />
+          <CaseDataFields
+            key={selectedStep}
+            fields={steps ? (steps[selectedStep] ?? ddtCommonFields(data)) : data}
+          />
         </>
       )}
     </ActionDialog>

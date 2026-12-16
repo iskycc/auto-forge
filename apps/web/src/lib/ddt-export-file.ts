@@ -60,7 +60,7 @@ function sheetFields(
   };
 }
 
-function observeFields(plan: SheetPlan, fields: DdtCaseStep, caseId: string) {
+export function assertDdtExportFields(fields: DdtCaseStep, caseId: string) {
   for (const [field, value] of Object.entries(fields)) {
     const reasons = [
       ...exportCellTextIssues(field),
@@ -72,6 +72,10 @@ function observeFields(plan: SheetPlan, fields: DdtCaseStep, caseId: string) {
         `DDT 用例 ${exportIssueText(caseId, 512)}，字段 ${exportIssueText(field, 128)}：${reasons[0]}请修正后重新导出。`,
       );
   }
+}
+
+function observeFields(plan: SheetPlan, fields: DdtCaseStep, caseId: string) {
+  assertDdtExportFields(fields, caseId);
   plan.planner.add(fields);
   plan.count++;
   if (plan.count < EXCEL_SHEET_ROW_LIMIT) {

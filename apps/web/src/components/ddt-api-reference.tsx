@@ -8,13 +8,14 @@ import { cn } from "@/lib/utils";
 import { uiPatterns } from "@/components/ui/patterns";
 
 import type { DdtScope } from "@autoforge/domain";
-import { Copy, Globe2, Play } from "lucide-react";
+import { Button as AntButton } from "antd";
+import { Copy, ExternalLink, Globe2, Play } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 
 import { Button, Input, Select } from "./ui";
 import { useToast } from "./ui-feedback";
 import { copyTextToClipboard } from "@/lib/client-clipboard";
-import { ddtPublicApiPath, ddtPublicCaseUrl } from "@/lib/ddt-public-url";
+import { ddtPublicApiPath, ddtPublicCaseUrl, ddtPublicCaseViewUrl } from "@/lib/ddt-public-url";
 import { ddtApiExample, type DdtApiExampleLanguage } from "@/lib/ddt-api-examples";
 
 const RESPONSE_PREVIEW_CHARACTERS = 24_000;
@@ -40,6 +41,7 @@ export function DdtApiReference({ scope, labels }: { scope: DdtScope; labels: Dd
   const baseUrl = `${origin}${ddtPublicApiPath(scope)}`;
   const queryUrl = ddtPublicCaseUrl(baseUrl, caseId);
   const pathUrl = `${baseUrl}/cases/${encodeURIComponent(caseId.trim())}`;
+  const viewUrl = ddtPublicCaseViewUrl(baseUrl, caseId);
   const example = ddtApiExample(language, baseUrl, caseId);
 
   async function copy(content: string) {
@@ -103,7 +105,7 @@ export function DdtApiReference({ scope, labels }: { scope: DdtScope; labels: Dd
           <Globe2 size={21} aria-hidden="true" />
           <div>
             <h2>开放 API</h2>
-            <p>按 CaseID 读取用例原始 JSON，可直接用于测试脚本。</p>
+            <p>按 CaseID 读取原始 JSON，或在浏览器中按字段查看用例。</p>
           </div>
           <Badge className={cn("ddt-api-badge", ddtApiReferenceStyles["ddt-api-badge"])}>
             公开 · 只读
@@ -161,11 +163,20 @@ export function DdtApiReference({ scope, labels }: { scope: DdtScope; labels: Dd
             {querying ? <LoadingIcon size={16} /> : <Play size={16} />}{" "}
             {querying ? "查询中" : "查询用例"}
           </Button>
+          <AntButton
+            {...(origin && caseId.trim() ? { href: viewUrl } : { disabled: true })}
+            target="_blank"
+            rel="noopener noreferrer"
+            icon={<ExternalLink size={14} aria-hidden="true" />}
+          >
+            打开查看页
+          </AntButton>
         </form>
         {(
           [
             ["查询参数形式", queryUrl],
             ["路径形式", pathUrl],
+            ["网页查看", viewUrl],
           ] as const
         ).map(([label, url]) => (
           <div
@@ -194,8 +205,8 @@ export function DdtApiReference({ scope, labels }: { scope: DdtScope; labels: Dd
           </div>
         ))}
         <p>
-          两种形式返回相同内容。中文、空格、斜杠等字符需 URL
-          编码；含特殊字符时建议使用查询参数形式。
+          查询参数和路径形式均返回同一份 JSON。手工构造地址时，请对中文、空格、斜杠等字符做 URL
+          编码。
         </p>
         {result ? (
           <section

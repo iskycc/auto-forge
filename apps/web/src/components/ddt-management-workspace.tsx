@@ -232,6 +232,9 @@ export function DdtManagementWorkspace({
   const router = useRouter();
   const workspaceScope = useWorkspaceScope();
   const searchParameters = useSearchParams();
+  const isJourney = scope.caseKind === "journey";
+  const managementTab = isJourney ? "ddt-journey" : "ddt";
+  const isCurrentWorkspace = searchParameters.get("tab") === managementTab;
   const requestedTab = workspaceTab(searchParameters.get("ddtView"));
   const [tab, setActiveTab] = useState<WorkspaceTab>(requestedTab);
   const isApiTab = tab === "api";
@@ -240,7 +243,7 @@ export function DdtManagementWorkspace({
     // Let the guarded URL synchronization below commit the selected tab. An
     // optimistic local change can be reverted by the previous URL snapshot.
     const url = new URL(window.location.href);
-    url.searchParams.set("tab", "ddt");
+    url.searchParams.set("tab", managementTab);
     url.searchParams.set("ddtView", value);
     window.history.pushState(null, "", url.pathname + url.search);
   };
@@ -264,7 +267,7 @@ export function DdtManagementWorkspace({
     requestedPanel === "execution" || requestedPanel === "definition";
   const updateFilterUrl = (key: string, value: string) => {
     const url = new URL(window.location.href);
-    url.searchParams.set("tab", "ddt");
+    url.searchParams.set("tab", managementTab);
     url.searchParams.set("ddtView", "cases");
     url.searchParams.delete("ddtCaseId");
     url.searchParams.delete("ddtPanel");
@@ -356,17 +359,18 @@ export function DdtManagementWorkspace({
     [filterKey, tab, scope.projectId, scope.projectVersionId, scope.testStageId],
   );
 
-  const { projectId, projectVersionId, testStageId } = scope;
+  const { projectId, projectVersionId, testStageId, caseKind } = scope;
   const endpoint = useCallback(
     (path: string, extra?: URLSearchParams) => {
       const parameters = new URLSearchParams({ projectId, projectVersionId, testStageId });
+      if (caseKind) parameters.set("caseKind", caseKind);
       if (path === "dashboard") parameters.set("statisticsVersion", "2");
       extra?.forEach((value, key) => parameters.append(key, value));
       // Separate substring results from browser snapshots of the former prefix-only query.
       if (path === "cases" && parameters.has("query")) parameters.set("queryMatch", "contains");
       return `/api/v1/ddt/${path}?${parameters.toString()}`;
     },
-    [projectId, projectVersionId, testStageId],
+    [projectId, projectVersionId, testStageId, caseKind],
   );
 
   const load = useCallback(async () => {
@@ -456,7 +460,7 @@ export function DdtManagementWorkspace({
   ]);
 
   useEffect(() => {
-    if (isIndependentTab) return;
+    if (!isCurrentWorkspace || isIndependentTab) return;
     let cancelled = false;
     const applyFilter = async () => {
       // Returning to a recently requested filter must restart its cancelled read.
@@ -491,10 +495,10 @@ export function DdtManagementWorkspace({
       window.clearTimeout(timer);
       loadGeneration.current += 1;
     };
-  }, [confirmAction, filterKey, isIndependentTab, load]);
+  }, [confirmAction, filterKey, isCurrentWorkspace, isIndependentTab, load]);
 
   useEffect(() => {
-    if (isIndependentTab) return;
+    if (!isCurrentWorkspace || isIndependentTab) return;
     if (!imports.some((job) => ["queued", "running", "cancel_requested"].includes(job.status)))
       return;
     const timer = window.setInterval(() => {
@@ -502,7 +506,7 @@ export function DdtManagementWorkspace({
       void load();
     }, 2_000);
     return () => window.clearInterval(timer);
-  }, [imports, isIndependentTab, load]);
+  }, [imports, isCurrentWorkspace, isIndependentTab, load]);
 
   const openCase = useCallback(
     async (caseId: string) => {
@@ -549,6 +553,7 @@ export function DdtManagementWorkspace({
 
   useEffect(() => {
     if (
+      !isCurrentWorkspace ||
       tab !== "cases" ||
       busy ||
       refreshing ||
@@ -562,7 +567,17 @@ export function DdtManagementWorkspace({
     // Imports commit outside this editor. Refresh both snapshots once it is safe
     // to replace the view; a draft retains its original revision conflict guard.
     void openCase(activeCaseId);
-  }, [tab, busy, refreshing, detail, activeCaseId, editorMode, caseContentEpoch, openCase]);
+  }, [
+    isCurrentWorkspace,
+    tab,
+    busy,
+    refreshing,
+    detail,
+    activeCaseId,
+    editorMode,
+    caseContentEpoch,
+    openCase,
+  ]);
 
   const leaveEditor = useCallback(async (): Promise<boolean> => {
     if (editorStatus.current === "saving") return false;
@@ -575,7 +590,7 @@ export function DdtManagementWorkspace({
   }, [confirmAction, setEditorEpoch]);
 
   useEffect(() => {
-    if (requestedTab === tab) return;
+    if (!isCurrentWorkspace || requestedTab === tab) return;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       const discard = await leaveEditor();
@@ -592,7 +607,7 @@ export function DdtManagementWorkspace({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [leaveEditor, requestedTab, tab]);
+  }, [isCurrentWorkspace, leaveEditor, requestedTab, tab]);
 
   const showCase = useCallback(
     (caseId: string, execution: boolean) => {
@@ -610,7 +625,14 @@ export function DdtManagementWorkspace({
   );
 
   useEffect(() => {
-    if (tab !== "cases" || busy || refreshing || appliedFilters.current?.key !== filterKey) return;
+    if (
+      !isCurrentWorkspace ||
+      tab !== "cases" ||
+      busy ||
+      refreshing ||
+      appliedFilters.current?.key !== filterKey
+    )
+      return;
     const caseId = requestedCaseId || cases[0]?.caseId;
     const inspect = Boolean(requestedCaseId && requestedExecutionPreview);
     if (!caseId) return;
@@ -618,7 +640,8 @@ export function DdtManagementWorkspace({
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       const allowed = await leaveEditor();
-      if (cancelled) return;
+      if (cancelled || new URLSearchParams(window.location.search).get("tab") !== managementTab)
+        return;
       if (!allowed) {
         updateDirectoryLocation({
           ddtCaseId: activeCaseId,
@@ -639,7 +662,9 @@ export function DdtManagementWorkspace({
     cases,
     executionPreviewCaseId,
     filterKey,
+    isCurrentWorkspace,
     leaveEditor,
+    managementTab,
     refreshing,
     requestedCaseId,
     requestedExecutionPreview,
@@ -844,7 +869,7 @@ export function DdtManagementWorkspace({
   return (
     <section
       className={cn("ddt-workspace", ddtManagementWorkspaceStyles["ddt-workspace"])}
-      aria-label="DDT 管理工作台"
+      aria-label={isJourney ? "DDT 用户旅程管理工作台" : "DDT 管理工作台"}
     >
       <Tabs
         className="ddt-subtabs"
@@ -887,7 +912,11 @@ export function DdtManagementWorkspace({
       >
         <div className={tab === "cases" ? "hidden 2xl:block" : undefined}>
           <strong>DDT 工作台</strong>
-          <span>CaseID 在当前项目版本与测试阶段内唯一</span>
+          <span>
+            {isJourney
+              ? "每份表格对应一个用户旅程，文件名作为 CaseID"
+              : "CaseID 在当前项目版本与测试阶段内唯一"}
+          </span>
         </div>
         <div
           className={cn(
@@ -966,7 +995,12 @@ export function DdtManagementWorkspace({
             disabled={savingCase}
             onClick={async () => {
               if (await leaveEditor())
-                router.push(inheritWorkspaceHref("/cases/ddt-associations", workspaceScope));
+                router.push(
+                  inheritWorkspaceHref(
+                    `/cases/ddt-associations?caseKind=${caseKind ?? "standard"}`,
+                    workspaceScope,
+                  ),
+                );
             }}
           >
             <Code2 size={15} /> SR 测试类关联
@@ -1029,7 +1063,7 @@ export function DdtManagementWorkspace({
                 if (await leaveEditor()) setShowClear(true);
               }}
             >
-              清空 DDT 用例
+              {isJourney ? "清空用户旅程" : "清空 DDT 用例"}
             </Button>
           ) : null}
         </div>
@@ -1082,7 +1116,7 @@ export function DdtManagementWorkspace({
               <Metric
                 label="用例总数"
                 value={dashboard.caseCount}
-                hint={`其中 ${dashboard.journeyCount} 条用户旅程`}
+                hint={isJourney ? "按表格文件管理" : "按当前测试阶段统计"}
               />
               <Metric label="业务分组" value={dashboard.groupCount} hint="按 srNum 汇总" />
               <Metric
@@ -1596,6 +1630,7 @@ export function DdtManagementWorkspace({
       ) : null}
       {showImport ? (
         <DdtImportDialog
+          caseKind={caseKind}
           endpoint={endpoint}
           onClose={() => setShowImport(false)}
           onComplete={async () => {
@@ -1963,18 +1998,21 @@ function Templates({
 }
 
 export function DdtImportDialog({
-  description = "先预检，再选择冲突策略启动后台导入",
+  caseKind,
+  description,
   overwriteLabel = "覆盖并保留历史",
   endpoint,
   onClose,
   onComplete,
 }: {
+  caseKind?: Scope["caseKind"];
   description?: string;
   overwriteLabel?: string;
   endpoint(path: string, extra?: URLSearchParams): string;
   onClose(): void;
   onComplete(jobId: string): Promise<void>;
 }) {
+  const isJourney = caseKind === "journey";
   const [files, setFiles] = useState<File[]>([]);
   const [job, setJob] = useState<ImportJob>();
   const [strategy, setStrategy] = useState("overwrite");
@@ -1992,10 +2030,12 @@ export function DdtImportDialog({
   }>();
   const selectFiles = (selectedFiles: File[]) => {
     if (!selectedFiles.length) return;
-    const unsupportedFiles = selectedFiles.filter((file) => !isSupportedDdtImportFile(file));
+    const unsupportedFiles = selectedFiles.filter(
+      (file) => !isSupportedDdtImportFile(file, isJourney),
+    );
     if (unsupportedFiles.length) {
       setError(
-        `不支持以下文件：${unsupportedFiles.map((file) => file.name).join("、")}。请上传 XLSX、XLS、XLSB、CSV、ODS 或 ZIP 文件。`,
+        `不支持以下文件：${unsupportedFiles.map((file) => file.name).join("、")}。请上传 ${isJourney ? "XLSX、XLS、XLSB、ODS 或 ZIP" : "XLSX、XLS、XLSB、CSV、ODS 或 ZIP"} 文件。`,
       );
       return;
     }
@@ -2112,8 +2152,13 @@ export function DdtImportDialog({
     <>
       <ActionDialog
         open
-        title="导入 DDT 用例"
-        description={description}
+        title={isJourney ? "导入 DDT 用户旅程用例" : "导入 DDT 用例"}
+        description={
+          description ??
+          (isJourney
+            ? "每份表格的 data 工作表填写一行，按 STEP1_字段、STEP2_字段 等列区分步骤。"
+            : "先预检，再选择冲突策略启动后台导入")
+        }
         className="ddt-dialog w-[min(760px,calc(100vw-3rem))]"
         closeLabel="关闭弹窗"
         protectUnsavedChanges
@@ -2168,7 +2213,7 @@ export function DdtImportDialog({
                   const droppedFiles = Array.from(event.dataTransfer.files);
                   if (
                     !droppedFiles.length ||
-                    droppedFiles.some((file) => !isSupportedDdtImportFile(file))
+                    droppedFiles.some((file) => !isSupportedDdtImportFile(file, isJourney))
                   ) {
                     event.preventDefault();
                     event.stopPropagation();
@@ -2181,7 +2226,9 @@ export function DdtImportDialog({
                 <AntUpload.Dragger
                   className="ddt-dropzone"
                   multiple
-                  accept={DDT_IMPORT_FILE_ACCEPT}
+                  accept={
+                    isJourney ? DDT_IMPORT_FILE_ACCEPT.replace(",.csv", "") : DDT_IMPORT_FILE_ACCEPT
+                  }
                   disabled={busy}
                   showUploadList={false}
                   fileList={[]}
@@ -2194,7 +2241,9 @@ export function DdtImportDialog({
                     <Upload size={28} aria-hidden="true" className="text-primary" />
                     <strong>选择或拖入表格、ZIP 压缩包</strong>
                     <span className="text-xs text-muted-foreground">
-                      可分多次追加文件；支持 XLSX、XLS、XLSB、CSV、ODS、ZIP
+                      {isJourney
+                        ? "可分多次追加文件，支持 XLSX、XLS、XLSB、ODS、ZIP"
+                        : "可分多次追加文件，支持 XLSX、XLS、XLSB、CSV、ODS、ZIP"}
                     </span>
                   </div>
                 </AntUpload.Dragger>
@@ -3526,9 +3575,11 @@ function formatBytes(value: number): string {
     ? `${(value / 1_048_576).toFixed(1)} MiB`
     : `${Math.ceil(value / 1_024)} KiB`;
 }
-function isSupportedDdtImportFile(file: File): boolean {
+function isSupportedDdtImportFile(file: File, isJourney: boolean): boolean {
   const extension = file.name.split(".").pop()?.toLocaleLowerCase("en-US");
-  return Boolean(extension && DDT_IMPORT_FILE_EXTENSIONS.has(extension));
+  return Boolean(
+    extension && DDT_IMPORT_FILE_EXTENSIONS.has(extension) && (!isJourney || extension !== "csv"),
+  );
 }
 
 function downloadBlob(blob: Blob, fileName: string): void {

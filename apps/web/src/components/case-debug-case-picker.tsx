@@ -1,5 +1,7 @@
 "use client";
 
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
+
 import { Empty, Flex, Spin, Tree, Typography, type TreeDataNode } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DirectoryBranch, ReadModelStatus } from "@autoforge/contracts";
@@ -28,7 +30,7 @@ export function CaseDebugCasePicker({
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [selected, setSelected] = useState(value);
-  const scopeQuery = new URLSearchParams(scope).toString();
+  const scopeQuery = ddtScopeParameters(scope).toString();
   useEffect(() => {
     const controller = new AbortController();
     void debugRequest<{ status: ReadModelStatus }>(

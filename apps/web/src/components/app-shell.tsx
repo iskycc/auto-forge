@@ -43,6 +43,7 @@ import { configurePlatformTimeZone } from "@/lib/platform-date-time";
 import { SessionKeepalive } from "./session-keepalive";
 import { ColorModeToggle } from "./color-mode-toggle";
 import { DocumentationLink } from "./documentation-link";
+import { isDdtPublicCaseViewPath } from "@/lib/ddt-public-url";
 
 type NavigationItem = {
   label: string;
@@ -278,6 +279,7 @@ export function AppShell({
     pathname === "/docs" ||
     pathname.startsWith("/docs/") ||
     pathname.startsWith("/progress/") ||
+    isDdtPublicCaseViewPath(pathname) ||
     (pathname === "/" && !userName)
   ) {
     return children;

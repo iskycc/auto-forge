@@ -1,4 +1,6 @@
 "use client";
+
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
 import { Segmented } from "./ui/segmented";
 import { Notice } from "@/components/ui/notice";
 
@@ -41,7 +43,7 @@ export function DdtCaseSelectionDialog({
   const [working, setWorking] = useState(false);
   const [progress, setProgress] = useState<{ label: string; percent: number }>();
   const request = useRef<AbortController | null>(null);
-  const scopeQuery = new URLSearchParams(scope).toString();
+  const scopeQuery = ddtScopeParameters(scope).toString();
   useEffect(() => () => request.current?.abort(), [scopeQuery]);
 
   function invalidatePreview() {

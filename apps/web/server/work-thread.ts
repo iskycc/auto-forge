@@ -47,7 +47,11 @@ import {
   MAXIMUM_DDT_IMPORT_QUANTITY_LIMIT,
   PlatformConfigurationStore,
 } from "@autoforge/platform-config";
-import { javaSourceReferenceSchema, ddtImportColumnResolutionSchema } from "@autoforge/contracts";
+import {
+  javaSourceReferenceSchema,
+  ddtCaseKindSchema,
+  ddtImportColumnResolutionSchema,
+} from "@autoforge/contracts";
 import { parentPort, workerData } from "node:worker_threads";
 
 import type {
@@ -594,6 +598,7 @@ async function parseFile(task: Extract<WorkTask, { kind: "parse-file" }>): Promi
         mediaType: z.string(),
         content: z.instanceof(Uint8Array),
         compactRows: z.boolean().optional(),
+        caseKind: ddtCaseKindSchema.optional(),
         columnResolutions: ddtImportColumnResolutionSchema
           .omit({ uploadIndex: true })
           .array()
@@ -610,6 +615,7 @@ async function parseFile(task: Extract<WorkTask, { kind: "parse-file" }>): Promi
         fileName: input.fileName,
         mediaType: input.mediaType,
         content: input.content,
+        ...(input.caseKind ? { caseKind: input.caseKind } : {}),
         ...(input.columnResolutions ? { columnResolutions: input.columnResolutions } : {}),
       },
       input.parseLimits,

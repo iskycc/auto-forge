@@ -25,6 +25,12 @@ import {
 } from "./ddt-dashboard";
 import {
   ddtCasesInCategoriesSql,
+  ddtCaseKindFilter,
+  ddtCaseKindConflict,
+  ddtClassAvailableForKindSql,
+  ddtClassKindConflict,
+  ddtConfigurationKindSql,
+  ddtImportKindFilter,
   ddtExecutionClassIdSql,
   mapDdtExecutionClass,
   mapDdtRequirementCategory,
@@ -38,7 +44,9 @@ import {
   DomainError,
   ddtCaseCell,
   diffDdtCaseData,
-  isDdtJourney,
+  ddtKindOf,
+  ddtJourneyFieldLocation,
+  DDT_JOURNEY_FIELD,
   type DdtCase,
   type DdtCaseData,
   type DdtCaseHistory,
@@ -150,7 +158,7 @@ export class SqliteDdtRepository implements DdtRepository {
           .prepare(
             `WITH candidates AS (
         SELECT id, case_id_normalized, length(CAST(data_json AS BLOB)) AS bytes
-        FROM ddt_cases WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?
+        FROM ddt_cases WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?${ddtCaseKindFilter(input.source)}
           AND case_id_normalized > ? ORDER BY case_id_normalized LIMIT ?
       ), bounded AS (
         SELECT id, row_number() OVER (ORDER BY case_id_normalized) AS ordinal,
@@ -203,7 +211,7 @@ export class SqliteDdtRepository implements DdtRepository {
         `
       WITH candidates AS MATERIALIZED (
         SELECT id, case_id_normalized, length(CAST(data_json AS BLOB)) AS bytes
-        FROM ddt_cases WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?
+        FROM ddt_cases WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?${ddtCaseKindFilter(scope)}
           AND case_id_normalized > ? ORDER BY case_id_normalized LIMIT 256
       ), bounded AS (
         SELECT id, row_number() OVER (ORDER BY case_id_normalized) AS ordinal,
@@ -254,7 +262,7 @@ export class SqliteDdtRepository implements DdtRepository {
       parameters.push(`%${escapeLike(query.sourceName)}%`);
     }
     if (query.categoryIds) appendSqliteCategories(where, parameters, query, query.categoryIds);
-    for (const filter of query.filters) appendSqliteFilter(where, parameters, filter);
+    for (const filter of query.filters) appendSqliteFilter(where, parameters, filter, query);
     const rows = this.handle.client
       .prepare(ddtCaseListPageSql(where.join(" AND "), "?", "sqlite"))
       .all(...parameters, query.limit + 1) as DdtCaseSummaryRow[];
@@ -270,7 +278,7 @@ export class SqliteDdtRepository implements DdtRepository {
        test_stage_id AS testStageId, case_id AS caseId, case_id_normalized AS caseIdNormalized,
        sr_num AS srNum, case_kind AS kind, source_name AS sourceName, revision,
        updated_at AS updatedAt, ${executionClassColumns}
-       FROM ddt_cases WHERE project_id=? AND project_version_id=? AND test_stage_id=?
+       FROM ddt_cases WHERE project_id=? AND project_version_id=? AND test_stage_id=?${ddtCaseKindFilter(scope)}
        AND case_id_normalized=? LIMIT 1`,
       )
       .get(...scopeParameters(scope), normalize(caseId)) as DdtCaseSummaryRow | undefined;
@@ -286,7 +294,7 @@ export class SqliteDdtRepository implements DdtRepository {
                 revision, created_at AS createdAt, updated_at AS updatedAt, updated_by AS updatedBy,
                 ${executionClassColumns}
          FROM ddt_cases
-         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?
+         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?${ddtCaseKindFilter(scope)}
            AND case_id_normalized = ?
          LIMIT 1`,
       )
@@ -307,7 +315,7 @@ export class SqliteDdtRepository implements DdtRepository {
                   revision, created_at AS createdAt, updated_at AS updatedAt, updated_by AS updatedBy,
                   ${executionClassColumns}
            FROM ddt_cases
-           WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?
+           WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?${ddtCaseKindFilter(scope)}
              AND case_id_normalized IN (${placeholders})`,
         )
         .all(...scopeParameters(scope), ...ids) as DdtCaseRow[];
@@ -348,7 +356,7 @@ export class SqliteDdtRepository implements DdtRepository {
          JOIN case_sources source ON source.id = definition.source_id
          WHERE definition.project_id = ? AND definition.project_version_id = ?
            AND definition.test_stage_id = ? AND source.project_id = definition.project_id
-           AND source.status = 'ready' AND source.lifecycle_status = 'active'
+           AND source.status = 'ready' AND source.lifecycle_status = 'active' AND ${ddtClassAvailableForKindSql(scope)}
            AND (? = '' OR lower(definition.class_name) LIKE ? ESCAPE '\\'
                         OR lower(definition.display_name) LIKE ? ESCAPE '\\')
          ORDER BY definition.class_name, definition.id LIMIT ?`,
@@ -375,7 +383,7 @@ export class SqliteDdtRepository implements DdtRepository {
            WHERE definition.project_id = ? AND definition.project_version_id = ?
              AND definition.test_stage_id = ? AND definition.class_name = ?
              AND source.project_id = definition.project_id AND source.status = 'ready'
-             AND source.lifecycle_status = 'active' LIMIT 1`,
+             AND source.lifecycle_status = 'active' AND ${ddtClassAvailableForKindSql(scope)} LIMIT 1`,
       )
       .get(...scopeParameters(scope), className.trim()) as DdtExecutionClassRow | undefined;
     return row ? mapDdtExecutionClass(row) : null;
@@ -404,7 +412,7 @@ export class SqliteDdtRepository implements DdtRepository {
  CASE WHEN definition.archived THEN 1 ELSE 0 END AS archived
          FROM ddt_execution_class_range candidate
          JOIN case_definitions definition ON definition.id = candidate.execution_case_definition_id
-         WHERE candidate.project_id = ? AND candidate.project_version_id = ? AND candidate.test_stage_id = ? AND definition.class_name > ? AND (lower(definition.class_name) LIKE ? ESCAPE '\\' OR lower(definition.display_name) LIKE ? ESCAPE '\\')
+         WHERE candidate.project_id = ? AND candidate.project_version_id = ? AND candidate.test_stage_id = ? AND candidate.case_kind = ${ddtConfigurationKindSql(scope)} AND definition.class_name > ? AND (lower(definition.class_name) LIKE ? ESCAPE '\\' OR lower(definition.display_name) LIKE ? ESCAPE '\\')
          ORDER BY definition.class_name, definition.id
          LIMIT ?`,
       )
@@ -432,13 +440,13 @@ export class SqliteDdtRepository implements DdtRepository {
         `WITH sr_names AS (
  SELECT sr_num_normalized
          FROM ddt_cases
-         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND sr_num_normalized > ? AND sr_num_normalized LIKE ? ESCAPE '\\'
+         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(scope)} AND sr_num_normalized > ? AND sr_num_normalized LIKE ? ESCAPE '\\'
 
          GROUP BY sr_num_normalized
  UNION
  SELECT sr_num_normalized
          FROM ddt_sr_execution_mappings
-         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND sr_num_normalized > ? AND sr_num_normalized LIKE ? ESCAPE '\\'
+         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(scope)} AND sr_num_normalized > ? AND sr_num_normalized LIKE ? ESCAPE '\\'
 
          ORDER BY sr_num_normalized
  ), sr_window AS (
@@ -450,9 +458,9 @@ export class SqliteDdtRepository implements DdtRepository {
 
          FROM sr_names names
          LEFT JOIN ddt_sr_execution_mappings mapping
- ON mapping.project_id = ? AND mapping.project_version_id = ? AND mapping.test_stage_id = ? AND mapping.sr_num_normalized = names.sr_num_normalized
+ ON mapping.project_id = ? AND mapping.project_version_id = ? AND mapping.test_stage_id = ? AND mapping.case_kind = ${ddtConfigurationKindSql(scope)} AND mapping.sr_num_normalized = names.sr_num_normalized
 
-         LEFT JOIN ddt_requirement_categories category ON category.id = mapping.category_id
+         LEFT JOIN ddt_requirement_categories category ON category.id = mapping.category_id AND category.case_kind = mapping.case_kind
          LEFT JOIN case_definitions definition ON definition.id = CASE WHEN mapping.category_id IS NOT NULL THEN category.execution_case_definition_id ELSE mapping.execution_case_definition_id END
 
          ${query.onlyUnlinked ? "WHERE definition.id IS NULL OR mapping.legacy_conflict = 1" : ""}
@@ -460,11 +468,11 @@ export class SqliteDdtRepository implements DdtRepository {
  ) SELECT selected.*,
  COALESCE(selected."mappedSrNum", (SELECT sr_num
          FROM ddt_cases
-         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND sr_num_normalized = selected.cursor
+         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(scope)} AND sr_num_normalized = selected.cursor
          LIMIT 1)) AS "srNum",
  (SELECT COUNT(*)
          FROM ddt_cases
-         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND sr_num_normalized = selected.cursor) AS "caseCount"
+         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(scope)} AND sr_num_normalized = selected.cursor) AS "caseCount"
  FROM sr_window selected ORDER BY selected.cursor`,
       )
       .all(
@@ -507,7 +515,7 @@ export class SqliteDdtRepository implements DdtRepository {
       if (input.included) {
         const available = this.handle.client
           .prepare(
-            `SELECT definition.id
+            `SELECT ${ddtClassAvailableForKindSql(input.scope)} AS availableForKind
          FROM case_definitions definition
          JOIN case_sources source ON source.id = definition.source_id
 
@@ -516,23 +524,26 @@ export class SqliteDdtRepository implements DdtRepository {
  AND source.project_id = definition.project_id AND source.status = 'ready' AND source.lifecycle_status = 'active' `,
           )
           .get(...scopeParameters(input.scope), input.executionCaseDefinitionId) as
-          { id: string } | undefined;
+          { availableForKind: number } | undefined;
         if (!available)
           throw new DomainError(
             "DDT_EXECUTION_CLASS_UNAVAILABLE",
             "测试类已不可执行，请刷新候选列表。",
           );
-        this.handle.client
+        if (!available.availableForKind) throw ddtClassKindConflict();
+        const inserted = this.handle.client
           .prepare(
-            `INSERT INTO ddt_execution_class_range (project_id, project_version_id, test_stage_id, execution_case_definition_id)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT DO NOTHING`,
+            `INSERT INTO ddt_execution_class_range (project_id, project_version_id, test_stage_id, execution_case_definition_id, case_kind)
+         VALUES (?, ?, ?, ?, ${ddtConfigurationKindSql(input.scope)})
+         ON CONFLICT (project_id, project_version_id, test_stage_id, execution_case_definition_id)
+         DO UPDATE SET case_kind = excluded.case_kind WHERE ddt_execution_class_range.case_kind = excluded.case_kind`,
           )
           .run(...scopeParameters(input.scope), input.executionCaseDefinitionId);
+        if (!inserted.changes) throw ddtClassKindConflict();
       } else {
         const category = this.handle.client
           .prepare(
-            `SELECT name FROM ddt_requirement_categories WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND execution_case_definition_id = ? LIMIT 1`,
+            `SELECT name FROM ddt_requirement_categories WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND execution_case_definition_id = ? LIMIT 1`,
           )
           .get(...scopeParameters(input.scope), input.executionCaseDefinitionId) as
           { name: string } | undefined;
@@ -546,7 +557,7 @@ export class SqliteDdtRepository implements DdtRepository {
           .prepare(
             `SELECT sr_num
          FROM ddt_sr_execution_mappings
-         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND execution_case_definition_id = ?
+         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND execution_case_definition_id = ?
          LIMIT 1`,
           )
           .get(...scopeParameters(input.scope), input.executionCaseDefinitionId) as
@@ -560,7 +571,7 @@ export class SqliteDdtRepository implements DdtRepository {
           .prepare(
             `DELETE
          FROM ddt_execution_class_range
-         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND execution_case_definition_id = ?`,
+         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND execution_case_definition_id = ?`,
           )
           .run(...scopeParameters(input.scope), input.executionCaseDefinitionId);
       }
@@ -596,7 +607,7 @@ export class SqliteDdtRepository implements DdtRepository {
         .prepare(
           `SELECT revision
          FROM ddt_sr_execution_mappings
-         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND sr_num_normalized = ?`,
+         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND sr_num_normalized = ?`,
         )
         .get(...scopeParameters(input.scope), normalize(input.srNum)) as
         { revision: number } | undefined;
@@ -605,7 +616,7 @@ export class SqliteDdtRepository implements DdtRepository {
         .prepare(
           `SELECT id
          FROM ddt_cases
-         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND sr_num_normalized = ?
+         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND sr_num_normalized = ?
          LIMIT 1`,
         )
         .get(...scopeParameters(input.scope), normalize(input.srNum)) as { id: string } | undefined;
@@ -616,7 +627,7 @@ export class SqliteDdtRepository implements DdtRepository {
       if (input.categoryId) {
         const category = this.handle.client
           .prepare(
-            `SELECT execution_case_definition_id AS "executionCaseDefinitionId" FROM ddt_requirement_categories WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND id = ?`,
+            `SELECT execution_case_definition_id AS "executionCaseDefinitionId" FROM ddt_requirement_categories WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND id = ?`,
           )
           .get(...scopeParameters(input.scope), input.categoryId) as
           { executionCaseDefinitionId: string | null } | undefined;
@@ -637,7 +648,7 @@ export class SqliteDdtRepository implements DdtRepository {
           .prepare(
             `SELECT execution_case_definition_id
          FROM ddt_execution_class_range
-         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND execution_case_definition_id = ?`,
+         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND execution_case_definition_id = ?`,
           )
           .get(...scopeParameters(input.scope), executionCaseDefinitionId) as
           { execution_case_definition_id: string } | undefined;
@@ -666,9 +677,9 @@ export class SqliteDdtRepository implements DdtRepository {
       }
       this.handle.client
         .prepare(
-          `INSERT INTO ddt_sr_execution_mappings (project_id, project_version_id, test_stage_id, sr_num_normalized, sr_num, execution_case_definition_id, revision, legacy_conflict, updated_at, category_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-         ON CONFLICT (project_id, project_version_id, test_stage_id, sr_num_normalized)
+          `INSERT INTO ddt_sr_execution_mappings (project_id, project_version_id, test_stage_id, sr_num_normalized, sr_num, execution_case_definition_id, revision, legacy_conflict, updated_at, category_id, case_kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ${ddtConfigurationKindSql(input.scope)})
+         ON CONFLICT (project_id, project_version_id, test_stage_id, case_kind, sr_num_normalized)
          DO UPDATE SET sr_num = excluded.sr_num, execution_case_definition_id = excluded.execution_case_definition_id, category_id = excluded.category_id, revision = excluded.revision, legacy_conflict = 0, updated_at = excluded.updated_at`,
         )
         .run(
@@ -699,13 +710,13 @@ export class SqliteDdtRepository implements DdtRepository {
         .get(...scopeParameters(input.scope)) as { revision: number } | undefined;
       const current = this.handle.client
         .prepare(
-          `SELECT revision FROM ddt_requirement_categories WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND id = ?`,
+          `SELECT revision FROM ddt_requirement_categories WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND id = ?`,
         )
         .get(...scopeParameters(input.scope), input.id) as { revision: number } | undefined;
       if ((current?.revision ?? 0) !== input.expectedRevision) throw ddtMappingConflict();
       const duplicate = this.handle.client
         .prepare(
-          `SELECT id FROM ddt_requirement_categories WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND normalized_name = ? AND id <> ?`,
+          `SELECT id FROM ddt_requirement_categories WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND normalized_name = ? AND id <> ?`,
         )
         .get(...scopeParameters(input.scope), normalize(input.name), input.id) as
         { id: string } | undefined;
@@ -716,7 +727,7 @@ export class SqliteDdtRepository implements DdtRepository {
           `SELECT definition.id FROM ddt_execution_class_range candidate
  JOIN case_definitions definition ON definition.id = candidate.execution_case_definition_id
  JOIN case_sources source ON source.id = definition.source_id
- WHERE candidate.project_id = ? AND candidate.project_version_id = ? AND candidate.test_stage_id = ?
+ WHERE candidate.project_id = ? AND candidate.project_version_id = ? AND candidate.test_stage_id = ? AND candidate.case_kind = ${ddtConfigurationKindSql(input.scope)}
  AND definition.project_id = candidate.project_id AND definition.project_version_id = candidate.project_version_id AND definition.test_stage_id = candidate.test_stage_id
  AND candidate.execution_case_definition_id = ? AND definition.enabled = 1 AND definition.archived = 0 AND source.project_id = definition.project_id AND source.status = 'ready' AND source.lifecycle_status = 'active'`,
         )
@@ -730,7 +741,7 @@ export class SqliteDdtRepository implements DdtRepository {
       if (current) {
         this.handle.client
           .prepare(
-            `UPDATE ddt_requirement_categories SET name = ?, normalized_name = ?, execution_case_definition_id = ?, revision = revision + 1, updated_at = ? WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND id = ?`,
+            `UPDATE ddt_requirement_categories SET name = ?, normalized_name = ?, execution_case_definition_id = ?, revision = revision + 1, updated_at = ? WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND id = ?`,
           )
           .run(
             input.name,
@@ -743,7 +754,7 @@ export class SqliteDdtRepository implements DdtRepository {
       } else {
         this.handle.client
           .prepare(
-            `INSERT INTO ddt_requirement_categories (id,project_id,project_version_id,test_stage_id,name,normalized_name,execution_case_definition_id,revision,updated_at) VALUES (?,?,?,?,?,?,?,1,?)`,
+            `INSERT INTO ddt_requirement_categories (id,project_id,project_version_id,test_stage_id,name,normalized_name,execution_case_definition_id,revision,updated_at,case_kind) VALUES (?,?,?,?,?,?,?,1,?,${ddtConfigurationKindSql(input.scope)})`,
           )
           .run(
             input.id,
@@ -773,7 +784,7 @@ export class SqliteDdtRepository implements DdtRepository {
         .get(...scopeParameters(input.scope)) as { revision: number } | undefined;
       const current = this.handle.client
         .prepare(
-          `SELECT revision FROM ddt_requirement_categories WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND id = ?`,
+          `SELECT revision FROM ddt_requirement_categories WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND id = ?`,
         )
         .get(...scopeParameters(input.scope), input.id) as { revision: number } | undefined;
       if (current?.revision !== input.expectedRevision) throw ddtMappingConflict();
@@ -787,7 +798,7 @@ export class SqliteDdtRepository implements DdtRepository {
         );
       this.handle.client
         .prepare(
-          `DELETE FROM ddt_requirement_categories WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND id = ?`,
+          `DELETE FROM ddt_requirement_categories WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(input.scope)} AND id = ?`,
         )
         .run(...scopeParameters(input.scope), input.id);
     });
@@ -813,7 +824,7 @@ export class SqliteDdtRepository implements DdtRepository {
  definition.id AS "caseDefinitionId", definition.class_name AS "className", definition.display_name AS "displayName", definition.source_id AS "sourceId", definition.current_version AS "currentVersion",
  CASE WHEN definition.enabled THEN 1 ELSE 0 END AS enabled, CASE WHEN definition.archived THEN 1 ELSE 0 END AS archived
  FROM ddt_requirement_categories category LEFT JOIN case_definitions definition ON definition.id = category.execution_case_definition_id
- WHERE category.project_id = ? AND category.project_version_id = ? AND category.test_stage_id = ? AND category.id > ? AND category.normalized_name ${query.exactName === undefined ? "LIKE ? ESCAPE '\\'" : "= ?"}
+ WHERE category.project_id = ? AND category.project_version_id = ? AND category.test_stage_id = ? AND category.case_kind = ${ddtConfigurationKindSql(scope)} AND category.id > ? AND category.normalized_name ${query.exactName === undefined ? "LIKE ? ESCAPE '\\'" : "= ?"}
  ${query.categoryIds ? `AND category.id IN (${query.categoryIds.map(() => "?").join(",") || "NULL"})` : ""}
  ORDER BY category.id LIMIT ?`,
       )
@@ -860,7 +871,7 @@ export class SqliteDdtRepository implements DdtRepository {
                 SUM(CASE WHEN substr(updated_at, 1, 10) = substr(?, 1, 10)
                           AND updated_at != created_at THEN 1 ELSE 0 END) AS updatedToday
          FROM ddt_cases
-         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?`,
+         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?${ddtCaseKindFilter(scope)}`,
       )
       .get(generatedAt, generatedAt, ...parameters) as {
       caseCount: number;
@@ -875,7 +886,7 @@ export class SqliteDdtRepository implements DdtRepository {
           `SELECT COUNT(*) AS value FROM ddt_import_files f
            JOIN ddt_import_jobs j ON j.id = f.job_id
            WHERE j.project_id = ? AND j.project_version_id = ? AND j.test_stage_id = ?
-             AND f.status = 'succeeded'`,
+             ${ddtImportKindFilter(scope, "j.")} AND f.status = 'succeeded'`,
         )
         .get(...parameters) as { value: number }
     ).value;
@@ -884,7 +895,7 @@ export class SqliteDdtRepository implements DdtRepository {
       .prepare(
         `SELECT substr(created_at, 1, 10) AS date, COUNT(*) AS count
          FROM ddt_cases
-         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?
+         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?${ddtCaseKindFilter(scope)}
            AND created_at >= ?
          GROUP BY substr(created_at, 1, 10) ORDER BY date`,
       )
@@ -893,7 +904,7 @@ export class SqliteDdtRepository implements DdtRepository {
       count: number;
     }>;
     const executionRows = this.handle.client
-      .prepare(ddtExecutionTimelineSql(() => "?"))
+      .prepare(ddtExecutionTimelineSql(() => "?", scope))
       .all(
         ...parameters,
         ...parameters,
@@ -990,7 +1001,7 @@ export class SqliteDdtRepository implements DdtRepository {
           .prepare(
             `SELECT id, case_id AS caseId, data_json AS dataJson, revision
              FROM ddt_cases
-             WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?
+             WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?${ddtCaseKindFilter(record.scope)}
                AND case_id_normalized = ? LIMIT 1`,
           )
           .get(...scopeParameters(record.scope), normalize(record.caseId)) as
@@ -1003,6 +1014,8 @@ export class SqliteDdtRepository implements DdtRepository {
           );
         }
         const before = parseCaseData(current.dataJson);
+        if (ddtKindOf(before) !== ddtKindOf(record.nextData))
+          throw ddtCaseKindConflict(record.caseId);
         const nextCaseId = String(ddtCaseCell(record.nextData, "CaseID"));
         const nextSrNum = String(ddtCaseCell(record.nextData, "srNum"));
         const duplicate = this.handle.client
@@ -1031,7 +1044,7 @@ export class SqliteDdtRepository implements DdtRepository {
             normalize(nextCaseId),
             nextSrNum,
             normalize(nextSrNum),
-            isDdtJourney(record.nextData) ? "journey" : "standard",
+            ddtKindOf(record.nextData),
             JSON.stringify(record.nextData),
             record.actorId ?? null,
             record.updatedAt,
@@ -1104,7 +1117,7 @@ export class SqliteDdtRepository implements DdtRepository {
     const scope = scopeParameters(input);
     const totals = this.handle.client
       .prepare(
-        `SELECT COUNT(*) AS total_cases, COUNT(DISTINCT sr_num_normalized) AS total_groups FROM ddt_deleted_cases WHERE project_id=? AND project_version_id=? AND test_stage_id=?`,
+        `SELECT COUNT(*) AS total_cases, COUNT(DISTINCT sr_num_normalized) AS total_groups FROM ddt_deleted_cases WHERE project_id=? AND project_version_id=? AND test_stage_id=?${ddtCaseKindFilter(input)}`,
       )
       .get(...scope) as DdtRecycleTotalsRow;
     const parameters = [
@@ -1114,7 +1127,7 @@ export class SqliteDdtRepository implements DdtRepository {
     ];
     const rows = this.handle.client
       .prepare(
-        `SELECT MIN(sr_num) AS sr_num, sr_num_normalized, COUNT(*) AS case_count FROM ddt_deleted_cases WHERE project_id=? AND project_version_id=? AND test_stage_id=? ${input.cursor !== undefined ? "AND sr_num_normalized > ?" : ""} GROUP BY sr_num_normalized ORDER BY sr_num_normalized LIMIT ?`,
+        `SELECT MIN(sr_num) AS sr_num, sr_num_normalized, COUNT(*) AS case_count FROM ddt_deleted_cases WHERE project_id=? AND project_version_id=? AND test_stage_id=?${ddtCaseKindFilter(input)} ${input.cursor !== undefined ? "AND sr_num_normalized > ?" : ""} GROUP BY sr_num_normalized ORDER BY sr_num_normalized LIMIT ?`,
       )
       .all(...parameters) as DdtRecycleGroupRow[];
     return ddtRecycleGroupPage(rows, totals, input.limit);
@@ -1157,7 +1170,7 @@ export class SqliteDdtRepository implements DdtRepository {
       const row = this.handle.client
         .prepare(
           `SELECT * FROM ddt_deleted_cases
-           WHERE id = ? AND project_id = ? AND project_version_id = ? AND test_stage_id = ?`,
+           WHERE id = ? AND project_id = ? AND project_version_id = ? AND test_stage_id = ?${ddtCaseKindFilter(input.scope)}`,
         )
         .get(input.recycleId, ...scopeParameters(input.scope)) as DeletedCaseRow | undefined;
       if (!row) throw new DomainError("DDT_RECYCLE_NOT_FOUND", "回收站记录不存在。");
@@ -1212,7 +1225,7 @@ export class SqliteDdtRepository implements DdtRepository {
           this.handle.client
             .prepare(
               `DELETE FROM ddt_deleted_cases
-           WHERE id = ? AND project_id = ? AND project_version_id = ? AND test_stage_id = ?`,
+           WHERE id = ? AND project_id = ? AND project_version_id = ? AND test_stage_id = ?${ddtCaseKindFilter(scope)}`,
             )
             .run(recycleId, ...scopeParameters(scope)),
         )
@@ -1225,12 +1238,12 @@ export class SqliteDdtRepository implements DdtRepository {
       const parameters = [...scopeParameters(input), input.deletedBefore];
       const removed = this.handle.client
         .prepare(
-          `DELETE FROM ddt_deleted_cases WHERE id IN (SELECT id FROM ddt_deleted_cases WHERE project_id=? AND project_version_id=? AND test_stage_id=? AND deleted_at <= ? ORDER BY deleted_at,id LIMIT ?) RETURNING id`,
+          `DELETE FROM ddt_deleted_cases WHERE id IN (SELECT id FROM ddt_deleted_cases WHERE project_id=? AND project_version_id=? AND test_stage_id=?${ddtCaseKindFilter(input)} AND deleted_at <= ? ORDER BY deleted_at,id LIMIT ?) RETURNING id`,
         )
         .all(...parameters, DDT_RECYCLE_PURGE_PAGE_SIZE);
       const remaining = this.handle.client
         .prepare(
-          `SELECT 1 FROM ddt_deleted_cases WHERE project_id=? AND project_version_id=? AND test_stage_id=? AND deleted_at <= ? LIMIT 1`,
+          `SELECT 1 FROM ddt_deleted_cases WHERE project_id=? AND project_version_id=? AND test_stage_id=?${ddtCaseKindFilter(input)} AND deleted_at <= ? LIMIT 1`,
         )
         .get(...parameters);
       return { deletedCount: removed.length, hasMore: remaining !== undefined };
@@ -1277,7 +1290,7 @@ export class SqliteDdtRepository implements DdtRepository {
                 rules_json AS rulesJson, revision, created_by AS createdBy,
                 updated_by AS updatedBy, created_at AS createdAt, updated_at AS updatedAt
          FROM ddt_case_templates
-         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?
+         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(scope)}
          ORDER BY sr_num_normalized`,
       )
       .all(...scopeParameters(scope)) as TemplateRow[];
@@ -1292,7 +1305,7 @@ export class SqliteDdtRepository implements DdtRepository {
                 rules_json AS rulesJson, revision, created_by AS createdBy,
                 updated_by AS updatedBy, created_at AS createdAt, updated_at AS updatedAt
          FROM ddt_case_templates
-         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?
+         WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(scope)}
            AND sr_num_normalized = ? LIMIT 1`,
       )
       .get(...scopeParameters(scope), normalize(srNum)) as TemplateRow | undefined;
@@ -1307,7 +1320,7 @@ export class SqliteDdtRepository implements DdtRepository {
             `UPDATE ddt_case_templates
              SET sr_num = ?, sr_num_normalized = ?, name = ?, description = ?, rules_json = ?,
                  revision = revision + 1, updated_by = ?, updated_at = ?
-             WHERE id = ? AND project_id = ? AND project_version_id = ? AND test_stage_id = ?
+             WHERE id = ? AND project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(record)}
                AND revision = ?`,
           )
           .run(
@@ -1333,8 +1346,8 @@ export class SqliteDdtRepository implements DdtRepository {
           .prepare(
             `INSERT INTO ddt_case_templates
              (id, project_id, project_version_id, test_stage_id, sr_num, sr_num_normalized,
-              name, description, rules_json, revision, created_by, updated_by, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+              name, description, rules_json, revision, created_by, updated_by, created_at, updated_at, case_kind)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ${ddtConfigurationKindSql(record)})`,
           )
           .run(
             record.id,
@@ -1363,7 +1376,7 @@ export class SqliteDdtRepository implements DdtRepository {
           this.handle.client
             .prepare(
               `DELETE FROM ddt_case_templates
-           WHERE id = ? AND project_id = ? AND project_version_id = ? AND test_stage_id = ?
+           WHERE id = ? AND project_id = ? AND project_version_id = ? AND test_stage_id = ? AND case_kind = ${ddtConfigurationKindSql(scope)}
              AND revision = ?`,
             )
             .run(templateId, ...scopeParameters(scope), expectedRevision),
@@ -1382,8 +1395,8 @@ export class SqliteDdtRepository implements DdtRepository {
            (id, project_id, project_version_id, test_stage_id, status, uploads_json,
             progress_percent, total_files, valid_files, total_rows, inserted_count,
             updated_count, unchanged_count, skipped_count, failed_files, requested_by,
-            created_at, updated_at, debug_owner_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            created_at, updated_at, debug_owner_id, case_kind)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             job.id,
@@ -1403,6 +1416,7 @@ export class SqliteDdtRepository implements DdtRepository {
             job.createdAt,
             job.updatedAt,
             job.debugOwnerId ?? null,
+            job.caseKind ?? null,
           );
         const insertFile = this.handle.client.prepare(
           `INSERT INTO ddt_import_files
@@ -1570,7 +1584,7 @@ export class SqliteDdtRepository implements DdtRepository {
     const rows = this.handle.client
       .prepare(
         `SELECT * FROM ddt_import_jobs
-         WHERE debug_owner_id IS NULL AND project_id = ? AND project_version_id = ? AND test_stage_id = ?
+         WHERE debug_owner_id IS NULL AND project_id = ? AND project_version_id = ? AND test_stage_id = ?${ddtImportKindFilter(input)}
            ${input.cursor ? "AND id < ?" : ""}
          ORDER BY id DESC LIMIT ?`,
       )
@@ -1590,7 +1604,7 @@ export class SqliteDdtRepository implements DdtRepository {
     const rows = this.handle.client
       .prepare(
         `SELECT ${ddtImportJobSummaryColumns} FROM ddt_import_jobs
-       WHERE debug_owner_id IS NULL AND project_id = ? AND project_version_id = ? AND test_stage_id = ?
+       WHERE debug_owner_id IS NULL AND project_id = ? AND project_version_id = ? AND test_stage_id = ?${ddtImportKindFilter(input)}
          ${input.cursor ? "AND id < ?" : ""} ORDER BY id DESC LIMIT ?`,
       )
       .all(
@@ -1608,7 +1622,7 @@ export class SqliteDdtRepository implements DdtRepository {
       .prepare(
         `SELECT ${ddtImportJobSummaryColumns} FROM ddt_import_jobs
        WHERE id = ? AND debug_owner_id IS NULL
-         AND project_id = ? AND project_version_id = ? AND test_stage_id = ?`,
+         AND project_id = ? AND project_version_id = ? AND test_stage_id = ?${ddtImportKindFilter(input)}`,
       )
       .get(input.jobId, ...scopeParameters(input)) as DdtImportJobSummaryRow | undefined;
     return row ? mapDdtImportJobSummary(row) : null;
@@ -1619,7 +1633,7 @@ export class SqliteDdtRepository implements DdtRepository {
       .prepare(
         `SELECT f.* FROM ddt_import_files f WHERE f.job_id = ?
        AND EXISTS (SELECT 1 FROM ddt_import_jobs j WHERE j.id = f.job_id AND j.debug_owner_id IS NULL
-         AND j.project_id = ? AND j.project_version_id = ? AND j.test_stage_id = ?)
+         AND j.project_id = ? AND j.project_version_id = ? AND j.test_stage_id = ?${ddtImportKindFilter(input, "j.")})
        ${input.cursor ? "AND (f.created_at, f.id) > (?, ?)" : ""}
        ORDER BY f.created_at, f.id LIMIT ?`,
       )
@@ -1742,6 +1756,9 @@ export class SqliteDdtRepository implements DdtRepository {
         };
         for (const [index, row] of input.rows.entries()) {
           const caseData = readDdtImportedRow(row);
+          const kind = ddtKindOf(caseData);
+          if (input.scope.caseKind && kind !== input.scope.caseKind)
+            throw ddtCaseKindConflict(row.caseId);
           const normalizedCaseId = normalize(row.caseId);
           const existing = this.handle.client
             .prepare(
@@ -1768,7 +1785,7 @@ export class SqliteDdtRepository implements DdtRepository {
                 normalizedCaseId,
                 row.srNum,
                 normalize(row.srNum),
-                isDdtJourney(caseData) ? "journey" : "standard",
+                kind,
                 JSON.stringify(caseData),
                 input.fileId,
                 input.sourceName,
@@ -1781,6 +1798,7 @@ export class SqliteDdtRepository implements DdtRepository {
             outcome = "inserted";
           } else {
             const before = parseCaseData(existing.dataJson);
+            if (ddtKindOf(before) !== kind) throw ddtCaseKindConflict(row.caseId);
             if (JSON.stringify(before) === JSON.stringify(caseData)) {
               result.unchangedCount += 1;
               outcome = "unchanged";
@@ -1801,7 +1819,7 @@ export class SqliteDdtRepository implements DdtRepository {
                   row.caseId,
                   row.srNum,
                   normalize(row.srNum),
-                  isDdtJourney(caseData) ? "journey" : "standard",
+                  kind,
                   JSON.stringify(caseData),
                   input.fileId,
                   input.sourceName,
@@ -1887,7 +1905,7 @@ export class SqliteDdtRepository implements DdtRepository {
                   test_stage_id AS testStageId, case_id AS caseId, sr_num AS srNum,
                   case_kind AS kind, data_json AS dataJson, source_name AS sourceName,
                   revision, created_at AS createdAt, updated_at AS updatedAt, updated_by AS updatedBy
-           FROM ddt_cases WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?
+           FROM ddt_cases WHERE project_id = ? AND project_version_id = ? AND test_stage_id = ?${ddtCaseKindFilter(scope)}
              AND case_id_normalized IN (${ids.map(() => "?").join(",")})`,
         )
         .all(...scopeParameters(scope), ...ids) as DdtCaseRow[];
@@ -1915,6 +1933,7 @@ export class SqliteDdtRepository implements DdtRepository {
       projectId: row.project_id,
       projectVersionId: row.project_version_id,
       testStageId: row.test_stage_id,
+      ...(row.case_kind ? { caseKind: row.case_kind } : {}),
       status: row.status,
       ...(row.conflict_strategy ? { conflictStrategy: row.conflict_strategy } : {}),
       ...(row.overwrite_reason ? { overwriteReason: row.overwrite_reason } : {}),
@@ -1991,6 +2010,7 @@ type ImportFileRow = Omit<DdtImportFile, "archiveEntryName" | "errorSummary"> & 
 };
 
 type ImportJobRow = {
+  case_kind: DdtScope["caseKind"] | null;
   debug_owner_id: string | null;
   id: string;
   project_id: string;
@@ -2185,8 +2205,11 @@ function normalize(value: string): string {
 }
 
 function scopeSql(scope: DdtScope): string[] {
-  void scope;
-  return ["project_id = ?", "project_version_id = ?", "test_stage_id = ?"];
+  return [
+    "project_id = ?",
+    "project_version_id = ?",
+    `test_stage_id = ?${ddtCaseKindFilter(scope)}`,
+  ];
 }
 
 function scopeParameters(scope: DdtScope): [string, string, string] {
@@ -2201,8 +2224,11 @@ function appendSqliteFilter(
   where: string[],
   parameters: SqlValue[],
   filter: DdtCaseListQuery["filters"][number],
+  scope: DdtScope,
 ): void {
-  const path = `$.${JSON.stringify(filter.field)}`;
+  const location = scope.caseKind === "journey" && ddtJourneyFieldLocation(filter.field);
+  const names = location ? [DDT_JOURNEY_FIELD, location.step, location.field] : [filter.field];
+  const path = "$." + names.map((name) => JSON.stringify(name)).join(".");
   const expression =
     filter.field === "CaseID"
       ? "case_id"

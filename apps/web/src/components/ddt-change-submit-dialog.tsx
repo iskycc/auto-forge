@@ -1,4 +1,6 @@
 "use client";
+
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Flex, Input, Table, Tag, Typography } from "antd";
 import type { DdtScope } from "@autoforge/domain";
@@ -20,7 +22,7 @@ export function DdtChangeSubmitDialog({
   onClose(): void;
   onSubmitted(): void;
 }) {
-  const baseUrl = `/api/v1/ddt-changes?${new URLSearchParams(scope)}`;
+  const baseUrl = `/api/v1/ddt-changes?${ddtScopeParameters(scope)}`;
   const [page, setPage] = useState<CandidatePage>({ items: [] });
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");

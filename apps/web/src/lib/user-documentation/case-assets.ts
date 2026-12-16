@@ -116,11 +116,11 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
       "用户旅程",
     ],
     diagram: {
-      title: "DDT 导入的确认过程",
-      caption: "先检查表头和用例标识，预检处理冲突，再确认是否覆盖已有用例。",
+      title: "普通 DDT 与用户旅程的导入流程",
+      caption: "从对应的分栏上传表格，预检时处理冲突，再确认是否覆盖已有用例。",
       nodes: [
-        { title: "准备表格", detail: "CaseID 与原始字段" },
-        { title: "上传预检", detail: "多文件或压缩包" },
+        { title: "准备表格", detail: "普通 DDT 填 CaseID，旅程用文件名和 STEP 列" },
+        { title: "上传预检", detail: "在对应分栏上传表格或压缩包" },
         { title: "处理冲突", detail: "核对覆盖与说明" },
         { title: "确认导入", detail: "查看结果与历史" },
       ],
@@ -130,7 +130,7 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
         id: "prepare-file",
         title: "准备文件与表头",
         paragraphs: [
-          "使用清晰、稳定的 CaseID 标识业务用例，中文 CaseID 可以保留。字段名写在表头，字段值按业务原样填写；用户旅程应按对应模板准备。",
+          "在用例管理选择“DDT 用例”。使用 data 工作表，每行对应一个用例，并填写 CaseID 和 srNum。中文 CaseID 可以保留，业务字段按原样填写。",
           "一个文件可先做小范围试导入，检查预检结果和字段内容，再提交完整范围。平台导出格式可用于迁移；跨平台核对时，还应使用专用三方校验脚本验证表格、源平台与目标平台。",
         ],
       },
@@ -160,11 +160,56 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
         ],
       },
       {
+        id: "user-journey",
+        title: "独立导入和执行 DDT 用户旅程",
+        keywords: ["用户旅程用例", "STEP1", "STEP2", "STEP3", "步骤字段", "文件名", "旅程导出"],
+        table: {
+          columns: ["工作表", "文件名", "表头示例", "唯一的数据行"],
+          rows: [
+            [
+              "data",
+              "付款到回执.xlsx",
+              "srNum、STEP1_action、STEP2_action、STEP3_action",
+              "PAYMENT、提交付款、查询回执、核对记录",
+            ],
+          ],
+        },
+        steps: [
+          {
+            title: "准备旅程表格",
+            detail:
+              "文件名去掉扩展名后作为用例名和 CaseID。一份表格只能有一行有效数据。公共字段直接使用字段名，步骤字段使用 STEP1_、STEP2_ 等前缀。用 srNum 或 SRID 将多份旅程归到同一个 SR，省略时使用用例名。",
+          },
+          {
+            title: "从用户旅程入口导入",
+            detail:
+              "选择“DDT 用户旅程用例”后点击“导入表格”。可同时上传多份工作簿，或上传包含这些工作簿的 ZIP。预检会校验行数和步骤列，覆盖时可填写说明。当前阶段的 CaseID 在两类 DDT 用例之间保持唯一。",
+          },
+          {
+            title: "关联旅程执行类并加入任务",
+            detail:
+              "在该页进入“SR 测试类关联”，选择专用于用户旅程的候选测试类，创建需求分类并关联 SR。同一个任务可以包含普通、DDT 和用户旅程用例，任务成员和执行明细会标出“用户旅程用例”。",
+          },
+          {
+            title: "按步骤查看和导出",
+            detail:
+              "详情可逐个切换 STEP，并查看共享字段及修改历史。高级检索、继承、回收站和字段模板按当前分栏操作。导出旅程得到 ZIP，其中每个用例有一份可再次导入的 Excel。",
+          },
+        ],
+        paragraphs: [
+          "读取需要当前项目的用例查看权限，导入、类别配置和用例维护需要用例管理权限，加入任务还需要该任务的编辑权限。",
+          "已有步骤数据会在用户旅程分栏显示。混合阶段的历史执行类配置归入 DDT 用例，请在用户旅程分栏为旅程 SR 配置对应的分类和执行类。",
+        ],
+        links: [
+          { label: "配置 SR 与执行类", topic: "sr-associations", section: "execution-class" },
+        ],
+      },
+      {
         id: "import-to-task",
         title: "把本次导入的 CaseID 加入任务",
         keywords: ["导入任务", "加入用例任务", "导出本任务 CaseID", "本次导入的用例"],
         paragraphs: [
-          "在“数据用例”的“导入任务”找到该条记录，点击“加入用例任务”。可加入当前版本的任务，也可在弹窗中创建任务。核对数量与任务状态并填写加入原因，再点击“加入任务”。",
+          "在对应的 DDT 分栏打开“导入任务”，找到记录后点击“加入用例任务”。可加入当前版本的任务，也可在弹窗中创建任务。核对数量与任务状态并填写加入原因，再点击“加入任务”。",
           "清单包含本次新增、更新、未变及按策略跳过的已有用例。失败文件和无效行不会进入清单。可先点击“导出本任务 CaseID”保留核对清单。归档任务需先恢复；锁定中的任务由锁定人及其授权的可编辑人变更成员。",
         ],
         links: [
@@ -240,6 +285,38 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
           { label: "提交个人 DDT 变更", topic: "case-debug", section: "personal-ddt" },
         ],
       },
+      {
+        id: "open-api-view",
+        title: "通过开放 API 链接查看单个用例",
+        keywords: ["网页查看", "/view", "公开用例", "原始 JSON", "搜索字段名"],
+        steps: [
+          {
+            title: "选择用例范围",
+            detail: "在用例管理选定项目、版本和测试阶段，进入 DDT 分栏的“开放 API”。",
+          },
+          {
+            title: "打开或复制查看地址",
+            detail:
+              "填写 CaseID 后点击“打开查看页”，或从“网页查看”复制地址。持有完整地址的人可以匿名只读查看该用例。",
+          },
+          {
+            title: "查看字段或原始 JSON",
+            detail:
+              "可按字段名筛选，旅程用例还可切换各个 STEP 和共享字段。点“原始 JSON”可打开同一用例的机器可读响应。",
+          },
+        ],
+        table: {
+          columns: ["单用例地址末尾", "浏览器返回内容"],
+          rows: [
+            ["/case?caseId=CASE-001", "原始 JSON"],
+            ["/case/view?caseId=CASE-001", "用例查看页"],
+            ["/cases/CASE-001/view", "用例查看页"],
+          ],
+        },
+        paragraphs: [
+          "三个地址都使用开放 API 中同一个项目、版本和阶段前缀。手工拼接时请对 CaseID 做 URL 编码。缺少 CaseID、范围不匹配或用例已移入回收站时，查看页会提示核对链接。",
+        ],
+      },
     ],
     related: ["sr-associations", "case-tasks", "case-debug", "execution-records"],
   },
@@ -296,8 +373,9 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
         title: "从个人 DDT 调试库提交正式变更",
         keywords: ["个人 DDT API", "我的申请", "提交变更", "变更审核"],
         paragraphs: [
+          "上传普通 DDT 表格时使用“导入表格”。上传单行 STEP 表格时使用“导入用户旅程”，两者都保存在个人调试库。",
           "DDT 调试页的个人 DDT API 随本次运行传给 Adapter。使用完整链接可查询个人调试数据，请按用例数据权限分享。日常调试修改保存在个人库。",
-          "验证用例后，点击“提交变更”，核对差异并提交，在“我的申请”跟踪结果。有权限的人员在 DDT 管理的“变更审核”中处理，通过审核后才应用到正式库。",
+          "验证用例后，点击“提交变更”，核对差异并提交，在“我的申请”跟踪结果。有权限的人员可在用例管理的 DDT 分栏打开“变更审核”并处理申请。",
         ],
         links: [
           { label: "正式 DDT 用例的字段与历史", topic: "ddt-cases", section: "fields-history" },
@@ -350,7 +428,7 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
           {
             title: "检查可执行状态",
             detail:
-              "DDT 必须具有有效执行类，并具备完整依赖。普通用例与 DDT 均使用 CoTest Adapter，无需选择开关；缺项会在执行预检中提示。",
+              "DDT 和用户旅程应分别在对应分栏配置候选类、分类和 SR 关联。同一个测试类仅可属于一个分栏的候选范围。运行前核对依赖，执行预检会指出缺项。",
           },
         ],
       },
@@ -420,12 +498,12 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
           {
             title: "创建任务",
             detail:
-              "在目标版本下设置任务名称和说明。创建后从普通用例、DDT 管理或清单选择中加入用例。",
+              "在目标版本下设置任务名称和说明。创建后可从普通用例、DDT 用例、DDT 用户旅程用例或清单选择中加入用例。",
           },
           {
             title: "核对成员",
             detail:
-              "在任务详情检查普通、DDT 和总数量；需要减少范围时，使用勾选或清单匹配后的排除操作。",
+              "在任务详情核对用例总数、各类成员和执行类。用户旅程成员会单独标记。需要缩小范围时，可勾选或按清单匹配并排除。",
           },
           {
             title: "配置策略",

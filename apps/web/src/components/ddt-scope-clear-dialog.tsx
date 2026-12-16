@@ -1,5 +1,7 @@
 "use client";
 
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
+
 import { useEffect, useRef, useState } from "react";
 import { Descriptions, Progress } from "antd";
 import {
@@ -35,7 +37,8 @@ export function DdtScopeClearDialog({
   onClose(): void;
   onChanged(): Promise<void>;
 }) {
-  const endpoint = `/api/v1/ddt/clear?${new URLSearchParams(scope)}`;
+  const endpoint = `/api/v1/ddt/clear?${ddtScopeParameters(scope)}`;
+  const caseLabel = scope.caseKind === "journey" ? "用户旅程用例" : "DDT 用例";
   const [preview, setPreview] = useState<DdtScopeClearPreview>();
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
@@ -126,7 +129,7 @@ export function DdtScopeClearDialog({
   return (
     <ActionDialog
       open
-      title="清空当前范围 DDT 用例"
+      title={`清空当前范围 ${caseLabel}`}
       closeDisabled={busy}
       onClose={onClose}
       description={scopeLabel}
@@ -158,9 +161,8 @@ export function DdtScopeClearDialog({
     >
       <div className="grid min-w-0 gap-4">
         <Notice tone="warning">
-          永久删除当前项目、版本、测试阶段的 DDT
-          用例、回收站记录及修改历史，并从任务中移除这些用例。任务、普通 TestNG
-          用例和已有执行记录保留。此操作无法恢复。
+          永久删除当前项目、版本和测试阶段的{caseLabel}
+          、回收站记录及修改历史，并从任务中移除这些用例。此操作无法恢复。
         </Notice>
         {!preview && !error ? <LoadingStateMessage>正在核对清空范围…</LoadingStateMessage> : null}
         {preview ? (
@@ -169,7 +171,7 @@ export function DdtScopeClearDialog({
               size="small"
               column={2}
               items={[
-                { key: "cases", label: "活动 DDT 用例", children: preview.activeCases },
+                { key: "cases", label: `活动 ${caseLabel}`, children: preview.activeCases },
                 { key: "recycle", label: "回收站记录", children: preview.recycledCases },
                 { key: "suites", label: "关联任务", children: preview.affectedSuites },
                 { key: "members", label: "需移除任务成员", children: preview.suiteMembers },

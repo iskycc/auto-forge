@@ -1848,6 +1848,7 @@ export type CreateRunBatchRecord = {
     caseType?: "testng" | "ddt";
     executionCaseDefinitionId?: string;
     ddtSrNum?: string;
+    ddtCaseKind?: ExecutionRun["ddtCaseKind"];
   }>;
   adapter?: CaseSuiteExecutionPolicy["adapter"];
   adapterRuntimeSnapshot?: RunBatchAdapterRuntimeSnapshot;

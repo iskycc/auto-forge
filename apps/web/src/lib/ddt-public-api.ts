@@ -26,6 +26,30 @@ export function publicDdtOptions(): NextResponse {
   });
 }
 
+export async function getPublicDdtCaseData(
+  scope: DdtScope,
+  caseId: string | null,
+  debugAccess?: { ownerUserId: string; accessKey: string },
+) {
+  const {
+    projectId,
+    projectVersionId,
+    testStageId,
+    caseId: scopedCaseId,
+  } = ddtCaseLookupSchema.parse({ ...scope, caseId });
+  const services = await getPlatformServices();
+  // Use the three IDs from the path for the indexed lookup, even when a query supplies a scope.
+  if (debugAccess) {
+    const { ownerUserId } = ddtDebugAccessSchema.parse(debugAccess);
+    return services.ddtDebug.readPublic(
+      { ...scope, ownerUserId },
+      debugAccess.accessKey,
+      scopedCaseId,
+    );
+  }
+  return services.ddtCases.getData({ projectId, projectVersionId, testStageId }, scopedCaseId);
+}
+
 export async function readPublicDdtCase(
   request: Request,
   scope: DdtScope,
@@ -36,25 +60,7 @@ export async function readPublicDdtCase(
   const currentRequestId = requestId(request);
   let response: NextResponse;
   try {
-    const input = ddtCaseLookupSchema.parse({ ...scope, caseId });
-    const services = await getPlatformServices();
-    // Scope comes exclusively from the path. The indexed repository lookup includes
-    // all three IDs; no global fallback, session lookup or per-read statistics write.
-    const payload = debugAccess
-      ? await services.ddtDebug.readPublic(
-          { ...scope, ownerUserId: ddtDebugAccessSchema.parse(debugAccess).ownerUserId },
-          debugAccess.accessKey,
-          input.caseId,
-        )
-      : await services.ddtCases.getData(
-          {
-            projectId: input.projectId,
-            projectVersionId: input.projectVersionId,
-            testStageId: input.testStageId,
-          },
-          input.caseId,
-        );
-    response = NextResponse.json(payload);
+    response = NextResponse.json(await getPublicDdtCaseData(scope, caseId, debugAccess));
   } catch (error) {
     response = await apiErrorResponse(error, currentRequestId);
   }

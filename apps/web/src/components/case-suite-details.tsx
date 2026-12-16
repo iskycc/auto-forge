@@ -907,7 +907,7 @@ function SuiteDdtGroup({
               >
                 DDT
               </span>
-              <small>{item.ddtCase.kind === "journey" ? "用户旅程" : "数据用例"}</small>
+              <small>{item.ddtCase.kind === "journey" ? "用户旅程用例" : "数据用例"}</small>
               {canManage ? (
                 <Button
                   aria-label={`移除 ${item.ddtCase.caseId}`}

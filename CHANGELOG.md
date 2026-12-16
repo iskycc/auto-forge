@@ -6,6 +6,26 @@ and known limitations.
 
 ## Unreleased
 
+## 1.25.7 - 2026-12-16
+
+### Added
+
+- 用例管理新增独立的「DDT 用户旅程用例」分栏。每份表格的 `data` 工作表只填写一行，文件名去掉扩展名后作为用例名和 CaseID，`STEP1_`、`STEP2_` 等列区分步骤。详情按步骤和共享字段展示，旅程导出为每例一份 Excel 的 ZIP。
+- 普通 DDT 与用户旅程独立配置 SR 分类、候选执行类和字段模板。混合任务支持选择三种用例，任务成员与执行明细为旅程显示独立标记。
+- DDT 开放 API 提供 `/case/view?caseId={CaseID}` 和 `/cases/{CaseID}/view`。页面沿用公开接口的匿名只读范围，支持搜索字段、展开长文本、切换旅程步骤和打开原始 JSON。
+- 新增普通 TestNG 执行流程 Wiki，包含九个步骤的实例截图和全流程示意图。站内帮助同步说明旅程导入、执行和查看链接。
+
+### Migration and compatibility
+
+- Lite 与 Full 应用 SQLite 和 PostgreSQL 的 `0111_ddt_journey_scope` 迁移，保留历史用例、任务成员与执行记录。只有旅程的阶段自动迁移原分类和执行类配置。原先混用普通 DDT 与旅程的阶段保留普通 DDT 配置，需为旅程单独关联执行类。
+- 继续使用现有 Runner 协议和 CoTest Adapter 数据格式。离线资产包含 amd64、arm64 后端镜像、部署包与发布元数据。两种镜像均内置双架构 Runner Agent。
+
+### Verification
+
+- DDT 旅程和查看页分别通过 126 项、91 项定向测试。SQLite 和 PostgreSQL 的迁移、个人调试及导入进度通过补充集成验证。Web 和 Worker 生产构建、变更格式、ESLint 和类型检查通过。
+- Lite 与 Full 的带数据 Playwright 验证通过，覆盖独立导入、混合批跑、公开查看和现有 DDT API。已审查 1024 × 768 和 1536 × 960 视口的界面截图。
+- 本次采用快速发布流程，复用定向验证并执行 Release。完整标准 CI、Release checks 和发布后验收未运行。
+
 ## 1.25.6 - 2026-12-11
 
 ### Fixed

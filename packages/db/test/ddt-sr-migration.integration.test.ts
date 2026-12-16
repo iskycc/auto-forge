@@ -157,6 +157,115 @@ for (const dialect of ["sqlite", "postgres"] as const) {
   );
 }
 
+for (const dialect of ["sqlite", "postgres"] as const) {
+  describe.skipIf(dialect === "postgres" && !process.env.AUTOFORGE_TEST_POSTGRES_URL)(
+    `${dialect} DDT journey upgrade`,
+    { timeout: 30_000 },
+    () => {
+      it("keeps legacy data and moves configuration only for journey-only stages", async () => {
+        const database = await legacyDatabase(dialect);
+        const folder = resolve(
+          import.meta.dirname,
+          `../drizzle/${dialect === "sqlite" ? "sqlite" : "postgresql"}`,
+        );
+        const migration = "0111_ddt_journey_scope.sql";
+        const project = "00000000-0000-7000-8000-000000000001";
+        const now = "2026-12-16T00:00:00.000Z";
+        try {
+          const previous = (await readdir(folder))
+            .filter((file) => file.endsWith(".sql") && file < migration)
+            .sort();
+          for (const file of previous)
+            await database.execute(await readFile(resolve(folder, file), "utf8"));
+          await database.execute(`
+            INSERT INTO project_versions (id,project_id,name,normalized_name,created_at,updated_at)
+            VALUES ('journeys','${project}','Journeys','journeys','${now}','${now}');
+          `);
+          for (const [stage, position] of [
+            ["journey", 0],
+            ["mixed", 1],
+          ] as const) {
+            await database.execute(`
+              INSERT INTO test_stages (id,project_id,project_version_id,name,normalized_name,position,created_at,updated_at)
+              VALUES ('${stage}','${project}','journeys','${stage}','${stage}',${position},'${now}','${now}');
+              INSERT INTO ddt_execution_configuration (project_id,project_version_id,test_stage_id,revision)
+              VALUES ('${project}','journeys','${stage}',1);
+              INSERT INTO ddt_requirement_categories (id,project_id,project_version_id,test_stage_id,name,normalized_name,revision,updated_at)
+              VALUES ('${stage}-category','${project}','journeys','${stage}','支付','支付',2,'${now}');
+              INSERT INTO ddt_sr_execution_mappings (project_id,project_version_id,test_stage_id,sr_num_normalized,sr_num,revision,updated_at,category_id)
+              VALUES ('${project}','journeys','${stage}','pay','PAY',3,'${now}','${stage}-category');
+              INSERT INTO ddt_case_templates
+                (id,project_id,project_version_id,test_stage_id,sr_num,sr_num_normalized,name,revision,created_at,updated_at)
+              VALUES ('${stage}-template','${project}','journeys','${stage}','PAY','pay','Template',1,'${now}','${now}');
+              INSERT INTO ddt_cases (id,project_id,project_version_id,test_stage_id,case_id,case_id_normalized,sr_num,sr_num_normalized,case_kind,data_json,revision,created_at,updated_at)
+              VALUES ('${stage}-case','${project}','journeys','${stage}','${stage}-case','${stage}-case','PAY','pay','journey',
+                '{"用户旅程":{"step1":{"action":"付款"}}}',5,'${now}','${now}');
+            `);
+          }
+          await database.execute(`
+            INSERT INTO ddt_deleted_cases
+              (id,ddt_case_id,project_id,project_version_id,test_stage_id,case_id,case_id_normalized,sr_num,sr_num_normalized,case_kind,data_json,case_created_at,case_updated_at,deleted_at)
+            VALUES ('recycled','old-case','${project}','journeys','mixed','old','old','PAY','pay','standard','{}','${now}','${now}','${now}');
+          `);
+          const before = await database.query(
+            "SELECT id, data_json, revision FROM ddt_cases ORDER BY id",
+          );
+          const upgrade = await readFile(resolve(folder, migration), "utf8");
+          await database.execute("BEGIN");
+          await database.execute(upgrade);
+          await expect(
+            database.query("SELECT * FROM missing_journey_upgrade_fixture"),
+          ).rejects.toThrow();
+          await database.execute("ROLLBACK");
+          await expect(
+            database.query("SELECT case_kind FROM ddt_requirement_categories"),
+          ).rejects.toThrow();
+          expect(
+            await database.query("SELECT id, data_json, revision FROM ddt_cases ORDER BY id"),
+          ).toEqual(before);
+
+          await database.execute("BEGIN");
+          await database.execute(upgrade);
+          await database.execute("COMMIT");
+          expect(
+            await database.query("SELECT id, data_json, revision FROM ddt_cases ORDER BY id"),
+          ).toEqual(before);
+          for (const table of [
+            "ddt_requirement_categories",
+            "ddt_sr_execution_mappings",
+            "ddt_case_templates",
+          ]) {
+            expect(
+              await database.query(
+                `SELECT test_stage_id,case_kind FROM ${table} ORDER BY test_stage_id`,
+              ),
+            ).toEqual([
+              { test_stage_id: "journey", case_kind: "journey" },
+              { test_stage_id: "mixed", case_kind: "standard" },
+            ]);
+          }
+          await database.execute(`
+            INSERT INTO ddt_requirement_categories (id,project_id,project_version_id,test_stage_id,case_kind,name,normalized_name,revision,updated_at)
+            VALUES ('journey-payment','${project}','journeys','mixed','journey','支付','支付',1,'${now}');
+            INSERT INTO ddt_sr_execution_mappings (project_id,project_version_id,test_stage_id,case_kind,sr_num_normalized,sr_num,revision,updated_at,category_id)
+            VALUES ('${project}','journeys','mixed','journey','pay','PAY',1,'${now}','journey-payment');
+          `);
+          expect(
+            await database.query(
+              "SELECT case_kind, category_id FROM ddt_sr_execution_mappings WHERE test_stage_id='mixed' ORDER BY case_kind",
+            ),
+          ).toEqual([
+            { case_kind: "journey", category_id: "journey-payment" },
+            { case_kind: "standard", category_id: "mixed-category" },
+          ]);
+        } finally {
+          await database.dispose();
+        }
+      });
+    },
+  );
+}
+
 async function legacyDatabase(dialect: "sqlite" | "postgres") {
   if (dialect === "sqlite") {
     const directory = await mkdtemp(resolve(tmpdir(), "ddt-sr-migration-"));

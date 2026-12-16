@@ -258,7 +258,7 @@ test("large pages reuse browser and database snapshots and refresh after imports
     await route.continue();
   });
   try {
-    await page.getByRole("link", { name: "DDT 管理", exact: true }).click();
+    await page.getByRole("link", { name: "DDT 用例", exact: true }).click();
     await page.getByRole("tab", { name: "用例", exact: true }).click();
     await expect(page.getByRole("button", { name: "刷新", exact: true })).toBeEnabled();
     await expect(page.getByText("正在加载 DDT 工作台", { exact: true })).toHaveCount(0);

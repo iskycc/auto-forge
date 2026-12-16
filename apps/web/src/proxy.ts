@@ -4,6 +4,7 @@ import {
   authenticationReturnPath,
   loginPath,
 } from "./lib/authentication-return-path";
+import { isDdtPublicCaseViewPath } from "./lib/ddt-public-url";
 
 const PUBLIC_PATHS = new Set([
   "/",
@@ -22,7 +23,9 @@ const PUBLIC_PREFIXES = ["/share/", "/progress/", "/docs/"];
 
 export function isPublicPath(pathname: string): boolean {
   return (
-    PUBLIC_PATHS.has(pathname) || PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix))
+    PUBLIC_PATHS.has(pathname) ||
+    PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix)) ||
+    isDdtPublicCaseViewPath(pathname)
   );
 }
 
@@ -73,5 +76,6 @@ export const config = {
   // them outside the page proxy avoids Next's proxy body buffering and 10 MiB cap.
   matcher: [
     "/((?!api(?:/|$)|_next(?:/|$)|favicon.ico|robots.txt|.*\\.(?:png|jpg|jpeg|gif|svg|ico)$).*)",
+    "/api/v1/public/ddt/projects/:projectId/versions/:projectVersionId/stages/:testStageId/case/view",
   ],
 };

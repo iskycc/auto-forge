@@ -1,4 +1,6 @@
 "use client";
+
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
 import { useEffect, useState } from "react";
 import { Alert, Spin, Typography } from "antd";
 import type { DdtCase, DdtScope } from "@autoforge/domain";
@@ -22,7 +24,7 @@ export function CaseDebugDdtEditor({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const toast = useToast();
-  const url = `/api/v1/case-debug/ddt/cases/${encodeURIComponent(caseId)}?${new URLSearchParams(scope)}`;
+  const url = `/api/v1/case-debug/ddt/cases/${encodeURIComponent(caseId)}?${ddtScopeParameters(scope)}`;
   useEffect(() => {
     const controller = new AbortController();
     void debugRequest<DdtCase>(url, { signal: controller.signal })

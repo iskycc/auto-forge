@@ -1,5 +1,7 @@
 "use client";
 
+import { ddtScopeParameters } from "@/lib/ddt-scope-query";
+
 import { Empty, Flex, Typography } from "antd";
 import { UploadCloud, Search, FolderTree } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -62,11 +64,12 @@ export function CaseDebugInput({
   const [hasPreviousPage, setHasPreviousPage] = useState(false);
   const [loading, setLoading] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importingJourney, setImportingJourney] = useState(false);
   const [importJobId, setImportJobId] = useState("");
   const [error, setError] = useState("");
   const requestGeneration = useRef(0);
   const toast = useToast();
-  const scopeQuery = new URLSearchParams(scope).toString();
+  const scopeQuery = ddtScopeParameters(scope).toString();
   const label = kind === "jar" ? "测试类" : "DDT 用例";
 
   const search = useCallback(
@@ -190,10 +193,29 @@ export function CaseDebugInput({
       <Flex justify="space-between" align="center" gap="small" wrap>
         <Typography.Text strong>{label}</Typography.Text>
         {canUpload ? (
-          <Button disabled={disabled} onClick={() => setImporting(true)}>
-            <UploadCloud size={15} />
-            {kind === "jar" ? "上传 JAR" : "导入表格"}
-          </Button>
+          <Flex wrap gap="small">
+            <Button
+              disabled={disabled}
+              onClick={() => {
+                setImportingJourney(false);
+                setImporting(true);
+              }}
+            >
+              <UploadCloud size={15} />
+              {kind === "jar" ? "上传 JAR" : "导入表格"}
+            </Button>
+            {kind === "ddt" ? (
+              <Button
+                disabled={disabled}
+                onClick={() => {
+                  setImportingJourney(true);
+                  setImporting(true);
+                }}
+              >
+                导入用户旅程
+              </Button>
+            ) : null}
+          </Flex>
         ) : null}
       </Flex>
       {kind === "ddt" ? (
@@ -346,9 +368,16 @@ export function CaseDebugInput({
       ) : null}
       {importing && kind === "ddt" ? (
         <DdtImportDialog
+          caseKind={importingJourney ? "journey" : "standard"}
           overwriteLabel="覆盖个人数据"
-          description="仅导入个人调试库，不会修改正式用例。先预检，再选择冲突策略。"
-          endpoint={endpoint}
+          description={
+            importingJourney
+              ? "每份表格的 data 工作表填写一行，使用 STEP1_字段 等列区分步骤。数据导入个人调试库。"
+              : "仅导入个人调试库，不会修改正式用例。先预检，再选择冲突策略。"
+          }
+          endpoint={(path) =>
+            `${endpoint(path)}&caseKind=${importingJourney ? "journey" : "standard"}`
+          }
           onClose={() => setImporting(false)}
           onComplete={async (jobId) => {
             setImporting(false);

@@ -577,14 +577,15 @@ test("debug workspace imports JAR and personal DDT assets, executes existing and
     { method: "POST", body: { name: "另一个调试阶段", description: "范围隔离验证" } },
   );
   expect(anotherStage.status).toBe(201);
-  await selectProjectContext(page, scope.projectId, scope.projectVersionId, anotherStage.body.id);
-  await page.goto(savedUrl);
+  const anotherStageUrl = new URL(savedUrl);
+  // Keep the original result parameters to exercise validation against the stage in the URL.
+  anotherStageUrl.searchParams.set("testStageId", anotherStage.body.id);
+  await page.goto(anotherStageUrl.toString());
   await expect(page.getByLabel("调试执行结果")).toHaveCount(0);
   await expect(ordinaryPanel.locator('select[aria-label="调试测试类"]')).toHaveValue("");
   await expect(ordinaryPanel.locator('select[aria-label="调试执行机"]')).toHaveValue("");
   await expect(ordinaryPanel.getByLabel("调试启用 Adapter")).toHaveCount(0);
   await ordinaryPanel.getByLabel("调试 Suite Name").fill("Other stage draft");
-  await selectProjectContext(page, scope.projectId, scope.projectVersionId, scope.testStageId);
   await page.goto(savedUrl);
   await expect(ordinaryPanel.getByLabel("调试 Suite Name")).toHaveValue(
     "Remembered ordinary suite",
