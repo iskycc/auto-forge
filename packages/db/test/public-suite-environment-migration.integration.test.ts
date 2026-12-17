@@ -11,7 +11,7 @@ for (const dialect of ["sqlite", "postgresql"] as const)
   describe.skipIf(dialect === "postgresql" && !postgresUrl)(
     `${dialect} shared public environment upgrade`,
     () => {
-      it("upgrades existing history without publishing tasks, rolls back failed DDL and recovers", async () => {
+      it("upgrades legacy public environment and fixed links without changing old grants, including DDL rollback", async () => {
         const directory = await mkdtemp(resolve(tmpdir(), "public-task-upgrade-"));
         const sqlite =
           dialect === "sqlite" ? new Database(resolve(directory, "db.sqlite")) : undefined;
@@ -89,6 +89,24 @@ for (const dialect of ["sqlite", "postgresql"] as const)
             },
           ]);
           await expect(execute(migration)).rejects.toThrow();
+
+          const aliasMigration = "0112_public_suite_execution_aliases.sql";
+          for (const file of files.filter((file) => file > latest && file < aliasMigration))
+            await execute(await readFile(resolve(folder, file), "utf8"));
+          const grants = await rows("SELECT * FROM public_suite_execution_links");
+          const aliasSql = await readFile(resolve(folder, aliasMigration), "utf8");
+          await execute("BEGIN");
+          await expect(
+            execute(`${aliasSql}\nSELECT * FROM missing_public_task_migration;`),
+          ).rejects.toThrow();
+          await execute("ROLLBACK");
+          await expect(rows("SELECT * FROM public_suite_execution_aliases")).rejects.toThrow();
+          expect(await rows("SELECT * FROM public_suite_execution_links")).toEqual(grants);
+          await execute("BEGIN");
+          await execute(aliasSql);
+          await execute("COMMIT");
+          expect(await rows("SELECT * FROM public_suite_execution_links")).toEqual(grants);
+          expect(await rows("SELECT * FROM public_suite_execution_aliases")).toEqual([]);
         } finally {
           sqlite?.close();
           await postgres?.end();

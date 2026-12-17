@@ -414,6 +414,191 @@ test("task member changes preserve remarks and marker workbooks round-trip throu
   }
 });
 
+test("a fixed public task link can move to a new version without changing its address", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  await ensureAdministrator(page);
+  const project = await createProject(page, uniqueName("fixed-task-link"));
+  const versionName = "回归验证新版本";
+  const version = await browserJson<{ id: string }>(
+    page,
+    `/api/v1/projects/${project.id}/versions`,
+    {
+      method: "POST",
+      body: { name: versionName },
+    },
+  );
+  expect(version.status).toBe(201);
+  const stage = await browserJson<{ id: string }>(
+    page,
+    `/api/v1/projects/${project.id}/versions/${version.body.id}/stages`,
+    {
+      method: "POST",
+      body: { name: "新版本验证阶段" },
+    },
+  );
+  expect(stage.status).toBe(201);
+  const next = { ...project, versionId: version.body.id, stageId: stage.body.id };
+  const runner = await registerRunner(page, uniqueName("fixed-link-runner"));
+  async function prepareSuite(
+    context: typeof project,
+    name: string,
+    className: string,
+    ip: string,
+  ) {
+    await selectProjectContext(page, context.id, context.versionId, context.stageId);
+    await importJar(page, context, `fixed-link-${context.versionId}.jar`, className, ["verify"]);
+    const definition = await findVersionCase(
+      page,
+      context.id,
+      context.versionId,
+      context.stageId,
+      className,
+    );
+    const suite = await createVersionSuite(
+      page,
+      context.id,
+      context.versionId,
+      name,
+      definition.id,
+    );
+    await configureTaskExecution(page, suite.id, runner.id, {
+      concurrency: 1,
+      retryLimit: 0,
+      adapter: { enabled: true, suiteName: name, testName: "回归验证", environmentAddresses: [ip] },
+    });
+    return suite;
+  }
+  const originalName = "原版本回归任务";
+  const nextName = "新版本回归任务";
+  const original = await prepareSuite(
+    project,
+    originalName,
+    "example.OriginalLinkTest",
+    "192.0.2.21",
+  );
+  const originalAccess = `/api/v1/case-suites/${original.id}/execution-link`;
+  const classic = await browserJson<{ url: string }>(page, originalAccess, { method: "POST" });
+  expect(classic.status).toBe(200);
+  await page.goto(`/case-suites/${original.id}`);
+  const access = page.getByRole("region", { name: "任务公开执行链接" });
+  await access.getByRole("textbox", { name: "自定义后缀" }).fill("Regression-Check");
+  await access.getByRole("button", { name: "生成固定链接" }).click();
+  const fixedAddress = access.getByRole("textbox", { name: "固定执行链接", exact: true });
+  await expect(fixedAddress).toHaveValue(new RegExp(`/RunTask/${project.id}/regression-check$`));
+  const stableUrl = await fixedAddress.inputValue();
+  const publisherId = new URL(classic.body.url).searchParams.get("PublisherId")!;
+  const oldQuery = new URLSearchParams({
+    PublisherId: publisherId,
+    Suffix: "regression-check",
+    LinkRevision: "1",
+  });
+  const oldPublicApi = `/api/v1/public/case-suites/${original.id}`;
+  const changed = await browserJson(page, `${oldPublicApi}/environment?${oldQuery}`, {
+    method: "PUT",
+    body: { revision: 0, addresses: ["192.0.2.29"] },
+  });
+  expect(changed.status).toBe(200);
+
+  const account = { username: uniqueName("fixed-link-visitor"), password: "FixedLink!Visitor123" };
+  expect(
+    (
+      await browserJson(page, "/api/v1/users", {
+        method: "POST",
+        body: { ...account, displayName: "固定链接协作者", forcePasswordChange: false },
+      })
+    ).status,
+  ).toBe(201);
+  const visitorContext = await browser.newContext();
+  try {
+    const visitor = await visitorContext.newPage();
+    await visitor.goto(stableUrl);
+    await expect(visitor.getByRole("heading", { name: originalName, exact: true })).toBeVisible();
+    await expect(visitor.getByText("192.0.2.29", { exact: true })).toBeVisible();
+    await visitor.getByRole("button", { name: "登录后执行任务", exact: true }).click();
+    const loginDialog = visitor.getByRole("dialog", { name: "登录控制台" });
+    await loginDialog.getByLabel("用户名", { exact: true }).fill(account.username);
+    await loginDialog.getByLabel("密码", { exact: true }).fill(account.password);
+    await loginDialog.getByRole("button", { name: "登录", exact: true }).click();
+    await expect(visitor).toHaveURL(stableUrl);
+    await expect(visitor.getByRole("button", { name: "执行任务", exact: true })).toBeEnabled();
+
+    const target = await prepareSuite(next, nextName, "example.NextLinkTest", "192.0.2.31");
+    await page.goto("/case-suites");
+    await page
+      .getByRole("article", { name: `任务 ${nextName}`, exact: true })
+      .getByRole("button", { name: "执行接入" })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "任务执行接入" });
+    await dialog.getByRole("textbox", { name: "自定义后缀" }).fill("regression-check");
+    for (const width of [1024, 1536]) {
+      await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      await expectUiIntegrity(page);
+      await captureUi(page, `fixed-task-link-settings-${width}`);
+    }
+    await dialog.getByRole("button", { name: "生成固定链接" }).click();
+    const confirmation = page.getByRole("dialog", { name: "切换固定链接目标" });
+    await expect(confirmation).toContainText(originalName);
+    await confirmation.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(visitor.getByRole("heading", { name: originalName, exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "生成固定链接" }).click();
+    for (const width of [1024, 1536]) {
+      await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      await expectUiIntegrity(page);
+      await captureUi(page, `fixed-task-link-move-${width}`);
+    }
+    await confirmation.getByRole("button", { name: "确认切换" }).click();
+    await expect(dialog.getByRole("textbox", { name: "固定执行链接", exact: true })).toHaveValue(
+      stableUrl,
+    );
+    const oldLink = await browserJson(page, originalAccess);
+    expect(oldLink.body).toEqual({ url: classic.body.url, customLink: null });
+
+    const stale = await browserJson<{ error?: { code: string } }>(
+      visitor,
+      `${oldPublicApi}/executions?${oldQuery}`,
+      {
+        method: "POST",
+        body: { requestKey: crypto.randomUUID() },
+      },
+    );
+    expect(stale.status).toBe(409);
+    expect(stale.body.error?.code).toBe("PUBLIC_SUITE_ALIAS_REVISION_CONFLICT");
+    await expect(visitor.getByRole("button", { name: "执行任务", exact: true })).toBeDisabled({
+      timeout: 15000,
+    });
+    await visitor.getByRole("button", { name: "刷新链接" }).click();
+    await expect(visitor).toHaveURL(stableUrl);
+    await expect(visitor.getByRole("heading", { name: nextName, exact: true })).toBeVisible();
+    await expect(visitor.getByText(`· ${versionName}`)).toBeVisible();
+    await expect(visitor.getByText("192.0.2.31", { exact: true })).toBeVisible();
+    await expect(visitor.getByText("192.0.2.29", { exact: true })).toHaveCount(0);
+    await refreshRunnerHeartbeat(page, runner);
+    const started = visitor.waitForResponse(
+      (response) =>
+        response.url().includes(`/public/case-suites/${target.id}/executions?`) &&
+        response.request().method() === "POST",
+    );
+    await visitor.getByRole("button", { name: "执行任务", exact: true }).click();
+    expect((await started).status()).toBe(201);
+    await expect(
+      visitor.getByRole("link", { name: "新标签页查看执行进展", exact: true }),
+    ).toHaveAttribute("target", "_blank");
+    for (const width of [1024, 1536]) {
+      await visitor.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      await expectUiIntegrity(visitor);
+      await captureUi(visitor, `fixed-task-link-public-${width}`);
+    }
+    await visitor.goto(classic.body.url);
+    await expect(visitor.getByRole("heading", { name: originalName, exact: true })).toBeVisible();
+    await expect(visitor.getByText("192.0.2.21", { exact: true })).toBeVisible();
+  } finally {
+    await visitorContext.close();
+  }
+});
+
 test("public task links execute with login only, share live status, record actors and provide embedded Jenkins plugins", async ({
   page,
   browser,

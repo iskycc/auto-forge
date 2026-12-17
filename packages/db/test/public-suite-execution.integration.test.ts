@@ -37,6 +37,116 @@ for (const adapter of ["sqlite", "postgres"] as const)
   describe.skipIf(adapter === "postgres" && !postgresUrl)(
     `${adapter} public task execution`,
     () => {
+      it("moves a stable alias without moving the classic grant or its environment", async () => {
+        await withHarness(adapter, async (h) => {
+          const next = await h.suites.create({
+            id: randomUUID(),
+            name: "新版本任务",
+            createdAt: now,
+            policy: defaultCaseSuiteExecutionPolicy,
+          });
+          const scope = { projectId: h.suite.projectId, suffix: "release-check" };
+          const owner = { ...scope, publisherId: h.publisher.id };
+          const original = { suffix: scope.suffix, revision: 1 };
+          try {
+            expect(
+              await h.links.bindAlias({ ...owner, suiteId: h.suite.id, expectedRevision: 0 }),
+            ).toEqual(original);
+            expect(await h.links.publisher(h.suite.id, h.publisher.id)).toBeNull();
+            await h.links.publish(h.suite.id, h.publisher.id, now);
+            await h.links.changeEnvironment(
+              h.suite.id,
+              h.publisher.id,
+              { revision: 0, addresses: ["10.0.0.21"] },
+              h.visitor,
+              now,
+              original,
+            );
+            expect(await h.links.environment(h.suite.id, h.publisher.id)).toMatchObject({
+              revision: 0,
+              change: null,
+            });
+            expect(await h.links.environment(h.suite.id, h.publisher.id, original)).toMatchObject({
+              revision: 1,
+              change: { addresses: ["10.0.0.21"] },
+            });
+            const record = h.record();
+            record.publicExecution = {
+              ...record.publicExecution!,
+              alias: original,
+              environmentRevision: 1,
+            };
+            await expect(h.batches.create(record)).resolves.toMatchObject({ id: record.id });
+            const [history] = await h.query(
+              "SELECT public_execution_json FROM run_batches WHERE id=?",
+              [record.id],
+            );
+            expect(JSON.parse(String(history?.public_execution_json))).not.toHaveProperty("alias");
+
+            expect(
+              await h.links.bindAlias({
+                ...scope,
+                publisherId: h.visitor.id,
+                suiteId: next.id,
+                expectedRevision: 1,
+              }),
+            ).toBeNull();
+            const moved = { suffix: scope.suffix, revision: 2 };
+            expect(
+              await h.links.bindAlias({ ...owner, suiteId: next.id, expectedRevision: 1 }),
+            ).toEqual(moved);
+            expect(await h.links.aliasForSuite(h.suite.id, h.publisher.id)).toBeNull();
+            expect(await h.links.publisher(h.suite.id, h.publisher.id)).toEqual(h.publisher);
+            expect(await h.links.environment(next.id, h.publisher.id, moved)).toMatchObject({
+              revision: 0,
+              change: null,
+            });
+            expect(await h.links.batch(h.suite.id, record.id)).toMatchObject({
+              publicExecution: true,
+              publisher: h.publisher.username,
+            });
+            const stale = h.record();
+            stale.publicExecution = { ...stale.publicExecution!, alias: original };
+            await expect(h.batches.create(stale)).rejects.toMatchObject({
+              code: "PUBLIC_SUITE_ALIAS_REVISION_CONFLICT",
+            });
+            await expect(
+              h.links.changeEnvironment(
+                h.suite.id,
+                h.publisher.id,
+                { revision: 1, addresses: null },
+                h.visitor,
+                now,
+                original,
+              ),
+            ).rejects.toMatchObject({ code: "PUBLIC_SUITE_ALIAS_REVISION_CONFLICT" });
+            expect(await h.links.revokeAlias(h.suite.id, h.publisher.id, original)).toBe(false);
+            expect(await h.links.revokeAlias(next.id, h.publisher.id, moved)).toBe(true);
+            expect(await h.links.alias(scope.projectId, scope.suffix)).toMatchObject({
+              suiteId: null,
+              revision: 3,
+            });
+
+            expect(
+              await h.links.bindAlias({ ...owner, suiteId: next.id, expectedRevision: 3 }),
+            ).toMatchObject({ revision: 4 });
+            await h.query("DELETE FROM case_suites WHERE id=?", [next.id]);
+            expect(await h.links.alias(scope.projectId, scope.suffix)).toMatchObject({
+              suiteId: null,
+              publisherId: h.publisher.id,
+            });
+            expect(
+              await h.links.bindAlias({ ...owner, suiteId: h.suite.id, expectedRevision: 4 }),
+            ).toMatchObject({ revision: 5 });
+            await expect(h.batches.create(stale)).rejects.toMatchObject({
+              code: "PUBLIC_SUITE_ALIAS_REVISION_CONFLICT",
+            });
+          } finally {
+            await h.query("DELETE FROM case_suites WHERE id=?", [next.id]);
+          }
+        });
+      });
+
       it("uses the Jenkins service account creator's current permissions for automatic AI", async () => {
         await withHarness(adapter, async (h) => {
           const accountId = randomUUID();
@@ -698,6 +808,10 @@ async function createHarness(adapter: "sqlite" | "postgres") {
         await query("DELETE FROM run_batches WHERE suite_id=?", [suite.id]);
         await query("DELETE FROM case_suites WHERE id=?", [suite.id]);
         await query("DELETE FROM service_accounts WHERE created_by IN (?,?)", [
+          publisher.id,
+          visitor.id,
+        ]);
+        await query("DELETE FROM public_suite_execution_aliases WHERE publisher_id IN (?,?)", [
           publisher.id,
           visitor.id,
         ]);

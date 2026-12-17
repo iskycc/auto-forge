@@ -44,6 +44,7 @@ import { SessionKeepalive } from "./session-keepalive";
 import { ColorModeToggle } from "./color-mode-toggle";
 import { DocumentationLink } from "./documentation-link";
 import { isDdtPublicCaseViewPath } from "@/lib/ddt-public-url";
+import { isPublicTaskPath } from "@/lib/public-task-path";
 
 type NavigationItem = {
   label: string;
@@ -274,7 +275,7 @@ export function AppShell({
     pathname.startsWith("/share/") ||
     pathname === "/CaseLog" ||
     pathname === "/Execution" ||
-    pathname === "/RunTask" ||
+    isPublicTaskPath(pathname) ||
     pathname === "/CaseAnalysis" ||
     pathname === "/docs" ||
     pathname.startsWith("/docs/") ||

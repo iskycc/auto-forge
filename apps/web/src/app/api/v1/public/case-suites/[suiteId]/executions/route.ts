@@ -29,11 +29,13 @@ export async function POST(request: Request, context: { params: Promise<{ suiteI
       ))
     )
       throw new DomainError("RATE_LIMITED", "操作过于频繁，请稍后重试。");
-    const result = await services.publicSuiteExecutions.start(suiteId, query.PublisherId, input, {
-      id: identity.user.id,
-      username: identity.user.username,
-      source: identity.user.source,
-    });
+    const result = await services.publicSuiteExecutions.start(
+      suiteId,
+      query.PublisherId,
+      input,
+      { id: identity.user.id, username: identity.user.username, source: identity.user.source },
+      query.alias,
+    );
     await services.identityAccess.recordAuthorizedOperation(identity, {
       action: "public_suite.execution.start",
       resourceType: "run_batch",

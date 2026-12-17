@@ -337,6 +337,7 @@ export class RunBatchSchedulingService {
                 publisher: context.publisher,
                 initiator: context.initiator,
                 requestKey: context.requestKey,
+                ...(context.alias ? { alias: context.alias } : {}),
                 ...(context.environmentRevision !== undefined
                   ? {
                       environmentRevision: context.environmentRevision,

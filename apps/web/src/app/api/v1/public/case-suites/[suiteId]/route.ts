@@ -10,7 +10,9 @@ export async function GET(request: Request, context: { params: Promise<{ suiteId
       Object.fromEntries(new URL(request.url).searchParams),
     );
     return NextResponse.json(
-      await (await getPlatformServices()).publicSuiteExecutions.read(suiteId, query.PublisherId),
+      await (
+        await getPlatformServices()
+      ).publicSuiteExecutions.read(suiteId, query.PublisherId, query.alias),
       { headers: { "Cache-Control": "private, no-store" } },
     );
   } catch (cause) {

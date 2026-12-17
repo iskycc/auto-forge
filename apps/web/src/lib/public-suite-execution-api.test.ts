@@ -16,6 +16,8 @@ const f = vi.hoisted(() => ({
   publish: vi.fn(),
   revoke: vi.fn(),
   linkPath: vi.fn(),
+  aliasLink: vi.fn(),
+  publishAlias: vi.fn(),
   audit: vi.fn(),
   allow: vi.fn(),
 }));
@@ -41,6 +43,8 @@ vi.mock("@/lib/services", () => ({
       publish: f.publish,
       revoke: f.revoke,
       linkPath: f.linkPath,
+      aliasLink: f.aliasLink,
+      publishAlias: f.publishAlias,
     },
     runnerRequestLimiter: { allow: f.allow },
     configurationStore: { read: () => ({ web: { publicBaseUrl: "http://localhost" } }) },
@@ -99,6 +103,7 @@ describe("public task execution HTTP boundary", () => {
       "owner",
       { revision: 0, addresses: ["10.0.0.21"] },
       actor,
+      undefined,
     );
     expect(f.audit).toHaveBeenCalledWith(
       identity,
@@ -148,6 +153,7 @@ describe("public task execution HTTP boundary", () => {
       "owner",
       { requestKey: key, delaySeconds: 0 },
       actor,
+      undefined,
     );
     expect(f.scope).not.toHaveBeenCalled();
     expect(f.authorize).not.toHaveBeenCalled();
@@ -199,6 +205,7 @@ describe("public task execution HTTP boundary", () => {
       "owner",
       { requestKey: key, delaySeconds: 0, environmentAddresses },
       actor,
+      undefined,
     );
     expect(
       (await start(request("POST", { requestKey: key, environmentAddresses: [] }), context)).status,
@@ -210,11 +217,25 @@ describe("public task execution HTTP boundary", () => {
       environmentAddresses: ["10.0.0.21"],
     };
     expect((await terminate(request("POST", { confirmation }), context)).status).toBe(200);
-    expect(f.terminate).toHaveBeenCalledWith("suite", "owner", "batch", actor, confirmation);
+    expect(f.terminate).toHaveBeenCalledWith(
+      "suite",
+      "owner",
+      "batch",
+      actor,
+      confirmation,
+      undefined,
+    );
     expect(f.scope).not.toHaveBeenCalled();
     expect(f.allow).toHaveBeenCalled();
     expect((await terminate(request(), context)).status).toBe(200);
-    expect(f.terminate).toHaveBeenLastCalledWith("suite", "owner", "batch", actor, undefined);
+    expect(f.terminate).toHaveBeenLastCalledWith(
+      "suite",
+      "owner",
+      "batch",
+      actor,
+      undefined,
+      undefined,
+    );
     f.terminate.mockClear();
     expect((await terminate(request("POST", { actor: { id: "forged" } }), context)).status).toBe(
       400,
@@ -228,7 +249,14 @@ describe("public task execution HTTP boundary", () => {
     );
     expect(empty.body).not.toBeNull();
     expect((await terminate(empty, context)).status).toBe(200);
-    expect(f.terminate).toHaveBeenCalledWith("suite", "owner", "batch", actor, undefined);
+    expect(f.terminate).toHaveBeenCalledWith(
+      "suite",
+      "owner",
+      "batch",
+      actor,
+      undefined,
+      undefined,
+    );
   });
   it("preserves confirmation failures without stopping or auditing success", async () => {
     f.terminate.mockRejectedValue(
@@ -252,7 +280,7 @@ describe("public task execution HTTP boundary", () => {
     const response = await read(request("GET"), context);
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toContain("no-store");
-    expect(f.read).toHaveBeenCalledWith("suite", "owner");
+    expect(f.read).toHaveBeenCalledWith("suite", "owner", undefined);
     expect(f.authenticate).not.toHaveBeenCalled();
   });
   it("requires both task management scope and execution permission to publish/revoke", async () => {
@@ -271,7 +299,38 @@ describe("public task execution HTTP boundary", () => {
   });
   it("can rediscover the owner's existing link without re-enabling a revoked grant", async () => {
     f.linkPath.mockResolvedValue(null);
-    expect(await (await readLink(request("GET"), context)).json()).toEqual({ url: null });
+    expect(await (await readLink(request("GET"), context)).json()).toEqual({
+      url: null,
+      customLink: null,
+    });
+    expect(f.publish).not.toHaveBeenCalled();
+  });
+  it("returns the previous task and revision so the authorized publisher can confirm a move", async () => {
+    const previous = { revision: 3, taskName: "旧任务", versionName: "v1" };
+    f.publishAlias.mockRejectedValueOnce(
+      new DomainError("PUBLIC_SUITE_ALIAS_MOVE_REQUIRED", "确认切换", { details: previous }),
+    );
+    const conflict = await publish(request("POST", { suffix: "Release-Check" }), context);
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({ error: { details: previous } });
+    f.publishAlias.mockResolvedValue({
+      suffix: "release-check",
+      revision: 4,
+      path: "/RunTask/project/release-check",
+    });
+    const saved = await publish(
+      request("POST", { suffix: "Release-Check", expectedRevision: 3 }),
+      context,
+    );
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({
+      customLink: {
+        suffix: "release-check",
+        revision: 4,
+        url: "http://localhost/RunTask/project/release-check",
+      },
+    });
+    expect(f.publishAlias).toHaveBeenLastCalledWith("suite", "visitor", "release-check", 3);
     expect(f.publish).not.toHaveBeenCalled();
   });
 });
@@ -283,7 +342,14 @@ describe("public task scheduling", () => {
       f.changeScheduling.mockResolvedValue(true);
       const response = await changeScheduling(request("POST", { action }), context);
       expect(response.status).toBe(200);
-      expect(f.changeScheduling).toHaveBeenCalledWith("suite", "owner", "batch", actor, action);
+      expect(f.changeScheduling).toHaveBeenCalledWith(
+        "suite",
+        "owner",
+        "batch",
+        actor,
+        action,
+        undefined,
+      );
       expect(f.scope).not.toHaveBeenCalled();
     },
   );

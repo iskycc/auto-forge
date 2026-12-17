@@ -26,6 +26,7 @@ import { CopyableText } from "./ui/copyable-text";
 import {
   publicSuiteExecutionResultSchema,
   publicSuiteEnvironmentStateSchema,
+  publicSuiteLinkParameters,
 } from "@autoforge/contracts";
 import { Button } from "./ui/button";
 import { PublicSuiteTerminationDialog } from "./public-suite-termination-dialog";
@@ -57,7 +58,13 @@ export function PublicSuiteExecution({
   currentUserId: string | null;
   baseUrl: string | undefined;
 }) {
-  const { view, error: refreshError, refresh, applyEnvironment } = usePublicSuite(initial);
+  const {
+    view,
+    error: refreshError,
+    linkChanged,
+    refresh,
+    applyEnvironment,
+  } = usePublicSuite(initial);
   const { session, openLogin } = useLoginDialog();
   const showConcurrentModification = useConcurrentModificationFeedback();
   const [mode, setMode] = useState<"immediate" | "delay">("immediate");
@@ -75,7 +82,7 @@ export function PublicSuiteExecution({
   const authenticated = session.status === "authenticated";
   const startActionLabel = mode === "delay" ? "开始倒计时" : "执行任务";
   const endpoint = `/api/v1/public/case-suites/${encodeURIComponent(view.suiteId)}`;
-  const query = new URLSearchParams({ PublisherId: view.publisher.id });
+  const query = publicSuiteLinkParameters(view.publisher.id, view.alias);
   const requestedAddresses = view.environment.change?.addresses ?? view.environmentAddresses;
   const concurrencyOverride = parseExecutionConcurrencyOverride(concurrency);
   const environmentConflict = view.active.find(
@@ -148,7 +155,7 @@ export function PublicSuiteExecution({
     }
   }
   async function terminate(confirmation?: PublicSuiteTerminationConfirmation) {
-    if (!stop || submitting.current) return;
+    if (!stop || submitting.current || linkChanged) return;
     submitting.current = true;
     setPending(true);
     setError("");
@@ -167,6 +174,8 @@ export function PublicSuiteExecution({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "终止失败。");
       if (cause instanceof ApiClientError && cause.status === 401) openLogin();
+      if (cause instanceof ApiClientError && cause.code === "PUBLIC_SUITE_ALIAS_REVISION_CONFLICT")
+        await refresh();
     } finally {
       submitting.current = false;
       setPending(false);
@@ -238,12 +247,16 @@ export function PublicSuiteExecution({
         </Card>
         {error || refreshError ? (
           <Alert
-            type="error"
+            type={linkChanged ? "warning" : "error"}
             showIcon
-            title={error || refreshError}
+            title={linkChanged ? refreshError : error || refreshError}
             action={
-              <Button type="button" variant="ghost" onClick={() => void refresh()}>
-                重试刷新
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => (linkChanged ? window.location.reload() : void refresh())}
+              >
+                {linkChanged ? "刷新链接" : "重试刷新"}
               </Button>
             }
           />
@@ -257,12 +270,13 @@ export function PublicSuiteExecution({
               title="当前执行"
               extra={
                 <span className="flex items-center gap-2 text-xs text-muted-foreground">
-                  每 5 秒自动刷新
+                  {linkChanged ? "链接已变更" : "每 5 秒自动刷新"}
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
                     aria-label="刷新任务状态"
+                    disabled={linkChanged}
                     onClick={() => void refresh()}
                   >
                     <RefreshCw size={15} />
@@ -399,7 +413,13 @@ export function PublicSuiteExecution({
                   defaultConcurrency={view.concurrency}
                   value={concurrency}
                   invalid={!concurrencyOverride.success}
-                  disabled={!authenticated || pending || unconfirmedRequest || !view.executable}
+                  disabled={
+                    !authenticated ||
+                    pending ||
+                    unconfirmedRequest ||
+                    !view.executable ||
+                    linkChanged
+                  }
                   onChange={setConcurrency}
                 />
               </Form>
@@ -472,7 +492,7 @@ export function PublicSuiteExecution({
         <footer className="text-center text-xs leading-6 text-muted-foreground">
           AutoForge · 任务配置由平台维护 · 请仅向可信人员提供此执行入口
         </footer>
-        {stop ? (
+        {stop && !linkChanged ? (
           <PublicSuiteTerminationDialog
             key={stop.id}
             batch={stop}

@@ -40,6 +40,7 @@ export async function POST(
       batchId,
       { id: identity.user.id, username: identity.user.username, source: identity.user.source },
       input.confirmation,
+      query.alias,
     );
     await services.identityAccess.recordAuthorizedOperation(identity, {
       action: "public_suite.execution.terminate",

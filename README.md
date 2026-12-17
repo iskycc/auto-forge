@@ -653,6 +653,8 @@ Runner Agent 由主平台自动生成独立 JSON 配置并以 `--config /etc/aut
 
 同处提供 Jenkins 详细指导和内置 HPI 下载，Jenkins 仍使用具备项目权限的服务账号 API Key。两个插件随主平台镜像交付，不再单独发布 Release 资产。授权、并发边界、迁移与接口见[任务公开执行入口](./docs/architecture/public-task-execution.md)。
 
+“执行接入”的固定执行链接支持自定义后缀。同一项目更新版本后，分享人可在新任务上使用原后缀并确认切换，协作者继续使用原地址。已经发出的任务专用链接仍指向原任务。 [固定执行链接](./docs/architecture/public-task-execution.md#固定执行链接)
+
 ## 离线部署要求
 
 离线交付物应包含：

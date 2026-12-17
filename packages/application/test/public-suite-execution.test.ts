@@ -26,6 +26,10 @@ const suite: CaseSuite = {
 
 function fixture() {
   const links = {
+    alias: vi.fn().mockResolvedValue(null),
+    aliasForSuite: vi.fn().mockResolvedValue(null),
+    bindAlias: vi.fn(),
+    revokeAlias: vi.fn(),
     environment: vi.fn().mockResolvedValue({ revision: 0, change: null }),
     changeEnvironment: vi.fn(),
     publish: vi.fn(),
@@ -63,6 +67,46 @@ describe("public task execution", () => {
   beforeEach(() => {
     f = fixture();
   });
+  it("requires the current owner to confirm the previous version before moving a normalized suffix", async () => {
+    f.links.alias.mockResolvedValue({
+      projectId: suite.projectId,
+      suiteId: "previous-suite",
+      publisherId: publisher.id,
+      suffix: "release-check",
+      revision: 5,
+    });
+    f.getSummary.mockImplementation(async (id) =>
+      id === "previous-suite" ? { ...suite, name: "旧任务" } : suite,
+    );
+    await expect(
+      f.service.publishAlias(suite.id, publisher.id, " Release-Check "),
+    ).rejects.toMatchObject({
+      code: "PUBLIC_SUITE_ALIAS_MOVE_REQUIRED",
+      details: { revision: 5, taskName: "旧任务", versionName: "V2026" },
+    });
+    await expect(
+      f.service.publishAlias(suite.id, actor.id, "release-check", 5),
+    ).rejects.toMatchObject({ code: "PUBLIC_SUITE_ALIAS_TAKEN" });
+    await expect(
+      f.service.publishAlias(suite.id, publisher.id, "release-check", 4),
+    ).rejects.toMatchObject({ code: "PUBLIC_SUITE_ALIAS_REVISION_CONFLICT" });
+    expect(f.links.bindAlias).not.toHaveBeenCalled();
+    f.links.bindAlias.mockResolvedValue({ suffix: "release-check", revision: 6 });
+    await expect(
+      f.service.publishAlias(suite.id, publisher.id, "release-check", 5),
+    ).resolves.toEqual({
+      suffix: "release-check",
+      revision: 6,
+      path: "/RunTask/project/release-check",
+    });
+    expect(f.links.bindAlias).toHaveBeenCalledWith({
+      projectId: suite.projectId,
+      suiteId: suite.id,
+      publisherId: publisher.id,
+      suffix: "release-check",
+      expectedRevision: 5,
+    });
+  });
   it("shares the latest IP and modifier between visitors without changing a locked task", async () => {
     const change = { addresses: ["10.0.0.21"], modifiedBy: actor, modifiedAt: now };
     const environment = { revision: 1, change };
@@ -89,6 +133,7 @@ describe("public task execution", () => {
       { revision: 0, addresses: change.addresses },
       actor,
       now,
+      undefined,
     );
     f.links.environment.mockResolvedValue(environment);
     expect(await f.service.read("suite", publisher.id)).toMatchObject({

@@ -5,6 +5,7 @@ import {
   loginPath,
 } from "./lib/authentication-return-path";
 import { isDdtPublicCaseViewPath } from "./lib/ddt-public-url";
+import { isPublicTaskPath } from "./lib/public-task-path";
 
 const PUBLIC_PATHS = new Set([
   "/",
@@ -13,7 +14,6 @@ const PUBLIC_PATHS = new Set([
   "/setup",
   "/CaseLog",
   "/Execution",
-  "/RunTask",
   "/CaseAnalysis",
   "/docs",
 ]);
@@ -25,7 +25,8 @@ export function isPublicPath(pathname: string): boolean {
   return (
     PUBLIC_PATHS.has(pathname) ||
     PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix)) ||
-    isDdtPublicCaseViewPath(pathname)
+    isDdtPublicCaseViewPath(pathname) ||
+    isPublicTaskPath(pathname)
   );
 }
 

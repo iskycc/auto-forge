@@ -6,6 +6,24 @@ and known limitations.
 
 ## Unreleased
 
+## 1.25.9 - 2026-12-17
+
+### Added
+
+- 公开任务支持固定执行链接和自定义后缀。原分享人可在同项目的新版本任务上确认切换，继续使用已发出的地址。切换后读取新任务的默认环境 IP，已打开的旧页面会提示刷新。
+- 任务专用链接、已创建的批次及其进展链接继续可用。站内帮助补充了固定链接的创建、切换和解除绑定步骤。
+
+### Migration and compatibility
+
+- Lite 和 Full 分别应用 SQLite、PostgreSQL 的 `0112_public_suite_execution_aliases.sql` 迁移，保留原有公开链接和执行记录。现有配置、Runner 协议与已安装的 Agent 可继续使用。
+- 离线发布包含 amd64、arm64 后端镜像、Compose 部署包以及签名发布元数据。
+
+### Verification
+
+- 208 项定向测试通过。使用实际 SQLite 和 PostgreSQL 的公开执行适配器及迁移验证共 64 项通过，覆盖旧授权保留与失败回滚。变更文件的格式、ESLint、E2E 类型检查和 Web、Worker 生产构建通过。
+- Lite 和 Full 均通过固定链接跨版本切换并拉起新任务的 Playwright 场景。Lite 原公开执行链接回归通过。已审查 1024 × 768 和 1536 × 960 界面截图。
+- 本次执行快速发布的 Release 流程。完整标准 CI、Release checks 和发布后验收未运行。
+
 ## 1.25.8 - 2026-12-16
 
 ### Fixed

@@ -18,10 +18,12 @@ import {
   batchSnapshotEnvironmentAddresses,
   serializeBatchPolicy,
 } from "./run-batch-environment-addresses";
-import { publicRequestKey } from "./public-suite-execution";
+import { publicExecutionHistoryJson, publicRequestKey } from "./public-suite-execution";
+import { publicSuiteLinkUnavailable } from "@autoforge/application";
 import {
   assertPublicSuiteEnvironmentAvailable,
   publicSuiteEnvironmentPageQuery,
+  publicSuiteGrantQuery,
   type PublicSuiteEnvironmentRow,
 } from "./public-suite-environment-guard";
 import { auditEventRow } from "./audit-event-row";
@@ -308,20 +310,13 @@ export class SqliteRunBatchRepository
             throw new DomainError("PUBLIC_EXECUTION_REPLAY", "重复的执行请求。", {
               details: replay.id,
             });
-          const link = this.handle.client
-            .prepare(
-              "SELECT l.environment_revision FROM public_suite_execution_links l JOIN users u ON u.id=l.publisher_id WHERE l.suite_id=? AND l.publisher_id=? AND l.revoked_at IS NULL AND u.status='active'",
-            )
-            .get(record.suiteId, context.publisher.id);
-          if (!link)
-            throw new DomainError(
-              "PUBLIC_SUITE_LINK_NOT_FOUND",
-              "公开执行链接已撤销或分享人已停用。",
-            );
+          const link = this.handle.db.get<{ environment_revision: number }>(
+            publicSuiteGrantQuery("sqlite", record.suiteId, context.publisher.id, context.alias),
+          );
+          if (!link) throw publicSuiteLinkUnavailable(context.alias);
           if (
             context.environmentRevision !== undefined &&
-            context.environmentRevision !==
-              (link as { environment_revision: number }).environment_revision
+            context.environmentRevision !== link.environment_revision
           )
             throw new DomainError(
               "PUBLIC_SUITE_ENVIRONMENT_REVISION_CONFLICT",
@@ -370,9 +365,7 @@ export class SqliteRunBatchRepository
             batchKind: record.kind ?? "standard",
             parentBatchId: record.parentBatchId,
             sourceExecutionRunId: record.sourceExecutionRunId,
-            publicExecutionJson: record.publicExecution
-              ? JSON.stringify({ ...record.publicExecution, schemaVersion: 1 })
-              : null,
+            publicExecutionJson: publicExecutionHistoryJson(record.publicExecution),
             publicRequestKey: record.publicExecution
               ? publicRequestKey(
                   record.suiteId,

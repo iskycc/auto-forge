@@ -2,18 +2,20 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  publicSuiteLinkParameters,
   publicSuiteViewSchema,
   type PublicSuiteView,
   type PublicSuiteEnvironmentState,
 } from "@autoforge/contracts";
-import { throwApiErrorResponse } from "@/lib/client-api";
+import { ApiClientError, throwApiErrorResponse } from "@/lib/client-api";
 
 export function usePublicSuite(initial: PublicSuiteView) {
   const [view, setView] = useState(initial);
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<{ message: string; linkChanged: boolean } | null>(null);
+  const linkChanged = failure?.linkChanged ?? false;
   const pending = useRef<Promise<void> | null>(null);
   const lifetime = useRef<AbortController | null>(null);
-  const endpoint = `/api/v1/public/case-suites/${encodeURIComponent(initial.suiteId)}?${new URLSearchParams({ PublisherId: initial.publisher.id })}`;
+  const endpoint = `/api/v1/public/case-suites/${encodeURIComponent(initial.suiteId)}?${publicSuiteLinkParameters(initial.publisher.id, initial.alias)}`;
   const refresh = useCallback(() => {
     if (pending.current) return pending.current;
     const request = (async () => {
@@ -34,11 +36,16 @@ export function usePublicSuite(initial: PublicSuiteView) {
               ? { ...next, environment: current.environment }
               : next,
           );
-          setError("");
+          setFailure(null);
         }
       } catch (cause) {
         if (!lifetime.current?.signal.aborted)
-          setError(cause instanceof Error ? cause.message : "刷新失败，请重试。");
+          setFailure({
+            message: cause instanceof Error ? cause.message : "刷新失败，请重试。",
+            linkChanged:
+              cause instanceof ApiClientError &&
+              cause.code === "PUBLIC_SUITE_ALIAS_REVISION_CONFLICT",
+          });
       } finally {
         pending.current = null;
       }
@@ -48,6 +55,7 @@ export function usePublicSuite(initial: PublicSuiteView) {
   }, [endpoint]);
 
   useEffect(() => {
+    if (linkChanged) return;
     const controller = new AbortController();
     lifetime.current = controller;
     let timer: ReturnType<typeof setTimeout>;
@@ -65,11 +73,11 @@ export function usePublicSuite(initial: PublicSuiteView) {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [refresh]);
+  }, [linkChanged, refresh]);
   const applyEnvironment = useCallback((environment: PublicSuiteEnvironmentState) => {
     setView((current) =>
       environment.revision >= current.environment.revision ? { ...current, environment } : current,
     );
   }, []);
-  return { view, error, refresh, applyEnvironment };
+  return { view, error: failure?.message ?? "", linkChanged, refresh, applyEnvironment };
 }

@@ -1,12 +1,17 @@
 import { DomainError, assertCaseSuiteLockOwner } from "@autoforge/domain";
 import { batchEnvironmentAddresses } from "./run-batch-environment-addresses";
 import { storedActor } from "./run-batch-actors";
-import type { PublicSuiteExecutionRepository } from "@autoforge/application";
+import {
+  publicSuiteLinkUnavailable,
+  type PublicSuiteExecutionRepository,
+} from "@autoforge/application";
 import {
   executionActorSchema,
   publicSuiteEnvironmentStateSchema,
   type ChangePublicSuiteEnvironment,
   type ExecutionActor,
+  type PublicSuiteAliasBinding,
+  type PublicSuiteExecutionContext,
   publicExecutionPath,
   publicSuiteBatchSchema,
   publicSuiteExecutionContextSchema,
@@ -39,10 +44,69 @@ class PublicSuiteExecutionQueries implements PublicSuiteExecutionRepository {
     private readonly writeLink: WriteLink,
   ) {}
 
-  async environment(suiteId: string, publisherId: string) {
+  async alias(projectId: string, suffix: string) {
     const [row] = await this.query(
-      `SELECT l.environment_revision,l.environment_state_json FROM public_suite_execution_links l JOIN users u ON u.id=l.publisher_id WHERE l.suite_id=${this.parameter(1)} AND l.publisher_id=${this.parameter(2)} AND l.revoked_at IS NULL AND u.status='active'`,
+      `SELECT suffix,revision,publisher_id,suite_id FROM public_suite_execution_aliases
+       WHERE project_id=${this.parameter(1)} AND suffix=${this.parameter(2)}`,
+      [projectId, suffix],
+    );
+    return row
+      ? {
+          projectId,
+          ...aliasBinding(row),
+          publisherId: row.publisher_id == null ? null : String(row.publisher_id),
+          suiteId: row.suite_id == null ? null : String(row.suite_id),
+        }
+      : null;
+  }
+
+  async aliasForSuite(suiteId: string, publisherId: string) {
+    const [row] = await this.query(
+      `SELECT suffix,revision FROM public_suite_execution_aliases
+       WHERE suite_id=${this.parameter(1)} AND publisher_id=${this.parameter(2)}`,
       [suiteId, publisherId],
+    );
+    return row ? aliasBinding(row) : null;
+  }
+
+  async bindAlias(input: Parameters<PublicSuiteExecutionRepository["bindAlias"]>[0]) {
+    const { projectId, suiteId, publisherId, suffix, expectedRevision } = input;
+    const [row] = await this.writeLink(
+      `INSERT INTO public_suite_execution_aliases (project_id,suffix,publisher_id,suite_id,revision)
+       SELECT s.project_id,${this.parameter(1)},${this.parameter(2)},s.id,1 FROM case_suites s
+       WHERE s.id=${this.parameter(3)} AND s.project_id=${this.parameter(4)} AND s.status='active' AND s.enabled
+         AND NOT EXISTS (SELECT 1 FROM public_suite_execution_aliases WHERE suite_id=s.id AND publisher_id=${this.parameter(5)})
+       ON CONFLICT (project_id,suffix) DO UPDATE
+       SET suite_id=excluded.suite_id,revision=public_suite_execution_aliases.revision+1,
+           environment_revision=0,environment_state_json=NULL
+       WHERE public_suite_execution_aliases.publisher_id=excluded.publisher_id
+         AND public_suite_execution_aliases.revision=${this.parameter(6)}
+       RETURNING suffix,revision`,
+      [suffix, publisherId, suiteId, projectId, publisherId, String(expectedRevision)],
+      suiteId,
+      publisherId,
+    );
+    return row ? aliasBinding(row) : null;
+  }
+
+  async revokeAlias(suiteId: string, publisherId: string, alias: PublicSuiteAliasBinding) {
+    const { table, predicate, parameters } = this.grant(suiteId, publisherId, alias);
+    const rows = await this.writeLink(
+      `UPDATE ${table} AS l SET suite_id=NULL,revision=revision+1,
+       environment_revision=0,environment_state_json=NULL WHERE ${predicate} RETURNING suffix`,
+      parameters,
+      suiteId,
+      publisherId,
+    );
+    return rows.length > 0;
+  }
+
+  async environment(suiteId: string, publisherId: string, alias?: PublicSuiteAliasBinding) {
+    const { table, predicate, parameters } = this.grant(suiteId, publisherId, alias);
+    const [row] = await this.query(
+      `SELECT l.environment_revision,l.environment_state_json FROM ${table} l
+       JOIN users u ON u.id=l.publisher_id WHERE ${predicate} AND u.status='active'`,
+      parameters,
     );
     if (!row) return null;
     return publicSuiteEnvironmentStateSchema.parse(
@@ -58,20 +122,28 @@ class PublicSuiteExecutionQueries implements PublicSuiteExecutionRepository {
     input: ChangePublicSuiteEnvironment,
     actor: ExecutionActor,
     modifiedAt: string,
+    alias?: PublicSuiteAliasBinding,
   ) {
     const state = publicSuiteEnvironmentStateSchema.parse({
       revision: input.revision + 1,
       change: { addresses: input.addresses, modifiedBy: actor, modifiedAt },
     });
+    const { table, predicate, parameters } = this.grant(suiteId, publisherId, alias, 2);
     const rows = await this.query(
-      `UPDATE public_suite_execution_links SET environment_revision=environment_revision+1,environment_state_json=${this.parameter(1)} WHERE suite_id=${this.parameter(2)} AND publisher_id=${this.parameter(3)} AND environment_revision=${this.parameter(4)} AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM users WHERE id=publisher_id AND status='active') AND EXISTS (SELECT 1 FROM case_suites WHERE id=suite_id AND status='active' AND enabled) RETURNING environment_revision`,
-      [JSON.stringify(state), suiteId, publisherId, String(input.revision)],
+      `UPDATE ${table} AS l SET environment_revision=environment_revision+1,environment_state_json=${this.parameter(1)}
+       WHERE ${predicate} AND environment_revision=${this.parameter(parameters.length + 2)}
+         AND EXISTS (SELECT 1 FROM users WHERE id=l.publisher_id AND status='active')
+         AND EXISTS (SELECT 1 FROM case_suites WHERE id=l.suite_id AND status='active' AND enabled) RETURNING environment_revision`,
+      [JSON.stringify(state), ...parameters, String(input.revision)],
     );
-    if (!rows.length)
+    if (!rows.length) {
+      if (alias && !(await this.publisher(suiteId, publisherId, alias)))
+        throw publicSuiteLinkUnavailable(alias);
       throw new DomainError(
         "PUBLIC_SUITE_ENVIRONMENT_REVISION_CONFLICT",
         "环境 IP 已更新或任务已不可用，请刷新后确认最新配置再修改。",
       );
+    }
     return state;
   }
 
@@ -93,10 +165,12 @@ class PublicSuiteExecutionQueries implements PublicSuiteExecutionRepository {
       publisherId,
     );
   }
-  async publisher(suiteId: string, publisherId: string) {
+  async publisher(suiteId: string, publisherId: string, alias?: PublicSuiteAliasBinding) {
+    const { table, predicate, parameters } = this.grant(suiteId, publisherId, alias);
     const [row] = await this.query(
-      `SELECT u.id,u.username,u.source FROM public_suite_execution_links l JOIN users u ON u.id=l.publisher_id WHERE l.suite_id=${this.parameter(1)} AND l.publisher_id=${this.parameter(2)} AND l.revoked_at IS NULL AND u.status='active'`,
-      [suiteId, publisherId],
+      `SELECT u.id,u.username,u.source FROM ${table} l
+       JOIN users u ON u.id=l.publisher_id WHERE ${predicate} AND u.status='active'`,
+      parameters,
     );
     return row ? executionActorSchema.parse(row) : null;
   }
@@ -125,13 +199,41 @@ class PublicSuiteExecutionQueries implements PublicSuiteExecutionRepository {
     );
     return row ? String(row.id) : null;
   }
+
+  private grant(suiteId: string, publisherId: string, alias?: PublicSuiteAliasBinding, offset = 1) {
+    const owner = `l.suite_id=${this.parameter(offset)} AND l.publisher_id=${this.parameter(offset + 1)}`;
+    return alias
+      ? {
+          table: "public_suite_execution_aliases",
+          predicate: `${owner} AND l.suffix=${this.parameter(offset + 2)} AND l.revision=${this.parameter(offset + 3)}`,
+          parameters: [suiteId, publisherId, alias.suffix, String(alias.revision)],
+        }
+      : {
+          table: "public_suite_execution_links",
+          predicate: `${owner} AND l.revoked_at IS NULL`,
+          parameters: [suiteId, publisherId],
+        };
+  }
+
   private parameters(count: number) {
     return Array.from({ length: count }, (_, index) => this.parameter(index + 1)).join(",");
   }
 }
 
+function aliasBinding(row: Record<string, unknown>): PublicSuiteAliasBinding {
+  return { suffix: String(row.suffix), revision: Number(row.revision) };
+}
+
 export function publicRequestKey(suiteId: string, publisherId: string, requestKey: string): string {
   return JSON.stringify([suiteId, publisherId, requestKey]);
+}
+
+export function publicExecutionHistoryJson(context: PublicSuiteExecutionContext | undefined) {
+  if (!context) return null;
+  // The binding is a condition of submission. Historical readers still use the original schema.
+  const history = { ...context, schemaVersion: 1 };
+  delete history.alias;
+  return JSON.stringify(history);
 }
 
 function publicBatch(row: Record<string, unknown>) {

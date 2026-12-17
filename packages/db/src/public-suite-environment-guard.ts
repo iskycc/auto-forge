@@ -1,6 +1,23 @@
 import { DomainError, overlappingEnvironmentAddresses } from "@autoforge/domain";
+import { type PublicSuiteAliasBinding } from "@autoforge/contracts";
 import { sql } from "drizzle-orm";
 import { batchEnvironmentAddresses } from "./run-batch-environment-addresses";
+
+export function publicSuiteGrantQuery(
+  dialect: "sqlite" | "postgres",
+  suiteId: string,
+  publisherId: string,
+  alias?: PublicSuiteAliasBinding,
+) {
+  const table = alias ? sql`public_suite_execution_aliases` : sql`public_suite_execution_links`;
+  const binding = alias
+    ? sql`l.suffix=${alias.suffix} AND l.revision=${alias.revision}`
+    : sql`l.revoked_at IS NULL`;
+  // The lock orders creation against a concurrent revoke, move, or environment update.
+  const lock = dialect === "postgres" ? sql`FOR SHARE OF l` : sql.empty();
+  return sql`SELECT l.environment_revision FROM ${table} l JOIN users u ON u.id=l.publisher_id
+    WHERE l.suite_id=${suiteId} AND l.publisher_id=${publisherId} AND ${binding} AND u.status='active' ${lock}`;
+}
 
 export type PublicSuiteEnvironmentRow = {
   id: string;

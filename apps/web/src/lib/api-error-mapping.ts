@@ -164,7 +164,11 @@ function domainErrorStatus(code: string): number {
   if (code === "ADAPTER_RUNTIME_ASSET_MISSING") return 409;
   if (
     code === "PUBLIC_SUITE_EXECUTION_ACTIVE" ||
-    code === "PUBLIC_SUITE_ENVIRONMENT_REVISION_CONFLICT"
+    code === "PUBLIC_SUITE_ENVIRONMENT_REVISION_CONFLICT" ||
+    code === "PUBLIC_SUITE_ALIAS_TAKEN" ||
+    code === "PUBLIC_SUITE_ALIAS_MOVE_REQUIRED" ||
+    code === "PUBLIC_SUITE_ALIAS_TARGET_CONFLICT" ||
+    code === "PUBLIC_SUITE_ALIAS_REVISION_CONFLICT"
   )
     return 409;
   if (code === "CASE_SUITE_EXECUTION_SNAPSHOT_INVALID") return 422;

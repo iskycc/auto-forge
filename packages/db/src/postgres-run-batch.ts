@@ -18,10 +18,12 @@ import {
   batchSnapshotEnvironmentAddresses,
   serializeBatchPolicy,
 } from "./run-batch-environment-addresses";
-import { publicRequestKey } from "./public-suite-execution";
+import { publicExecutionHistoryJson, publicRequestKey } from "./public-suite-execution";
+import { publicSuiteLinkUnavailable } from "@autoforge/application";
 import {
   assertPublicSuiteEnvironmentAvailable,
   publicSuiteEnvironmentPageQuery,
+  publicSuiteGrantQuery,
   type PublicSuiteEnvironmentRow,
 } from "./public-suite-environment-guard";
 import { auditEventRow } from "./audit-event-row";
@@ -328,15 +330,10 @@ export class PostgresRunBatchRepository
           throw new DomainError("PUBLIC_EXECUTION_REPLAY", "重复的执行请求。", {
             details: String(replay.rows[0].id),
           });
-        // Lock the grant so revocation and execution creation have a defined commit order.
-        const link = await transaction.execute(
-          sql`SELECT l.publisher_id,l.environment_revision FROM public_suite_execution_links l JOIN users u ON u.id=l.publisher_id WHERE l.suite_id=${record.suiteId} AND l.publisher_id=${context.publisher.id} AND l.revoked_at IS NULL AND u.status='active' FOR SHARE OF l`,
+        const link = await transaction.execute<{ environment_revision: number }>(
+          publicSuiteGrantQuery("postgres", record.suiteId, context.publisher.id, context.alias),
         );
-        if (link.rows.length === 0)
-          throw new DomainError(
-            "PUBLIC_SUITE_LINK_NOT_FOUND",
-            "公开执行链接已撤销或分享人已停用。",
-          );
+        if (link.rows.length === 0) throw publicSuiteLinkUnavailable(context.alias);
         if (
           context.environmentRevision !== undefined &&
           context.environmentRevision !== Number(link.rows[0]!.environment_revision)
@@ -383,9 +380,7 @@ export class PostgresRunBatchRepository
           batchKind: record.kind ?? "standard",
           parentBatchId: record.parentBatchId,
           sourceExecutionRunId: record.sourceExecutionRunId,
-          publicExecutionJson: record.publicExecution
-            ? JSON.stringify({ ...record.publicExecution, schemaVersion: 1 })
-            : null,
+          publicExecutionJson: publicExecutionHistoryJson(record.publicExecution),
           publicRequestKey: record.publicExecution
             ? publicRequestKey(
                 record.suiteId,

@@ -48,6 +48,9 @@ describe("anonymous page routing", () => {
     expect(isPublicPath("/CaseLog")).toBe(true);
     expect(isPublicPath("/Execution")).toBe(true);
     expect(isPublicPath("/RunTask")).toBe(true);
+    expect(isPublicPath("/RunTask/project-1/regression-check")).toBe(true);
+    expect(isPublicPath("/RunTask/project-1")).toBe(false);
+    expect(isPublicPath("/RunTask/project-1/regression-check/private")).toBe(false);
     expect(isPublicPath("/CaseAnalysis")).toBe(true);
     expect(isPublicPath("/CaseAnalysis/private")).toBe(false);
     expect(isPublicPath("/register")).toBe(true);

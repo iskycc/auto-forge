@@ -41,6 +41,7 @@ export async function PUT(request: Request, context: { params: Promise<{ suiteId
         username: identity.user.username,
         source: identity.user.source,
       },
+      query.alias,
     );
     await services.identityAccess.recordAuthorizedOperation(identity, {
       action: "public_suite.environment.change",

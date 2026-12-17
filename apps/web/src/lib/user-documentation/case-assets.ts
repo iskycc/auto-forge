@@ -617,13 +617,17 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
           "公开执行链接与 Jenkins 对接",
           "生成本人的公开执行链接",
           "撤销本人的链接",
+          "固定执行链接",
+          "自定义后缀",
+          "版本切换",
         ],
         paragraphs: [
-          "在任务列表或任务详情打开“执行接入”，切到“公开执行链接”生成本人的链接，再复制给协作者。每位分享人拥有自己的链接，可撤销本人生成的链接。撤销不会停止已经启动的执行批次。",
+          "在任务列表或任务详情打开“执行接入”，切到“公开执行链接”。长期复用的地址可填写“自定义后缀”后生成固定链接；绑定单个任务的地址可点击“生成本人的公开执行链接”。已启动的批次保留各自的进展链接。",
           "切到“Jenkins 对接”可查看任务标识、安装说明、凭据要求和流水线示例。需要自己直接发起时，使用“立即执行”，弹窗会选中当前任务。",
         ],
         links: [
           { label: "通过公开任务链接执行", topic: "public-tasks", section: "open" },
+          { label: "将固定链接切换到新版本任务", topic: "public-tasks", section: "fixed-link" },
           { label: "安装 Jenkins 插件并触发任务", topic: "integrations", section: "plugin" },
         ],
       },
