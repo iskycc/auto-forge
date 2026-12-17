@@ -8,6 +8,7 @@ import {
   DomainError,
   diffDdtCaseData,
   normalizeDdtCaseData,
+  restoreDdtJourneyWorkbookColumns,
   updateDdtCaseField,
   validateDdtCaseAgainstTemplate,
   type DdtCase,
@@ -226,7 +227,10 @@ export class DdtCaseService {
       { ...scope, caseKind: current.kind },
       String(nextInput.srNum ?? current.srNum),
     );
-    const validated = validateDdtCaseAgainstTemplate(nextInput, template);
+    const validated = validateDdtCaseAgainstTemplate(
+      restoreDdtJourneyWorkbookColumns(current.data, nextInput),
+      template,
+    );
     if (validated.errors.length > 0) {
       throw new DomainError(
         "DDT_TEMPLATE_VALIDATION_FAILED",

@@ -1,6 +1,8 @@
 import {
   DomainError,
+  isDdtJourney,
   normalizeDdtCaseData,
+  restoreDdtJourneyWorkbookColumns,
   ddtCaseCell,
   type DdtCase,
   type DdtCaseData,
@@ -83,7 +85,10 @@ export class DdtDebugService {
     data: DdtCaseData,
     revision: number,
   ): Promise<DdtCase> {
-    const next = normalizeDdtCaseData(data);
+    const previous = isDdtJourney(data) ? await this.repository.get(scope, caseId) : null;
+    const next = normalizeDdtCaseData(
+      previous ? restoreDdtJourneyWorkbookColumns(previous.data, data) : data,
+    );
     if (
       String(ddtCaseCell(next, "CaseID")).toLocaleLowerCase("en-US") !==
       caseId.toLocaleLowerCase("en-US")

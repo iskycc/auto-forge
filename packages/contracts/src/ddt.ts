@@ -49,7 +49,7 @@ export const ddtCellValueSchema = z.union([
 
 export const ddtCaseStepSchema = z.record(z.string().min(1).max(256), ddtCellValueSchema);
 export const ddtJourneyStepsSchema = z.record(
-  z.string().regex(/^step[1-9]\d*$/i),
+  z.union([z.string().regex(/^step[1-9]\d*$/i), z.literal("workbookColumns")]),
   ddtCaseStepSchema,
 );
 export const ddtCaseDataSchema = z.record(
@@ -68,7 +68,12 @@ export const ddtImportRowShapeSchema = z
 export type DdtImportRowShape = z.infer<typeof ddtImportRowShapeSchema>;
 
 export const ddtCaseKindSchema = z.enum(["standard", "journey"]);
-export const ddtJourneyCaseIdSourceSchema = z.enum(["column", "filename"]);
+export const DDT_DEFAULT_JOURNEY_CASE_ID_SOURCE = "filename-with-sr-prefix";
+export const ddtJourneyCaseIdSourceSchema = z.enum([
+  "column",
+  "filename",
+  DDT_DEFAULT_JOURNEY_CASE_ID_SOURCE,
+]);
 export type DdtJourneyCaseIdSource = z.infer<typeof ddtJourneyCaseIdSourceSchema>;
 
 export const ddtScopeSchema = z.object({

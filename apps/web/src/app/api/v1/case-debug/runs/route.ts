@@ -23,7 +23,8 @@ export async function POST(request: Request) {
     if (
       input.projectId !== scope.projectId ||
       input.projectVersionId !== scope.projectVersionId ||
-      input.testStageId !== scope.testStageId
+      input.testStageId !== scope.testStageId ||
+      (scope.caseKind !== undefined && input.caseKind !== scope.caseKind)
     ) {
       throw new DomainError("DEBUG_SCOPE_CONFLICT", "执行配置与当前项目、版本、阶段不一致。");
     }

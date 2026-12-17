@@ -4,6 +4,7 @@ import {
   ddtKindOf,
   isDdtJourney,
   type DdtCase,
+  type DdtCaseKind,
   type DdtCaseSummary,
 } from "@autoforge/domain";
 import type { DdtDebugScope, DdtDebugWrite, DdtImportCaseOutcome } from "@autoforge/application";
@@ -12,6 +13,24 @@ export const debugScopeWhere =
   "project_id = ? AND project_version_id = ? AND test_stage_id = ? AND owner_user_id = ?";
 export function debugScopeValues(scope: DdtDebugScope) {
   return [scope.projectId, scope.projectVersionId, scope.testStageId, scope.ownerUserId];
+}
+type DebugCaseDialect = "sqlite" | "postgres";
+
+export function debugCaseKindExpression(dialect: DebugCaseDialect) {
+  const dataType =
+    dialect === "sqlite"
+      ? `json_type(data_json, '$."用户旅程"')`
+      : "jsonb_typeof(data_json::jsonb -> '用户旅程')";
+  return `CASE WHEN ${dataType} = 'object' THEN 'journey' ELSE 'standard' END`;
+}
+
+export function debugCaseReadScope(dialect: DebugCaseDialect, scope: DdtDebugScope) {
+  return {
+    where: scope.caseKind
+      ? `${debugScopeWhere} AND (${debugCaseKindExpression(dialect)}) = ?`
+      : debugScopeWhere,
+    values: [...debugScopeValues(scope), ...(scope.caseKind ? [scope.caseKind] : [])],
+  };
 }
 export type DebugCaseRow = {
   id: string;
@@ -27,6 +46,18 @@ export type DebugCaseRow = {
   created_at: string;
   updated_at: string;
 };
+
+export type DebugCaseListRow = Omit<DebugCaseRow, "data_json" | "owner_user_id" | "created_at"> & {
+  case_kind: DdtCaseKind;
+  sr_num: string | number | boolean | null;
+};
+
+export function debugCaseListProjection(dialect: DebugCaseDialect) {
+  const sr =
+    dialect === "sqlite" ? "json_extract(data_json, '$.srNum')" : "data_json::jsonb ->> 'srNum'";
+  return `id, project_id, project_version_id, test_stage_id, case_id, case_id_normalized,
+    source_name, revision, updated_at, ${sr} AS sr_num, ${debugCaseKindExpression(dialect)} AS case_kind`;
+}
 export function mapDebugCase(row: DebugCaseRow): DdtCase {
   const data = ddtCaseDataSchema.parse(JSON.parse(row.data_json));
   return {
@@ -45,22 +76,19 @@ export function mapDebugCase(row: DebugCaseRow): DdtCase {
     updatedBy: row.owner_user_id,
   };
 }
-export function debugCasePage(rows: DebugCaseRow[], limit: number) {
-  const items: DdtCaseSummary[] = rows.slice(0, limit).map((row) => {
-    const item = mapDebugCase(row);
-    return {
-      id: item.id,
-      projectId: item.projectId,
-      projectVersionId: item.projectVersionId,
-      testStageId: item.testStageId,
-      caseId: item.caseId,
-      srNum: item.srNum,
-      kind: item.kind,
-      sourceName: item.sourceName,
-      revision: item.revision,
-      updatedAt: item.updatedAt,
-    };
-  });
+export function debugCasePage(rows: DebugCaseListRow[], limit: number) {
+  const items: DdtCaseSummary[] = rows.slice(0, limit).map((row) => ({
+    id: row.id,
+    projectId: row.project_id,
+    projectVersionId: row.project_version_id,
+    testStageId: row.test_stage_id,
+    caseId: row.case_id,
+    srNum: String(row.sr_num),
+    kind: row.case_kind,
+    sourceName: row.source_name,
+    revision: row.revision,
+    updatedAt: row.updated_at,
+  }));
   return {
     items,
     ...(rows.length > limit ? { nextCursor: rows[limit - 1]!.case_id_normalized } : {}),

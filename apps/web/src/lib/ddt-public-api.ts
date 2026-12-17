@@ -1,7 +1,7 @@
 import "server-only";
 
 import { ddtCaseLookupSchema, ddtDebugAccessSchema } from "@autoforge/contracts";
-import type { DdtScope } from "@autoforge/domain";
+import { ddtCaseParameters, type DdtScope } from "@autoforge/domain";
 import { NextResponse } from "next/server";
 
 import { apiErrorResponse } from "./api-response";
@@ -60,7 +60,9 @@ export async function readPublicDdtCase(
   const currentRequestId = requestId(request);
   let response: NextResponse;
   try {
-    response = NextResponse.json(await getPublicDdtCaseData(scope, caseId, debugAccess));
+    response = NextResponse.json(
+      ddtCaseParameters(await getPublicDdtCaseData(scope, caseId, debugAccess)),
+    );
   } catch (error) {
     response = await apiErrorResponse(error, currentRequestId);
   }

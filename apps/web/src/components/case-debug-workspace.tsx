@@ -9,7 +9,7 @@ import { Bug, Play, Terminal } from "lucide-react";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 import { updateDirectoryLocation } from "@/lib/directory-location";
-import type { DdtScope, Runner, RunnerGroup, RunBatch } from "@autoforge/domain";
+import type { DdtCase, DdtScope, Runner, RunnerGroup, RunBatch } from "@autoforge/domain";
 import { Button, Input, Select } from "./ui";
 import { Card } from "./ui/card";
 import { Tabs } from "./ui/tabs";
@@ -23,8 +23,19 @@ import { CaseDebugInput } from "./case-debug-input";
 import { CaseDebugResults } from "./case-debug-results";
 import { CaseDebugSplitter } from "./case-debug-splitter";
 import { debugRequest } from "@/lib/case-debug-client";
+import { ApiClientError } from "@/lib/client-api";
 import { LinkButton } from "./ui/link-button";
-import { caseDebugDraftKey, createCaseDebugDraftStore } from "@/lib/case-debug-draft";
+import {
+  caseDebugDraftKey,
+  createCaseDebugDraftStore,
+  type CaseDebugTab,
+} from "@/lib/case-debug-draft";
+
+const debugTabs = [
+  { key: "testng", label: "普通用例调试" },
+  { key: "ddt", label: "DDT 调试" },
+  { key: "ddt-journey", label: "DDT 用户旅程调试" },
+] as const;
 
 export type CaseDebugWorkspaceProps = {
   scope: DdtScope;
@@ -36,7 +47,7 @@ export type CaseDebugWorkspaceProps = {
 
 export function CaseDebugWorkspace(props: CaseDebugWorkspaceProps) {
   const parameters = useSearchParams();
-  const active = parameters.get("tab") === "ddt" ? "ddt" : "testng";
+  const active = debugTabs.find((tab) => tab.key === parameters.get("tab"))?.key ?? "testng";
   const [visited, setVisited] = useState<Set<string>>(new Set([active]));
   const visible = new Set([...visited, active]);
   return (
@@ -58,18 +69,15 @@ export function CaseDebugWorkspace(props: CaseDebugWorkspaceProps) {
       <Tabs
         label="用例调试类型"
         value={active}
-        items={[
-          { key: "testng", label: "普通用例调试" },
-          { key: "ddt", label: "DDT 调试" },
-        ]}
+        items={[...debugTabs]}
         onChange={(next) => {
           setVisited(visible);
           updateDirectoryLocation({ tab: next }, "push");
         }}
       />
-      {(["testng", "ddt"] as const)
-        .filter((kind) => visible.has(kind))
-        .map((kind) => (
+      {debugTabs
+        .filter(({ key }) => visible.has(key))
+        .map(({ key: kind }) => (
           <div
             key={caseDebugDraftKey({
               ...props.scope,
@@ -96,9 +104,12 @@ function DebugPanel({
   permissions,
   kind,
   active,
-}: CaseDebugWorkspaceProps & { kind: "testng" | "ddt"; active: boolean }) {
+}: CaseDebugWorkspaceProps & { kind: CaseDebugTab; active: boolean }) {
   const parameters = useSearchParams();
   const toast = useToast();
+  const caseKind = kind === "testng" ? undefined : kind === "ddt-journey" ? "journey" : "standard";
+  const caseScope: DdtScope = { ...scope, caseKind };
+  const caseScopeQuery = ddtScopeParameters(caseScope).toString();
   const [draftStore] = useState(() =>
     createCaseDebugDraftStore(
       caseDebugDraftKey({ ...scope, userId: ddtDebugAccess.ownerUserId, kind }),
@@ -121,7 +132,7 @@ function DebugPanel({
   );
   const {
     executionClass,
-    ddtCase,
+    ddtCase: savedDdtCase,
     runnerKind,
     runnerId,
     groupId,
@@ -130,6 +141,7 @@ function DebugPanel({
     testName,
     addresses,
   } = draft;
+  const ddtCase = caseKind && savedDdtCase?.caseKind === caseKind ? savedDdtCase : undefined;
   const [runners, setRunners] = useState<Runner[]>([]);
   const [groups, setGroups] = useState<RunnerGroup[]>([]);
   const batchScope = ddtScopeParameters(scope).toString();
@@ -148,6 +160,31 @@ function DebugPanel({
     serverOriginSnapshot,
   );
   const publicApiPath = `${browserOrigin}/api/v1/public/ddt/projects/${encodeURIComponent(scope.projectId)}/versions/${encodeURIComponent(scope.projectVersionId)}/stages/${encodeURIComponent(scope.testStageId)}/users/${encodeURIComponent(ddtDebugAccess.ownerUserId)}/debug/${encodeURIComponent(ddtDebugAccess.accessKey)}/case`;
+
+  useEffect(() => {
+    if (!active || !caseKind || !savedDdtCase || savedDdtCase.caseKind) return;
+    const controller = new AbortController();
+    // Drafts saved before the split did not record the case kind.
+    const endpoint = `/api/v1/case-debug/ddt/cases/${encodeURIComponent(savedDdtCase.id)}?${caseScopeQuery}`;
+    void debugRequest<DdtCase>(endpoint, { signal: controller.signal })
+      .then((item) => {
+        if (
+          !controller.signal.aborted &&
+          item.kind === caseKind &&
+          draftStore.getSnapshot().draft.ddtCase === savedDdtCase
+        )
+          draftStore.update({ ddtCase: { ...savedDdtCase, caseKind } });
+      })
+      .catch((problem: unknown) => {
+        if (
+          controller.signal.aborted ||
+          (problem instanceof ApiClientError && problem.status === 404)
+        )
+          return;
+        setError(problem instanceof Error ? problem.message : "无法恢复已保存的调试用例。");
+      });
+    return () => controller.abort();
+  }, [active, caseKind, caseScopeQuery, draftStore, savedDdtCase]);
 
   useEffect(() => {
     if (!active) return;
@@ -177,7 +214,7 @@ function DebugPanel({
 
   async function execute() {
     setError("");
-    if (!executionClass || (kind === "ddt" && !ddtCase)) {
+    if (!executionClass || (caseKind && !ddtCase)) {
       setError("请选择待调试用例和执行类。");
       return;
     }
@@ -187,40 +224,37 @@ function DebugPanel({
     }
     setSubmitting(true);
     try {
-      const batch = await debugRequest<RunBatch>(
-        `/api/v1/case-debug/runs?${ddtScopeParameters(scope)}`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(
-            createCaseDebugRunSchema.parse({
-              ...scope,
-              kind,
-              caseDefinitionId: executionClass.id,
-              ...(ddtCase ? { ddtCaseId: ddtCase.id } : {}),
-              execution: {
-                runnerIds: runnerKind === "runner" ? [runnerId] : [],
-                ...(runnerKind === "group" ? { runnerGroupId: groupId } : {}),
-                retryLimit: 0,
-                retryMode: "round",
-                adapter: {
-                  enabled: true,
-                  suiteName,
-                  testName,
-                  environmentAddresses: [
-                    ...new Set(
-                      addresses
-                        .split("\n")
-                        .map((line) => line.trim())
-                        .filter(Boolean),
-                    ),
-                  ],
-                },
+      const batch = await debugRequest<RunBatch>(`/api/v1/case-debug/runs?${caseScopeQuery}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(
+          createCaseDebugRunSchema.parse({
+            ...caseScope,
+            kind: caseKind ? "ddt" : "testng",
+            caseDefinitionId: executionClass.id,
+            ...(ddtCase ? { ddtCaseId: ddtCase.id } : {}),
+            execution: {
+              runnerIds: runnerKind === "runner" ? [runnerId] : [],
+              ...(runnerKind === "group" ? { runnerGroupId: groupId } : {}),
+              retryLimit: 0,
+              retryMode: "round",
+              adapter: {
+                enabled: true,
+                suiteName,
+                testName,
+                environmentAddresses: [
+                  ...new Set(
+                    addresses
+                      .split("\n")
+                      .map((line) => line.trim())
+                      .filter(Boolean),
+                  ),
+                ],
               },
-            }),
-          ),
-        },
-      );
+            },
+          }),
+        ),
+      });
       toast.success("调试执行已创建，日志将在右侧自动显示。");
       setBatchId(batch.id);
       setRunning(true);
@@ -248,7 +282,7 @@ function DebugPanel({
         <Card
           className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
           as="section"
-          aria-label={`${kind === "ddt" ? "DDT" : "普通用例"}调试配置`}
+          aria-label={`${caseKind === "journey" ? "DDT 用户旅程" : caseKind ? "DDT" : "普通用例"}调试配置`}
         >
           <div className="grid shrink-0 gap-2 border-b border-border p-3">
             <Flex gap="small" align="center">
@@ -281,7 +315,7 @@ function DebugPanel({
             tabIndex={0}
             className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto overscroll-contain p-3"
           >
-            {kind === "ddt" ? (
+            {caseKind ? (
               <Card className="grid min-w-0 gap-2 bg-muted/30 p-3" aria-label="个人 DDT API">
                 <Typography.Text strong>个人 DDT API</Typography.Text>
                 <Typography.Paragraph
@@ -294,14 +328,14 @@ function DebugPanel({
                   自动传入 setDdtInsightUrl；查询时附加
                   ?caseId=CaseId。完整链接可读取本人的调试数据，请按测试数据权限分享。
                 </Typography.Text>
-                <DdtDebugChangeActions scope={scope} />
+                <DdtDebugChangeActions scope={caseScope} />
               </Card>
             ) : null}
-            {kind === "ddt" ? (
+            {caseKind ? (
               <>
                 <CaseDebugInput
                   kind="ddt"
-                  scope={scope}
+                  scope={caseScope}
                   maxJarBytes={maxJarBytes}
                   scopeLabels={labels}
                   active={active}
@@ -310,7 +344,7 @@ function DebugPanel({
                   value={ddtCase}
                   onChange={(choice) => {
                     draftStore.update({
-                      ddtCase: choice,
+                      ddtCase: choice ? { ...choice, caseKind } : undefined,
                       ...(choice?.suggestedClass ? { executionClass: choice.suggestedClass } : {}),
                     });
                   }}
@@ -318,7 +352,7 @@ function DebugPanel({
                 <Divider className="!my-0" />
               </>
             ) : null}
-            {kind === "ddt" ? (
+            {caseKind ? (
               <Typography.Text type="secondary">
                 执行类仅对本次调试生效，不修改 SR 关联。
               </Typography.Text>
@@ -440,7 +474,10 @@ function DebugPanel({
             <Button
               variant="primary"
               disabled={
-                editingDisabled || running || !executionClass || (kind === "ddt" && !ddtCase)
+                editingDisabled ||
+                running ||
+                !executionClass ||
+                (caseKind !== undefined && !ddtCase)
               }
               onClick={() => void execute()}
             >

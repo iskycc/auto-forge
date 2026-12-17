@@ -1,4 +1,4 @@
-import type { DdtCaseData } from "./ddt";
+import { ddtCaseEditableData, type DdtCaseData } from "./ddt";
 
 /** Only scalar values are searchable; object keys are returned solely as locations. */
 export function findDdtValueMatches(data: DdtCaseData, keywords: string | readonly string[]) {
@@ -32,6 +32,6 @@ export function findDdtValueMatches(data: DdtCaseData, keywords: string | readon
       value: `${start ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`,
     });
   }
-  visit(data, []);
+  visit(ddtCaseEditableData(data), []);
   return { matches, matchCount };
 }

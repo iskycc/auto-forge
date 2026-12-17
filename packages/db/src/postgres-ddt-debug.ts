@@ -9,6 +9,9 @@ import type {
 import {
   debugScopeWhere,
   debugScopeValues,
+  debugCaseReadScope,
+  debugCaseListProjection,
+  type DebugCaseListRow,
   type DebugCaseRow,
   mapDebugCase,
   debugCasePage,
@@ -73,20 +76,22 @@ export class PostgresDdtDebugRepository implements DdtDebugRepository {
   }
   async get(scope: DdtDebugScope, caseId: string) {
     await this.handle.ready;
+    const readScope = debugCaseReadScope("postgres", scope);
     const result = await this.handle.pool.query<DebugCaseRow>(
-      pg(`SELECT * FROM ddt_debug_cases WHERE ${debugScopeWhere} AND case_id_normalized = ?`),
-      [...debugScopeValues(scope), caseId.toLocaleLowerCase("en-US")],
+      pg(`SELECT * FROM ddt_debug_cases WHERE ${readScope.where} AND case_id_normalized = ?`),
+      [...readScope.values, caseId.toLocaleLowerCase("en-US")],
     );
     return result.rows[0] ? mapDebugCase(result.rows[0]) : null;
   }
   async list(scope: DdtDebugScope, query: { query: string; cursor?: string; limit: number }) {
     await this.handle.ready;
-    const result = await this.handle.pool.query<DebugCaseRow>(
+    const readScope = debugCaseReadScope("postgres", scope);
+    const result = await this.handle.pool.query<DebugCaseListRow>(
       pg(
-        `SELECT * FROM ddt_debug_cases WHERE ${debugScopeWhere} AND case_id_normalized > ? AND strpos(case_id_normalized, ?) > 0 ORDER BY case_id_normalized LIMIT ?`,
+        `SELECT ${debugCaseListProjection("postgres")} FROM ddt_debug_cases WHERE ${readScope.where} AND case_id_normalized > ? AND strpos(case_id_normalized, ?) > 0 ORDER BY case_id_normalized LIMIT ?`,
       ),
       [
-        ...debugScopeValues(scope),
+        ...readScope.values,
         query.cursor ?? "",
         query.query.toLocaleLowerCase("en-US"),
         query.limit + 1,

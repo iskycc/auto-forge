@@ -914,7 +914,7 @@ export function DdtManagementWorkspace({
           <strong>DDT 工作台</strong>
           <span>
             {isJourney
-              ? "每行一个用户旅程，使用共享 CaseID"
+              ? "每份表格一个用户旅程，CaseID 取文件名"
               : "CaseID 在当前项目版本与测试阶段内唯一"}
           </span>
         </div>
@@ -2156,7 +2156,7 @@ export function DdtImportDialog({
         description={
           description ??
           (isJourney
-            ? "data 工作表每行一个用例。填写共享 CaseID，按 STEP1_字段、STEP2_字段 等列区分步骤。"
+            ? "data 工作表只填一行。文件名去掉扩展名作为 CaseID，例如 SR123_付款.xlsx 归入 SR123。按 STEP1_、STEP2_ 等列区分步骤。"
             : "先预检，再选择冲突策略启动后台导入")
         }
         className="ddt-dialog w-[min(760px,calc(100vw-3rem))]"

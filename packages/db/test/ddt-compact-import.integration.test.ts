@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_PROJECT_ID } from "@autoforge/domain";
+import { DDT_DEFAULT_JOURNEY_CASE_ID_SOURCE } from "@autoforge/contracts";
 import {
   DdtImportService,
   type DdtRepository,
@@ -26,9 +27,10 @@ for (const dialect of ["sqlite", "postgres"] as const) {
       await withRepository(dialect, async ({ repository, scope }) => {
         const journeyScope = { ...scope, caseKind: "journey" as const };
         const columnCaseId = "工作表里的标识";
-        const filenameCaseId = "旧工作簿";
+        const filenameCaseId = "SR650-检查付款";
+        const storedSrNum = "付款需求";
         const content = buildExportWorkbook([
-          { CaseId: columnCaseId, srNum: "SR", STEP1_action: "检查付款状态" },
+          { CaseId: columnCaseId, srNum: storedSrNum, STEP1_action: "检查付款状态" },
         ]);
         const storage = {
           putObject: async () => undefined,
@@ -45,19 +47,29 @@ for (const dialect of ["sqlite", "postgres"] as const) {
           { fileName: `${filenameCaseId}.xlsx`, mediaType: "application/octet-stream", content },
         ]);
         expect(current.validFiles).toBe(1);
-        expect(current.uploads[0]?.journeyCaseIdSource).toBe("column");
+        expect(current.uploads[0]?.journeyCaseIdSource).toBe(DDT_DEFAULT_JOURNEY_CASE_ID_SOURCE);
         const { files, ...preview } = current;
         const legacyUpload = { ...current.uploads[0]! };
         delete legacyUpload.journeyCaseIdSource;
         const legacyId = randomUUID();
+        const columnId = randomUUID();
         await repository.createImportPreview({
           job: { ...preview, id: legacyId, uploads: [legacyUpload] },
           files: files.map((file) => ({ ...file, id: randomUUID() })),
         });
+        await repository.createImportPreview({
+          job: {
+            ...preview,
+            id: columnId,
+            uploads: [{ ...legacyUpload, journeyCaseIdSource: "column" }],
+          },
+          files: files.map((file) => ({ ...file, id: randomUUID() })),
+        });
 
-        for (const [jobId, caseId] of [
-          [legacyId, filenameCaseId],
-          [current.id, columnCaseId],
+        for (const [jobId, caseId, srNum] of [
+          [legacyId, filenameCaseId, storedSrNum],
+          [columnId, columnCaseId, storedSrNum],
+          [current.id, filenameCaseId, "SR650"],
         ] as const) {
           await service.confirm(jobId, "overwrite");
           await service.jobHandler()(
@@ -76,12 +88,12 @@ for (const dialect of ["sqlite", "postgres"] as const) {
           );
           expect(await repository.getImportJob(jobId)).toMatchObject({
             status: "succeeded",
-            insertedCount: 1,
+            ...(jobId === current.id ? { updatedCount: 1 } : { insertedCount: 1 }),
           });
           expect(await repository.getCase(journeyScope, caseId)).toMatchObject({
             caseId,
             kind: "journey",
-            data: { CaseID: caseId, 用户旅程: { step1: { action: "检查付款状态" } } },
+            data: { CaseID: caseId, srNum, 用户旅程: { step1: { srNum, action: "检查付款状态" } } },
           });
         }
       });

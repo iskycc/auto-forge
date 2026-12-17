@@ -4,7 +4,25 @@ All user-visible changes are recorded here. AutoForge follows semantic versionin
 also list database migrations, persisted-configuration changes, compatibility changes, offline assets,
 and known limitations.
 
-## Unreleased
+## 1.25.10 - 2026-12-17
+
+### Fixed
+
+- DDT 用户旅程导入恢复为一份文件一个用例，文件名去掉扩展名作为用例名与 CaseID。第一个下划线或减号前的 `SR` 编号优先作为 SRNum。已预检的任务沿用原规则，整包回导继续识别旧版编号导出的历史 CaseID。
+- 用例调试分别提供普通 DDT 与 DDT 用户旅程入口，各自筛选个人和正式用例并保存调试草稿。
+- 正式和个人 DDT 用例数据 API 按 Excel 原列名平铺返回旅程字段，保留原值。历史旅程按已保存的字段还原 `STEP1_` 等列名。
+
+### Migration and compatibility
+
+- Lite 和 Full 分别应用 SQLite、PostgreSQL 的 `0113_ddt_debug_case_kind_index.sql`，按类型筛选个人调试用例。既有用例、变更记录和执行结果继续使用原标识。
+- 离线发布包含 amd64、arm64 后端镜像、Compose 部署包及签名发布元数据。
+
+### Verification
+
+- Lite 4 项、Full 3 项定向 Playwright 场景通过，覆盖调试分栏、旅程导入、正式和个人 JSON 查询及批跑。已检查 1024 × 768 和 1536 × 960 截图。
+- 27 项 SQLite 和 PostgreSQL 相关仓储测试通过。两种数据库均验证旧库升级、注入失败后的回滚及重试。Web 和 Worker 生产构建、变更文件格式与 ESLint 检查通过。
+- 通用 UI 约定测试中，任务执行权限组件缺少并发修改反馈钩子的断言与上一版一致。
+- 本次采用快速发布。完整标准 CI、Release checks 和发布后验收未运行。
 
 ## 1.25.9 - 2026-12-17
 

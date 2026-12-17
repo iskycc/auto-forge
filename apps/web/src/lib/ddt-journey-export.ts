@@ -2,6 +2,7 @@ import "server-only";
 
 import { setImmediate } from "node:timers/promises";
 import { Zip, ZipPassThrough } from "fflate";
+import { ddtJourneyWorkbookName } from "@autoforge/ddt-import";
 import {
   DomainError,
   ddtCaseCell,
@@ -67,7 +68,7 @@ export async function prepareDdtJourneyExport(
         };
         assertDdtExportFields(fields, caseId);
         const content = await buildStyledDdtExportWorkbook([fields]);
-        const entry = new ZipPassThrough(journeyWorkbookName(caseId, entryCount));
+        const entry = new ZipPassThrough(ddtJourneyWorkbookName(caseId, entryCount));
         archive.add(entry);
         entry.push(content, true);
         await flush();
@@ -84,17 +85,4 @@ export async function prepareDdtJourneyExport(
     await file.close();
     throw error;
   }
-}
-
-function journeyWorkbookName(caseId: string, entryNumber: number): string {
-  const fileName = `${caseId}.xlsx`;
-  if (
-    /^[.]+$/u.test(caseId) ||
-    /[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/u.test(caseId) ||
-    /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/iu.test(caseId) ||
-    Buffer.byteLength(fileName) > 255
-  ) {
-    return `编号用例/${entryNumber}.xlsx`;
-  }
-  return fileName;
 }

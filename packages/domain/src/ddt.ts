@@ -6,6 +6,7 @@ export type DdtCaseData = Record<string, DdtCellValue | DdtJourneySteps>;
 export type DdtCaseKind = "standard" | "journey";
 
 export const DDT_JOURNEY_FIELD = "用户旅程";
+const JOURNEY_WORKBOOK_COLUMNS = "workbookColumns";
 
 export function isEmptyDdtCell(value: DdtCaseData[string] | undefined): boolean {
   return value === undefined || value === null || (typeof value === "string" && !value.trim());
@@ -25,7 +26,9 @@ export function omitEmptyDdtFields(input: DdtCaseData): DdtCaseData {
       Object.fromEntries(
         Object.entries(value).map(([step, cells]) => [
           step,
-          Object.fromEntries(Object.entries(cells).filter(([, cell]) => !isEmptyDdtCell(cell))),
+          step === JOURNEY_WORKBOOK_COLUMNS
+            ? cells
+            : Object.fromEntries(Object.entries(cells).filter(([, cell]) => !isEmptyDdtCell(cell))),
         ]),
       ),
     ]);
@@ -170,7 +173,15 @@ export function ddtStepNames(data: DdtCaseData): string[] {
 export function ddtJourneySteps(data: DdtCaseData): DdtJourneySteps | null {
   const value = data[DDT_JOURNEY_FIELD];
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value as DdtJourneySteps;
+  if (!Object.hasOwn(value, JOURNEY_WORKBOOK_COLUMNS)) return value;
+  const steps = { ...value };
+  delete steps[JOURNEY_WORKBOOK_COLUMNS];
+  return steps;
+}
+
+function ddtJourneyWorkbookColumns(data: DdtCaseData): DdtCaseStep | undefined {
+  const journey = data[DDT_JOURNEY_FIELD];
+  return journey && typeof journey === "object" ? journey[JOURNEY_WORKBOOK_COLUMNS] : undefined;
 }
 
 export function ddtCommonFields(data: DdtCaseData): DdtCaseStep {
@@ -204,12 +215,81 @@ export function createDdtJourney(
   caseId: string,
   srNum: string,
   steps: DdtJourneySteps,
+  workbookColumns?: DdtCaseStep,
 ): DdtCaseData {
   return {
     CaseID: caseId,
     srNum,
-    [DDT_JOURNEY_FIELD]: synchronizeDdtJourney(steps, caseId, srNum),
+    [DDT_JOURNEY_FIELD]: {
+      ...synchronizeDdtJourney(steps, caseId, srNum),
+      ...(workbookColumns ? { [JOURNEY_WORKBOOK_COLUMNS]: workbookColumns } : {}),
+    },
   };
+}
+
+export function ddtCaseEditableData(data: DdtCaseData): DdtCaseData {
+  const steps = ddtJourneySteps(data);
+  return steps ? { ...data, [DDT_JOURNEY_FIELD]: steps } : data;
+}
+
+export function restoreDdtJourneyWorkbookColumns(previous: DdtCaseData, next: DdtCaseData) {
+  const columns = ddtJourneyWorkbookColumns(previous);
+  const steps = ddtJourneySteps(next);
+  if (!steps) return next;
+  return {
+    ...next,
+    [DDT_JOURNEY_FIELD]: columns ? { ...steps, [JOURNEY_WORKBOOK_COLUMNS]: columns } : steps,
+  };
+}
+
+function isJourneyStepIdentity(field: string): boolean {
+  return field === "CaseID" || field === "srNum";
+}
+
+export function isDdtJourneyWorkbookIdentityColumn(column: string): boolean {
+  const location = ddtJourneyFieldLocation(column);
+  return location
+    ? isJourneyStepIdentity(location.field)
+    : ["CaseName", "srNum", DDT_JOURNEY_FIELD].includes(column) ||
+        column.toLocaleLowerCase("en-US") === "caseid";
+}
+
+/** Project a stored journey to the flat worksheet shape used by the data provider. */
+export function ddtCaseParameters(data: DdtCaseData): DdtCaseData {
+  const steps = ddtJourneySteps(data);
+  if (!steps) return data;
+  const common = ddtCommonFields(data);
+  const sourceColumns = ddtJourneyWorkbookColumns(data);
+  const normalizedColumns: [string, DdtCellValue][] = [
+    ...Object.entries(common).filter(
+      ([column]) => !sourceColumns || !isDdtJourneyWorkbookIdentityColumn(column),
+    ),
+    ...Object.entries(steps).flatMap(([step, fields]) =>
+      Object.entries(fields).flatMap(([field, value]): [string, DdtCellValue][] =>
+        isJourneyStepIdentity(field) && (sourceColumns || Object.is(value, common[field]))
+          ? []
+          : [[`${step.toUpperCase()}_${field}`, value]],
+      ),
+    ),
+  ];
+  if (!sourceColumns) return Object.fromEntries(normalizedColumns);
+
+  const remaining = new Map(normalizedColumns);
+  const parameters: [string, DdtCellValue][] = [];
+  for (const [header, originalValue] of Object.entries(sourceColumns)) {
+    if (isDdtJourneyWorkbookIdentityColumn(header)) {
+      parameters.push([header, originalValue]);
+      continue;
+    }
+    const location = ddtJourneyFieldLocation(header);
+    const column = location ? `${location.step.toUpperCase()}_${location.field}` : header;
+    const current = remaining.get(column);
+    if (current !== undefined) {
+      parameters.push([header, current]);
+      remaining.delete(column);
+    }
+  }
+  return Object.fromEntries([...parameters, ...remaining]);
 }
 
 export function synchronizeDdtJourney(
@@ -232,7 +312,7 @@ export function normalizeDdtCaseData(input: DdtCaseData): DdtCaseData {
   if (srNum.length > 512) throw new Error("srNum 不能超过 512 个字符。");
   const steps = ddtJourneySteps(input);
   return steps
-    ? { ...input, ...createDdtJourney(caseId, srNum, steps) }
+    ? { ...input, ...createDdtJourney(caseId, srNum, steps, ddtJourneyWorkbookColumns(input)) }
     : { ...input, CaseID: caseId, srNum };
 }
 
@@ -253,16 +333,20 @@ export function updateDdtCaseField(
   if (field === "CaseID" || field === "srNum") {
     const caseId = field === "CaseID" ? String(value ?? "") : String(ddtCaseCell(input, "CaseID"));
     const srNum = field === "srNum" ? String(value ?? "") : String(ddtCaseCell(input, "srNum"));
-    return normalizeDdtCaseData({ ...input, ...createDdtJourney(caseId, srNum, steps) });
+    return normalizeDdtCaseData({
+      ...input,
+      ...createDdtJourney(caseId, srNum, steps, ddtJourneyWorkbookColumns(input)),
+    });
   }
   if (!normalizedStep) return normalizeDdtCaseData({ ...input, [field]: value });
-  return normalizeDdtCaseData({
+  const next = {
     ...input,
     [DDT_JOURNEY_FIELD]: {
       ...steps,
       [normalizedStep]: { ...steps[normalizedStep], [field]: value },
     },
-  });
+  };
+  return normalizeDdtCaseData(restoreDdtJourneyWorkbookColumns(input, next));
 }
 
 export function validateDdtCaseAgainstTemplate(

@@ -1,6 +1,7 @@
 import { openExecutionCaseDetails } from "./support/execution-details";
 import { buildAssociationWorkbookFixture } from "../../packages/ddt-import/test/association-fixture";
 import { parseDdtAssociationSpreadsheet } from "../../packages/ddt-import/src";
+import { ddtCaseEditableData } from "../../packages/domain/src";
 import { buildSrTagSpreadsheetFixture } from "../../packages/ddt-import/test/sr-tag-fixture";
 import { randomUUID } from "node:crypto";
 import { freshRunnerBootstrapToken } from "./support/runner-bootstrap";
@@ -3797,25 +3798,53 @@ test("public logs rerun failed Chinese DDT cases and their manual reruns without
   }
 });
 
-test("personal debug imports multiple journeys without adding them to the formal catalog", async ({
-  page,
-}) => {
+test("personal debug separates DDT and journey imports, drafts and data APIs", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await ensureAdministrator(page);
   const hierarchy = await createHierarchy(page);
   await selectProjectContext(page, hierarchy.projectId, hierarchy.versionId, hierarchy.stageId);
   await page.goto("/case-debug?tab=ddt");
+  const standardCase = { CaseID: "个人普通用例", srNum: "SR123", account: "测试账号" };
+  const standardPanel = page.getByRole("region", { name: "DDT调试配置", exact: true });
+  const standardPicker = standardPanel.locator('select[aria-label="调试DDT 用例"]');
+  await page.getByRole("button", { name: "导入表格", exact: true }).click();
+  const standardImporter = page.getByRole("dialog", { name: "导入 DDT 用例", exact: true });
+  await standardImporter.locator('input[type="file"]').setInputFiles({
+    name: "个人普通用例.xlsx",
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: buildExportWorkbook([standardCase]),
+  });
+  await standardImporter.getByRole("button", { name: "开始预检", exact: true }).click();
+  await standardImporter.getByRole("button", { name: "确认并后台导入", exact: true }).click();
+  await expect(standardPanel.getByLabel("调试表格导入进度")).toContainText("导入完成", {
+    timeout: 30_000,
+  });
+  await standardPicker.selectOption(standardCase.CaseID);
+  await expect(standardPicker).toHaveValue(standardCase.CaseID);
+  await page.getByRole("tab", { name: "DDT 用户旅程调试", exact: true }).click();
+  await expect(page).toHaveURL(/tab=ddt-journey/u);
+  const journeyPanel = page.getByRole("region", { name: "DDT 用户旅程调试配置", exact: true });
+  const journeyPicker = journeyPanel.locator('select[aria-label="调试DDT 用户旅程用例"]');
+  await expect(journeyPicker.locator("option")).toHaveCount(1);
   await page.getByRole("button", { name: "导入用户旅程", exact: true }).click();
   const importer = page.getByRole("dialog", { name: "导入 DDT 用户旅程用例", exact: true });
   const cases = [
-    { CaseId: "个人付款旅程", STEP1_action: "提交付款", STEP2_action: "查询回执" },
-    { CaseId: "个人退款旅程", STEP1_action: "申请退款", STEP2_action: "查询退款" },
+    {
+      caseId: "SR123_个人付款旅程",
+      fields: { STEP1_action: "提交付款", STEP2_action: "查询回执" },
+    },
+    {
+      caseId: "SR123-个人退款旅程",
+      fields: { STEP1_action: "申请退款", STEP2_action: "查询退款" },
+    },
   ];
-  await importer.locator('input[type="file"]').setInputFiles({
-    name: "个人调试数据.xlsx",
-    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    buffer: buildExportWorkbook(cases),
-  });
+  await importer.locator('input[type="file"]').setInputFiles(
+    cases.map(({ caseId, fields }) => ({
+      name: `${caseId}.xlsx`,
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer: buildExportWorkbook([fields]),
+    })),
+  );
   for (const width of [1024, 1536]) {
     await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
     await expectUiIntegrity(page);
@@ -3823,25 +3852,54 @@ test("personal debug imports multiple journeys without adding them to the formal
   }
   await importer.getByRole("button", { name: "开始预检", exact: true }).click();
   await importer.getByRole("button", { name: "确认并后台导入", exact: true }).click();
-  await expect(page.getByLabel("调试表格导入进度")).toContainText("导入完成", {
+  await expect(journeyPanel.getByLabel("调试表格导入进度")).toContainText("导入完成", {
     timeout: 30_000,
   });
 
-  for (const row of cases) {
-    const caseId = row.CaseId;
+  await expect(journeyPicker.locator("option")).toHaveCount(cases.length + 1);
+  await journeyPicker.selectOption(cases[0]!.caseId);
+  await expect(journeyPicker).toHaveValue(cases[0]!.caseId);
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await page.getByRole("combobox", { name: "调试DDT 用户旅程用例" }).scrollIntoViewIfNeeded();
+    await expectUiIntegrity(page);
+    await captureDdtUi(page, `journey-debug-separated-${width}`);
+  }
+
+  const access = await browserJson<{ ownerUserId: string; accessKey: string }>(
+    page,
+    ddtPath(hierarchy, "workspace").replace("/api/v1/ddt/", "/api/v1/case-debug/ddt/"),
+  );
+  expect(access.status).toBe(200);
+  const personalApi = `/api/v1/public/ddt/projects/${hierarchy.projectId}/versions/${hierarchy.versionId}/stages/${hierarchy.stageId}/users/${access.body.ownerUserId}/debug/${access.body.accessKey}/case`;
+  await expect(journeyPanel.getByLabel("个人 DDT API")).toContainText(personalApi);
+  for (const { caseId, fields } of cases) {
     const formalPath = `${ddtPath(hierarchy, `cases/${encodeURIComponent(caseId)}`)}&caseKind=journey`;
-    const personal = await browserJson(
-      page,
-      formalPath.replace("/api/v1/ddt/", "/api/v1/case-debug/ddt/"),
-    );
+    const personalPath = formalPath.replace("/api/v1/ddt/", "/api/v1/case-debug/ddt/");
+    const personal = await browserJson(page, personalPath);
     expect(personal.status).toBe(200);
     expect(personal.body).toMatchObject({
       caseId,
       kind: "journey",
-      data: { 用户旅程: { step2: { action: row.STEP2_action } } },
+      data: {
+        CaseID: caseId,
+        srNum: "SR123",
+        用户旅程: { step2: { action: fields.STEP2_action } },
+      },
     });
     expect((await browserJson(page, formalPath)).status).toBe(404);
+    const standardPath = personalPath.replace("caseKind=journey", "caseKind=standard");
+    expect((await browserJson(page, standardPath)).status).toBe(404);
+    const raw = await page.request.get(`${personalApi}?${new URLSearchParams({ caseId })}`);
+    expect(raw.status()).toBe(200);
+    expect(await raw.json()).toEqual(fields);
   }
+  await page.getByRole("tab", { name: "DDT 调试", exact: true }).click();
+  await expect(standardPicker.locator("option")).toHaveCount(2);
+  await expect(standardPicker).toHaveValue(standardCase.CaseID);
+  await page.goBack();
+  await expect(page).toHaveURL(/tab=ddt-journey/u);
+  await expect(journeyPicker).toHaveValue(cases[0]!.caseId);
 });
 
 test("DDT journeys use dedicated import, steps and execution classes", async ({
@@ -3854,9 +3912,9 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
   const hierarchy = await createHierarchy(page);
   await selectProjectContext(page, hierarchy.projectId, hierarchy.versionId, hierarchy.stageId);
   const standardId = "DDT-付款";
-  const journeyId = "付款到回执";
-  const refundJourneyId = "付款/退款";
-  const srNum = "PAYMENT";
+  const srNum = "SR605";
+  const journeyId = `${srNum}_付款-回执`;
+  const refundJourneyId = `${srNum}-退款_回执`;
   const standardClass = "com.example.ddt.PaymentTest";
   const journeyClass = "com.example.journey.PaymentJourneyTest";
   const standardDefinition = await importExecutionClass(page, hierarchy, standardClass);
@@ -3878,27 +3936,30 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
   await page.getByRole("button", { name: "导入表格", exact: true }).click();
   const importer = page.getByRole("dialog", { name: "导入 DDT 用户旅程用例" });
   const journeyFile = {
-    name: "钱包旅程清单.xlsx",
-    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    buffer: buildExportWorkbook([
-      {
-        CaseId: journeyId,
-        CaseName: "付款到回执",
-        srNum,
-        owner: "回归测试",
-        STEP1_action: "提交付款",
-        STEP2_action: "查询回执",
-        STEP2_expected: "付款完成",
-        STEP3_action: "核对记录",
-      },
-      {
-        CaseId: refundJourneyId,
-        srNum,
-        owner: "退款回归",
-        STEP1_action: "提交退款",
-        STEP2_action: "核对退款回执",
-      },
-    ]),
+    name: "钱包旅程清单.zip",
+    mimeType: "application/zip",
+    buffer: Buffer.from(
+      zipSync({
+        [`付款/${journeyId}.xlsx`]: buildExportWorkbook([
+          {
+            owner: "回归测试",
+            STEP1_action: "提交付款",
+            STEP2_action: "查询回执",
+            STEP2_expected: "付款完成",
+            STEP3_action: "核对记录",
+          },
+        ]),
+        [`退款/${refundJourneyId}.xlsx`]: buildExportWorkbook([
+          {
+            CaseID: "表格中的旧标识",
+            srNum: "OLD-GROUP",
+            owner: "退款回归",
+            step01_action: "提交退款",
+            STEP2_action: "核对退款回执",
+          },
+        ]),
+      }),
+    ),
   };
   await importer.locator('input[type="file"]').setInputFiles(journeyFile);
   for (const width of [1024, 1536]) {
@@ -3912,7 +3973,7 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
   await page.getByRole("tab", { name: "用例", exact: true }).click();
   await expect(page.getByRole("button", { name: journeyId, exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: refundJourneyId, exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "钱包旅程清单", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "表格中的旧标识", exact: true })).toHaveCount(0);
   const detail = page.getByRole("region", { name: "DDT 用例详情", exact: true });
   await page.getByRole("button", { name: journeyId, exact: true }).click();
   await expect(detail.getByText("提交付款", { exact: true })).toBeVisible();
@@ -3950,7 +4011,8 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
     headers: { origin: new URL(page.url()).origin },
     multipart: {
       files: {
-        ...journeyFile,
+        name: "普通用例.xlsx",
+        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         buffer: buildExportWorkbook([{ CaseID: journeyId, srNum, owner: "另一个用例" }]),
       },
     },
@@ -3995,6 +4057,7 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
       [journeyId, refundJourneyId].map((caseId) =>
         expect.objectContaining({
           caseId,
+          srNum,
           kind: "journey",
           executionClass: expect.objectContaining({ className: journeyClass }),
         }),
@@ -4010,46 +4073,45 @@ test("DDT journeys use dedicated import, steps and execution classes", async ({
   }
   const payment = await readPublicCase(journeyId);
   const refund = await readPublicCase(refundJourneyId);
-  expect(payment).toMatchObject({
-    CaseID: journeyId,
-    CaseName: journeyId,
-    用户旅程: {
-      step1: { action: "提交付款" },
-      step2: { action: "查询回执" },
-      step3: { action: "核对记录" },
-    },
+  expect(payment).toEqual({
+    owner: "回归测试",
+    STEP1_action: "提交付款",
+    STEP2_action: "查询回执",
+    STEP2_expected: "付款完成",
+    STEP3_action: "核对记录",
   });
-  expect(refund).toMatchObject({
-    CaseID: refundJourneyId,
-    用户旅程: {
-      step1: { action: "提交退款" },
-      step2: { action: "核对退款回执" },
-      step3: { CaseID: refundJourneyId },
-    },
+  expect(refund).toEqual({
+    CaseID: "表格中的旧标识",
+    srNum: "OLD-GROUP",
+    owner: "退款回归",
+    step01_action: "提交退款",
+    STEP2_action: "核对退款回执",
   });
 
   const exported = await page.request.get(journeyPath("export"));
   expect(exported.status()).toBe(200);
   expect(exported.headers()["content-type"]).toBe("application/zip");
   const entries = unzipSync(await exported.body());
-  expect(Object.keys(entries)).toHaveLength(2);
   const paymentFilename = `${journeyId}.xlsx`;
-  const refundFilename = Object.keys(entries).find((name) => name.startsWith("编号用例/"));
-  expect(refundFilename).toBeDefined();
+  const refundFilename = `${refundJourneyId}.xlsx`;
+  expect(Object.keys(entries).sort()).toEqual([paymentFilename, refundFilename].sort());
   const exportedFile = Buffer.from(entries[paymentFilename]!);
   const workbook = await readExportedWorkbook(exportedFile);
   expect(readSpreadsheetWorkbook(exportedFile, paymentFilename).SheetNames).toEqual(["data"]);
   expect(workbook.worksheets[0]!.rowCount).toBe(2);
-  expect(
-    parseSpreadsheet(exportedFile, "重命名后的表格.xlsx", [], {
+  for (const [caseId, filename] of [
+    [journeyId, paymentFilename],
+    [refundJourneyId, refundFilename],
+  ] as const) {
+    const detail = await page.request.get(journeyPath(`cases/${encodeURIComponent(caseId)}`));
+    expect(detail.status()).toBe(200);
+    const parsed = parseSpreadsheet(Buffer.from(entries[filename]!), filename, [], {
       caseKind: "journey",
-    }).rows,
-  ).toEqual([payment]);
-  expect(
-    parseSpreadsheet(Buffer.from(entries[refundFilename!]!), "另一个文件名.xlsx", [], {
-      caseKind: "journey",
-    }).rows,
-  ).toEqual([refund]);
+    });
+    expect(parsed.rows.map(ddtCaseEditableData)).toEqual([
+      ddtCaseEditableData((await detail.json()).data),
+    ]);
+  }
 
   const scope = new URLSearchParams({
     projectId: hierarchy.projectId,
@@ -4729,7 +4791,7 @@ test("DDT public viewer opens scoped standard and journey fields without a sessi
       长响应: longValue,
     },
   ]);
-  const journeyId = "钱包/付款旅程";
+  const journeyId = "SR607_钱包付款旅程";
   const origin = new URL(page.url()).origin;
   const preview = await page.request.post(
     `${ddtPath(hierarchy, "imports/preview")}&caseKind=journey`,
@@ -4737,12 +4799,10 @@ test("DDT public viewer opens scoped standard and journey fields without a sessi
       headers: { origin },
       multipart: {
         files: {
-          name: "付款流程.xlsx",
+          name: `${journeyId}.xlsx`,
           mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
           buffer: buildExportWorkbook([
             {
-              CaseId: journeyId,
-              srNum: "WALLET",
               场景: "结账与回执",
               STEP1_操作: "提交付款",
               STEP2_操作: "核对回执",
@@ -4833,6 +4893,13 @@ test("DDT public viewer opens scoped standard and journey fields without a sessi
     await expect(view.getByRole("heading", { name: caseName })).toBeVisible();
     await view.goto(`${base}/case/view?${new URLSearchParams({ caseId: journeyId })}`);
     await expect(view.getByRole("heading", { name: journeyId })).toBeVisible();
+    const rawJourney = await view.request.get(`${base}/cases/${encodeURIComponent(journeyId)}`);
+    expect(rawJourney.status()).toBe(200);
+    expect(await rawJourney.json()).toEqual({
+      场景: "结账与回执",
+      STEP1_操作: "提交付款",
+      STEP2_操作: "核对回执",
+    });
     await expect(view.getByRole("cell", { name: "提交付款" })).toBeVisible();
     await view.getByRole("tab", { name: "STEP2" }).click();
     await expect(view.getByRole("cell", { name: "核对回执" })).toBeVisible();

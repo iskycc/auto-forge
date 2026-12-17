@@ -162,24 +162,34 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
       {
         id: "user-journey",
         title: "独立导入和执行 DDT 用户旅程",
-        keywords: ["用户旅程用例", "批量导入", "CaseID", "共享字段", "STEP1", "STEP2", "旅程导出"],
+        keywords: [
+          "用户旅程用例",
+          "批量导入",
+          "CaseID",
+          "文件名",
+          "SRNum",
+          "共享字段",
+          "STEP1",
+          "STEP2",
+          "旅程导出",
+        ],
         table: {
-          columns: ["CaseId", "srNum", "STEP1_action", "STEP2_action", "STEP3_action"],
+          columns: ["文件名", "SRNum 分组", "STEP1_action", "STEP2_action", "STEP3_action"],
           rows: [
-            ["付款-001", "PAYMENT", "提交付款", "查询回执", "核对记录"],
-            ["退款-001", "PAYMENT", "发起退款", "查询退款回执", "核对余额"],
+            ["SR123_付款.xlsx", "SR123", "提交付款", "查询回执", "核对记录"],
+            ["SR123-退款.xlsx", "SR123", "发起退款", "查询退款回执", "核对余额"],
           ],
         },
         steps: [
           {
             title: "准备旅程表格",
             detail:
-              "在 data 工作表中每行填写一个旅程用例。用共享 CaseId 列标识每一行，步骤字段使用 STEP1_、STEP2_ 等前缀。可填 CaseName 作为显示名称，省略时显示 CaseID。用 srNum 或 SRID 把多个旅程归入同一个 SR，省略时按 CaseID 分组。",
+              "每份表格在 data 工作表填一行用例，步骤字段使用 STEP1_、STEP2_ 等前缀。去掉文件扩展名即可得到用例名和 CaseID。第一个下划线或减号前若是 SR 编号，就用它分组。找不到编号时，平台读取表内 srNum 或 SRID，留空则按 CaseID 分组。",
           },
           {
             title: "从用户旅程入口导入",
             detail:
-              "选择“DDT 用户旅程用例”后点击“导入表格”。可上传多行工作簿，或上传包含工作簿的 ZIP。预检会检查缺失或重复的 CaseID 及步骤列，覆盖时可填写说明。当前阶段的 CaseID 在两类 DDT 用例之间保持唯一。",
+              "选择“DDT 用户旅程用例”后点击“导入表格”。可提交多份工作簿，也可通过 ZIP 打包上传。预检会检查重复 CaseID、步骤列和数据行数，覆盖时可填写说明。当前阶段的 CaseID 在两类 DDT 用例之间保持唯一。",
           },
           {
             title: "关联旅程执行类并加入任务",
@@ -189,12 +199,12 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
           {
             title: "按步骤查看和导出",
             detail:
-              "详情可逐个切换 STEP，并查看共享字段及修改历史。导出旅程得到 ZIP，其中每个用例有一份 Excel。再次导入时读取表内 CaseId，表格可以改名。",
+              "详情可逐个切换 STEP，并查看共享字段及修改历史。导出旅程得到 ZIP，其中每个用例有一份 Excel。回导时保留原文件名。以前含斜杠等字符的 CaseID 会以编号命名，请将原 ZIP 整包回导。",
           },
         ],
         paragraphs: [
           "读取需要当前项目的用例查看权限，导入、类别配置和用例维护需要用例管理权限，加入任务还需要该任务的编辑权限。",
-          "已导入的旅程继续用原 CaseID 查找。用旧表格更新这些用例时，将原 CaseID 填到共享 CaseId 列。升级前已预检的任务按预检时的标识导入。",
+          "已导入的旅程继续用原 CaseID 查找。覆盖时将原 CaseID 用作文件名，导入后可在用例列表核对 SR 分组。升级前已预检的任务按原规则继续导入。",
           "已有步骤数据会在用户旅程分栏显示。混合阶段的历史执行类配置归入 DDT 用例，请在用户旅程分栏为旅程 SR 配置对应的分类和执行类。",
         ],
         links: [
@@ -299,7 +309,7 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
           {
             title: "查看字段或原始 JSON",
             detail:
-              "可按字段名筛选，旅程用例还可切换各个 STEP 和共享字段。点“原始 JSON”可打开同一用例的机器可读响应。",
+              "可按字段名筛选，旅程用例还可切换各个 STEP 和共享字段。点“原始 JSON”可打开同一用例的数据，字段按导入表头平铺。例如 STEP1_action 对应“提交付款”，STEP2_action 对应“查询回执”。",
           },
         ],
         table: {
@@ -312,6 +322,7 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
         },
         paragraphs: [
           "三个地址都使用开放 API 中同一个项目、版本和阶段前缀。手工拼接时请对 CaseID 做 URL 编码。缺少 CaseID、范围不匹配或用例已移入回收站时，查看页会提示核对链接。",
+          "旅程数据与普通 DDT 一样，每个非空单元格对应 JSON 的一个字段，保留 Excel 表头与值。文件名推导的 CaseID 和 SRNum 用于平台查找与分组。历史旅程使用保存的步骤字段还原为 STEP1_、STEP2_ 等表头。",
         ],
       },
     ],
@@ -322,14 +333,15 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
     label: "用例调试",
     title: "用例调试、个人 DDT 数据与实时日志",
     group: "用例资产",
-    summary: "单独运行普通用例或个人 DDT 用例，临时选择执行类、节点和 IP，并在旁边查看日志与结果。",
-    keywords: ["用例调试", "单用例", "DDT 调试", "个人调试库", "实时日志"],
+    summary:
+      "单独调试普通用例、DDT 用例或 DDT 用户旅程，临时选择执行类、节点和 IP，并查看实时日志与结果。",
+    keywords: ["用例调试", "单用例", "DDT 调试", "DDT 用户旅程调试", "个人调试库", "实时日志"],
     diagram: {
       title: "在调试工作区验证一个用例",
       caption: "在当前项目范围选择用例、核对执行配置，再从右侧读取调试日志与结果。",
       nodes: [
         { title: "选定范围", detail: "项目 · 版本 · 测试阶段" },
-        { title: "选择用例", detail: "普通类或个人 DDT" },
+        { title: "选择用例", detail: "普通用例 · DDT · DDT 用户旅程" },
         { title: "开始调试", detail: "执行机或机组 · IP" },
         { title: "查看结果", detail: "实时日志 · 结果状态" },
       ],
@@ -341,7 +353,7 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
         keywords: ["普通用例调试", "DDT 调试", "上传调试表格"],
         paragraphs: [
           "在顶栏选定项目、版本和测试阶段后，打开“用例调试”。进入该页需要当前项目的用例查看、执行查看与发起执行权限。",
-          "“普通用例调试”从正式库选择 TestNG 类。有用例来源管理权限时，可扫描并导入 JAR 到正式库后再选用。“DDT 调试”从个人调试库选 CaseID，可先上传表格并处理预检冲突，再编辑个人调试数据。",
+          "“普通用例调试”从正式库选择 TestNG 类。有用例来源管理权限时，可扫描并导入 JAR 到正式库后再选用。普通 DDT 进入“DDT 调试”，旅程进入“DDT 用户旅程调试”。两个分栏分别提供各自类型的个人数据和正式用例，上传或复制后可编辑个人数据。",
         ],
       },
       {
@@ -356,7 +368,7 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
           {
             title: "配置本次执行",
             detail:
-              "选择执行机或执行机组，检查 Suite Name、Test Name 和被测环境 IP。CoTest Adapter 会使用本次配置。调试草稿按浏览器、账号和项目范围分别保存。",
+              "选择执行机或执行机组，检查 Suite Name、Test Name 和被测环境 IP。CoTest Adapter 会使用本次配置。三个调试分栏各自保存当前浏览器中的调试草稿。",
           },
           {
             title: "在本页查看调试结果",
@@ -370,8 +382,8 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
         title: "从个人 DDT 调试库提交正式变更",
         keywords: ["个人 DDT API", "我的申请", "提交变更", "变更审核"],
         paragraphs: [
-          "上传普通 DDT 表格时使用“导入表格”。上传带共享 CaseID 和 STEP 列的表格时使用“导入用户旅程”，每行导入一个个人调试用例。",
-          "DDT 调试页的个人 DDT API 随本次运行传给 Adapter。使用完整链接可查询个人调试数据，请按用例数据权限分享。日常调试修改保存在个人库。",
+          "在“DDT 调试”中点击“导入表格”，在“DDT 用户旅程调试”中点击“导入用户旅程”。旅程每份表格在 data 工作表填一行，用 STEP 列区分步骤，平台使用文件名作为 CaseID。",
+          "个人 DDT API 随本次运行传给 Adapter，旅程数据按 STEP1_、STEP2_ 等原表头平铺返回。完整链接可读取个人范围的数据，请按用例数据权限分享。日常调试修改保存在个人库。",
           "验证用例后，点击“提交变更”，核对差异并提交，在“我的申请”跟踪结果。有权限的人员可在用例管理的 DDT 分栏打开“变更审核”并处理申请。",
         ],
         links: [

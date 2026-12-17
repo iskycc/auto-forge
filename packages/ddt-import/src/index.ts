@@ -107,9 +107,10 @@ async function parseSpreadsheetOutcome(
   options: DdtSpreadsheetParseOptions = {},
 ): Promise<ParsedDdtUploadFile> {
   try {
+    const parseOptions = archiveEntryName ? { ...options, archiveEntryName } : options;
     const parsed = fileName.toLocaleLowerCase("en-US").endsWith(".xlsx")
-      ? await parseXlsxSpreadsheet(content, fileName, columnResolutions, options)
-      : parseSpreadsheet(content, fileName, columnResolutions, options);
+      ? await parseXlsxSpreadsheet(content, fileName, columnResolutions, parseOptions)
+      : parseSpreadsheet(content, fileName, columnResolutions, parseOptions);
     return {
       fileName: parsed.fileName,
       ...(archiveEntryName ? { archiveEntryName } : {}),

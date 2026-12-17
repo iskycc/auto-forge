@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DomainError } from "@autoforge/domain";
+import { DomainError, createDdtJourney } from "@autoforge/domain";
 
 vi.mock("server-only", () => ({}));
-const { getData, getPlatformServices } = vi.hoisted(() => ({
+const { getData, readPublic, getPlatformServices } = vi.hoisted(() => ({
   getData: vi.fn(),
+  readPublic: vi.fn(),
   getPlatformServices: vi.fn(),
 }));
 vi.mock("./services", () => ({ getPlatformServices }));
@@ -16,11 +17,11 @@ const base = `http://platform.test${ddtPublicApiPath(scope)}`;
 
 beforeEach(() => {
   vi.resetAllMocks();
-  getPlatformServices.mockResolvedValue({ ddtCases: { getData } });
+  getPlatformServices.mockResolvedValue({ ddtCases: { getData }, ddtDebug: { readPublic } });
 });
 
 describe("anonymous scoped DDT lookup", () => {
-  it("returns raw journey data without credentials and never lets query parameters override the scope", async () => {
+  it("returns a flat map for old journeys and takes identity scope from the path", async () => {
     const payload = { CaseID: "支付/%2F?# +", srNum: "PAY", 用户旅程: { step1: { amount: 7 } } };
     getData.mockResolvedValue(payload);
     const url = new URL(ddtPublicCaseUrl(base, payload.CaseID));
@@ -31,12 +32,43 @@ describe("anonymous scoped DDT lookup", () => {
       url.searchParams.get("caseId"),
     );
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual(payload);
+    expect(await response.json()).toEqual({
+      CaseID: payload.CaseID,
+      srNum: "PAY",
+      STEP1_amount: 7,
+    });
     expect(getData).toHaveBeenCalledExactlyOnceWith(scope, payload.CaseID);
     expect(response.headers.get("Access-Control-Allow-Origin")).toBe("*");
     expect(response.headers.get("X-Response-Time")).toMatch(/^\d+\.\d+ms$/);
     expect(response.headers.get("Cache-Control")).toContain("no-store");
     expect(response.headers.has("Set-Cookie")).toBe(false);
+  });
+
+  it("returns exact original worksheet columns for both formal and personal journeys", async () => {
+    const caseId = "SR123-付款";
+    const journey = createDdtJourney(
+      caseId,
+      "SR123",
+      { step1: { amount: 0 } },
+      {
+        CaseId: "表内标识",
+        step01_amount: null,
+      },
+    );
+    getData.mockResolvedValue(journey);
+    readPublic.mockResolvedValue(journey);
+    const request = new Request(base);
+    const access = { ownerUserId: "user-a", accessKey: "019abc00-0000-7000-8000-000000000004" };
+    for (const context of [undefined, access]) {
+      const response = await readPublicDdtCase(request, scope, caseId, context);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ CaseId: "表内标识", step01_amount: 0 });
+    }
+    expect(readPublic).toHaveBeenCalledExactlyOnceWith(
+      { ...scope, ownerUserId: access.ownerUserId },
+      access.accessKey,
+      caseId,
+    );
   });
 
   it.each([null, "", "  ", "a".repeat(513)])(

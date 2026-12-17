@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import * as XLSX from "xlsx";
 import {
+  DDT_DEFAULT_JOURNEY_CASE_ID_SOURCE,
   DDT_IMPORT_COLUMN_RESOLUTION_LIMIT,
   ddtImportRowShapeSchema,
   type DdtColumnResolution,
@@ -15,6 +16,7 @@ import {
   ddtJourneySteps as getJourneySteps,
   ddtStepNames,
   isEmptyDdtCell,
+  isDdtJourneyWorkbookIdentityColumn,
   isDdtJourney as isJourneyCase,
   normalizeDdtStepName as normalizeStepName,
   type DdtCaseKind,
@@ -27,6 +29,7 @@ const SUPPORTED_EXTENSIONS = new Set(["xlsx", "xls", "xlsb", "csv", "ods"]);
 export const EXPORTED_STEP_PRESENT_COLUMN = "__DDT_INSIGHT_STEP_PRESENT__";
 const COLUMN_SAMPLE_LIMIT = 8;
 const COLUMN_SAMPLE_VALUE_LENGTH = 256;
+const NUMBERED_JOURNEY_EXPORT_DIRECTORY = "编号用例";
 const utf8CsvDecoder = new TextDecoder("utf-8", { fatal: true });
 const utf16LeCsvDecoder = new TextDecoder("utf-16le", { fatal: true });
 const utf16BeCsvDecoder = new TextDecoder("utf-16be", { fatal: true });
@@ -46,6 +49,7 @@ export type DdtSpreadsheetParseOptions = {
   caseKind?: DdtCaseKind | undefined;
   compactRows?: boolean;
   journeyCaseIdSource?: DdtJourneyCaseIdSource | undefined;
+  archiveEntryName?: string;
 };
 
 export class DdtDuplicateColumnsError extends Error {
@@ -128,6 +132,7 @@ interface ParsedSheet {
   name: string;
   columns: string[];
   rows: CaseStepData[];
+  workbookColumns?: CaseStepData[];
 }
 
 function normalizedColumnName(column: string): string {
@@ -394,17 +399,19 @@ function parseCaseSheet(
   }
 
   const journey = options.caseKind === "journey";
+  const caseIdSource = options.journeyCaseIdSource ?? DDT_DEFAULT_JOURNEY_CASE_ID_SOURCE;
+  const useSharedCaseId = journey && caseIdSource === "column";
   const filenameCaseId =
-    journey && options.journeyCaseIdSource === "filename"
+    journey && !useSharedCaseId
       ? fileName
           .replace(/^.*[/\\]/, "")
           .replace(/\.[^.]+$/, "")
           .trim()
       : undefined;
-  const useSharedCaseId = journey && filenameCaseId === undefined;
   const caseIdIndex = columns.findIndex((column) =>
-    useSharedCaseId ? column?.toLocaleLowerCase("en-US") === "caseid" : column === "CaseID",
+    journey ? column?.toLocaleLowerCase("en-US") === "caseid" : column === "CaseID",
   );
+  const caseIdHeader = columns[caseIdIndex];
   const srNumIndex = columns.findIndex((column) => column === "srNum");
   if (filenameCaseId === undefined && caseIdIndex < 0) {
     throw new Error(`${sheetName} Sheet 缺少必需列 CaseID`);
@@ -412,9 +419,15 @@ function parseCaseSheet(
   if (!journey && srNumIndex < 0) {
     throw new Error(`${sheetName} Sheet 缺少必需列 srNum`);
   }
-  if (useSharedCaseId) columns[caseIdIndex] = "CaseID";
+  if (
+    caseIdIndex >= 0 &&
+    (useSharedCaseId || (journey && caseIdSource === DDT_DEFAULT_JOURNEY_CASE_ID_SOURCE))
+  ) {
+    columns[caseIdIndex] = "CaseID";
+  }
 
   const rows: CaseStepData[] = [];
+  const workbookColumns = journey ? ([] as CaseStepData[]) : undefined;
   const seenCaseIds = new Set<string>();
   for (let index = 1; index < matrix.length; index += 1) {
     const sourceRow = matrix[index]!;
@@ -426,7 +439,11 @@ function parseCaseSheet(
       throw new Error("每个用户旅程表格的 data Sheet 必须恰好有一行用例数据。");
     }
 
-    const caseId = filenameCaseId ?? String(sourceRow[caseIdIndex] ?? "").trim();
+    const sharedCaseId = String(sourceRow[caseIdIndex] ?? "").trim();
+    const caseId =
+      filenameCaseId === undefined
+        ? sharedCaseId
+        : (numberedJourneyExportCaseId(options, sharedCaseId) ?? filenameCaseId);
     const srNum = String(sourceRow[srNumIndex] ?? "").trim();
     const sheetRow = index + 1;
     if (!caseId) {
@@ -445,17 +462,24 @@ function parseCaseSheet(
     }
     seenCaseIds.add(normalizedCaseId);
 
-    const row: CaseStepData = {};
+    const row: CaseStepData = Object.create(null);
+    const headers: [string, CellValue][] = [];
     columns.forEach((column, columnIndex) => {
       if (column === undefined) return;
       if (options.compactRows && sourceRow[columnIndex] === undefined) return;
       const value = normalizeCell(sourceRow[columnIndex]);
       if (journey && isEmptyDdtCell(value)) return;
       row[column] = value;
+      if (workbookColumns) {
+        const header = columnIndex === caseIdIndex ? (caseIdHeader ?? column) : column;
+        // Business values stay in the case fields. Only identity cells need their original values separately.
+        headers.push([header, isDdtJourneyWorkbookIdentityColumn(header) ? value : null]);
+      }
     });
     row.CaseID = caseId;
     if (srNum || !journey) row.srNum = srNum;
     rows.push(row);
+    workbookColumns?.push(Object.fromEntries(headers));
     // Whole-sheet column comparisons are complete. Release each consumed
     // array before creating the next case rather than keeping two row models.
     matrix[index] = [];
@@ -464,7 +488,12 @@ function parseCaseSheet(
   if (!rows.length) {
     throw new Error(`${sheetName} Sheet 中没有可导入的有效用例`);
   }
-  return { name: sheetName, columns: columns.filter((column) => column !== undefined), rows };
+  return {
+    name: sheetName,
+    columns: columns.filter((column) => column !== undefined),
+    rows,
+    ...(workbookColumns ? { workbookColumns } : {}),
+  };
 }
 
 function journeyColumn(column: string): { step: string; field: string } | undefined {
@@ -474,7 +503,44 @@ function journeyColumn(column: string): { step: string; field: string } | undefi
   return location;
 }
 
-function buildJourneys(sheet: ParsedSheet, caseIdSource: DdtJourneyCaseIdSource): CaseData[] {
+function isPortableJourneyWorkbookName(caseId: string): boolean {
+  return (
+    !!caseId &&
+    !/^[.]+$/u.test(caseId) &&
+    !/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/u.test(caseId) &&
+    !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/iu.test(caseId) &&
+    Buffer.byteLength(`${caseId}.xlsx`) <= 255
+  );
+}
+
+export function ddtJourneyWorkbookName(caseId: string, entryNumber: number): string {
+  return isPortableJourneyWorkbookName(caseId)
+    ? `${caseId}.xlsx`
+    : `${NUMBERED_JOURNEY_EXPORT_DIRECTORY}/${entryNumber}.xlsx`;
+}
+
+function numberedJourneyExportCaseId(options: DdtSpreadsheetParseOptions, caseId: string) {
+  if (
+    options.caseKind !== "journey" ||
+    (options.journeyCaseIdSource ?? DDT_DEFAULT_JOURNEY_CASE_ID_SOURCE) !==
+      DDT_DEFAULT_JOURNEY_CASE_ID_SOURCE ||
+    !options.archiveEntryName?.startsWith(`${NUMBERED_JOURNEY_EXPORT_DIRECTORY}/`)
+  )
+    return undefined;
+  // Older exports used a numbered entry when the saved CaseID could not be a file name.
+  const entry = options.archiveEntryName.slice(NUMBERED_JOURNEY_EXPORT_DIRECTORY.length + 1);
+  return /^[1-9]\d*\.xlsx$/u.test(entry) && caseId && !isPortableJourneyWorkbookName(caseId)
+    ? caseId
+    : undefined;
+}
+
+function journeySrPrefix(caseId: string): string | undefined {
+  const [prefix] = caseId.split(/[_-]/u, 1);
+  return prefix && /^SR\S+$/iu.test(prefix) ? prefix : undefined;
+}
+
+function buildJourneys(sheet: ParsedSheet, options: DdtSpreadsheetParseOptions): CaseData[] {
+  const caseIdSource = options.journeyCaseIdSource ?? DDT_DEFAULT_JOURNEY_CASE_ID_SOURCE;
   const stepColumns = new Map<string, { step: string; field: string }>();
   const fieldsByStep = new Map<string, Set<string>>();
   for (const column of sheet.columns) {
@@ -490,7 +556,7 @@ function buildJourneys(sheet: ParsedSheet, caseIdSource: DdtJourneyCaseIdSource)
   const orderedSteps = [...fieldsByStep.keys()].sort(
     (left, right) => Number(left.slice(4)) - Number(right.slice(4)),
   );
-  return sheet.rows.map((row) => {
+  return sheet.rows.map((row, index) => {
     const common: [string, CellValue][] = [];
     const stepEntries = new Map<string, [string, CellValue][]>(
       orderedSteps.map((step) => [step, []]),
@@ -504,15 +570,20 @@ function buildJourneys(sheet: ParsedSheet, caseIdSource: DdtJourneyCaseIdSource)
       [...stepEntries].map(([step, entries]) => [step, Object.fromEntries(entries)]),
     );
     const caseId = String(row.CaseID);
+    const usesFileName = caseIdSource !== "column" && !numberedJourneyExportCaseId(options, caseId);
     const stepIdentity = Object.values(steps).flatMap((fields) => [fields.srNum, fields.SRID]);
     const srNum =
+      (usesFileName && caseIdSource === DDT_DEFAULT_JOURNEY_CASE_ID_SOURCE
+        ? journeySrPrefix(caseId)
+        : undefined) ??
       [row.srNum, row.SRID, ...stepIdentity]
         .map((value) => String(value ?? "").trim())
-        .find(Boolean) ?? caseId;
+        .find(Boolean) ??
+      caseId;
     return {
       ...Object.fromEntries(common),
-      ...createJourneyCase(caseId, srNum, steps),
-      ...(caseIdSource === "filename" ? { CaseName: caseId } : {}),
+      ...createJourneyCase(caseId, srNum, steps, sheet.workbookColumns?.[index]),
+      ...(usesFileName ? { CaseName: caseId } : {}),
     };
   });
 }
@@ -675,7 +746,7 @@ export function parseSpreadsheetSheets(
       fileName,
       sizeBytes: input.sizeBytes,
       columns: sheet.columns,
-      rows: buildJourneys(sheet, input.journeyCaseIdSource ?? "column"),
+      rows: buildJourneys(sheet, input),
       startedAt: input.startedAt,
     };
   }

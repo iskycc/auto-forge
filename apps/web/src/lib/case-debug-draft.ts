@@ -1,9 +1,11 @@
 import { z } from "zod";
+import { ddtCaseKindSchema } from "@autoforge/contracts";
 
 const choiceSchema = z.object({ id: z.string().min(1).max(512), label: z.string().max(2_048) });
+export type CaseDebugTab = "testng" | "ddt" | "ddt-journey";
 const draftSchema = z.object({
   executionClass: choiceSchema.optional(),
-  ddtCase: choiceSchema.optional(),
+  ddtCase: choiceSchema.extend({ caseKind: ddtCaseKindSchema.optional() }).optional(),
   runnerKind: z.enum(["runner", "group"]),
   runnerId: z.string().max(128),
   groupId: z.string().max(128),
@@ -25,7 +27,7 @@ export function caseDebugDraftKey(scope: {
   projectId: string;
   projectVersionId: string;
   testStageId: string;
-  kind: "testng" | "ddt";
+  kind: CaseDebugTab;
 }): string {
   return `autoforge.case-debug-draft.v1:${JSON.stringify([
     scope.userId,

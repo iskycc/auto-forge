@@ -13,12 +13,17 @@ import {
   executionSpecSchema,
   type TestNgClassCandidate,
 } from "@autoforge/contracts";
-import { DEFAULT_PROJECT_ID, defaultCaseSuiteExecutionPolicy } from "@autoforge/domain";
+import {
+  DEFAULT_PROJECT_ID,
+  ddtCaseEditableData,
+  ddtCaseParameters,
+  defaultCaseSuiteExecutionPolicy,
+} from "@autoforge/domain";
 import { LocalObjectStore } from "../../object-store/src/local-object-store";
 import { createSqliteDatabase } from "../src/database";
 import { createPostgresDatabase } from "../src/postgres-database";
 import { SqliteWriterContention } from "./sqlite-writer-contention";
-import { parseDdtUpload } from "../../ddt-import/src";
+import { buildExportWorkbook, parseDdtUpload, parseSpreadsheet } from "../../ddt-import/src";
 import { SqliteDdtDebugRepository } from "../src/sqlite-ddt-debug";
 import { PostgresDdtDebugRepository } from "../src/postgres-ddt-debug";
 import { SqliteDdtRepository } from "../src/sqlite-ddt";
@@ -364,6 +369,94 @@ for (const dialect of ["sqlite", "postgres"] as const) {
               (item) => item.caseId,
             ),
           ).toEqual(["PRIVATE-2"]);
+        } finally {
+          await fixture.close();
+        }
+      });
+
+      it("filters personal journeys before pagination and checks case kind when starting debug runs", async () => {
+        const fixture = await createFixture(dialect);
+        try {
+          const { scope, ownerId, otherOwnerId, debugRepository, debugService, service, now } =
+            fixture;
+          const personal = { ...scope, ownerUserId: ownerId };
+          const journey = { ...personal, caseKind: "journey" } as const;
+          const standard = { ...personal, caseKind: "standard" } as const;
+          const data = { step01_操作: "发送请求", STEP2_校验: false, STEP3_次数: 0 };
+          const parameters = { ...data, STEP2_校验: "FALSE", STEP3_次数: "0" };
+          for (const caseId of ["AA-JOURNEY", "ZZ-JOURNEY"]) {
+            const sourceName = `${caseId}.xlsx`;
+            const workbook = parseSpreadsheet(buildExportWorkbook([data]), sourceName, [], {
+              caseKind: "journey",
+            });
+            await debugRepository.write({
+              scope: journey,
+              id: randomUUID(),
+              caseId,
+              data: workbook.rows[0]!,
+              sourceName,
+              now,
+              strategy: "error",
+            });
+          }
+          const first = await debugService.list(journey, { limit: 1, query: "" });
+          expect(first.items.map((item) => item.caseId)).toEqual(["AA-JOURNEY"]);
+          expect(first.nextCursor).toBe("aa-journey");
+          const second = await debugService.list(journey, {
+            limit: 1,
+            query: "",
+            cursor: first.nextCursor,
+          });
+          expect(second.items.map((item) => item.caseId)).toEqual(["ZZ-JOURNEY"]);
+          expect(second.nextCursor).toBeUndefined();
+          expect(
+            (await debugService.list(standard, { limit: 5, query: "" })).items.map(
+              (item) => item.caseId,
+            ),
+          ).toEqual(["DEBUG-1"]);
+          expect(
+            await debugRepository.get({ ...journey, ownerUserId: otherOwnerId }, "AA-JOURNEY"),
+          ).toBeNull();
+          const persisted = await debugService.get(journey, "AA-JOURNEY");
+          expect(ddtCaseParameters(persisted.data)).toEqual(parameters);
+          const editable = { ...ddtCaseEditableData(persisted.data), owner: "回归组" };
+          const updated = await debugService.update(
+            journey,
+            persisted.caseId,
+            editable,
+            persisted.revision,
+          );
+          expect(ddtCaseParameters(updated.data)).toEqual({ ...parameters, owner: "回归组" });
+
+          const execution = {
+            ...scope,
+            kind: "ddt",
+            caseDefinitionId: fixture.classId,
+            ddtCaseId: persisted.caseId,
+            execution: {
+              runnerIds: [fixture.runnerId],
+              adapter: {
+                enabled: true,
+                suiteName: "Debug",
+                testName: "Journey",
+                environmentAddresses: ["127.0.0.1"],
+              },
+            },
+          } as const;
+          await expect(
+            service.createDebugCase(
+              createCaseDebugRunSchema.parse({ ...execution, caseKind: "standard" }),
+              ownerId,
+            ),
+          ).rejects.toMatchObject({ code: "DDT_CASE_NOT_FOUND" });
+          const batch = await service.createDebugCase(
+            createCaseDebugRunSchema.parse({ ...execution, caseKind: "journey" }),
+            ownerId,
+          );
+          expect((await fixture.assignmentSpec(batch.id)).adapter).toMatchObject({
+            caseId: persisted.caseId,
+            ddtScope: { ...scope, debug: fixture.debugAccess },
+          });
         } finally {
           await fixture.close();
         }

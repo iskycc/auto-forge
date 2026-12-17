@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
+  DDT_DEFAULT_JOURNEY_CASE_ID_SOURCE,
   DDT_IMPORT_FILE_LIMIT,
   DDT_IMPORT_ZIP_SPREADSHEET_LIMIT,
   ddtImportColumnConflictSchema,
@@ -109,7 +110,9 @@ export class DdtImportService {
       for (const upload of uploads) {
         const uploadReference: DdtUploadReference = {
           ...(await this.storeUpload(scope.projectId, jobId, upload)),
-          ...(scope.caseKind === "journey" ? { journeyCaseIdSource: "column" } : {}),
+          ...(scope.caseKind === "journey"
+            ? { journeyCaseIdSource: DDT_DEFAULT_JOURNEY_CASE_ID_SOURCE }
+            : {}),
         };
         storedUploads.push(uploadReference);
         let parsedFiles: ParsedDdtFile[];
@@ -937,7 +940,8 @@ function validateRequiredIdentityColumnNames(
           : conflict.normalizedName === "srnum"
             ? "srNum"
             : undefined;
-      if (!requiredName) continue;
+      if (!requiredName || upload.journeyCaseIdSource === DDT_DEFAULT_JOURNEY_CASE_ID_SOURCE)
+        continue;
       const preservesRequiredName = conflict.columns.some((column) => {
         const key = columnTargetKey(uploadIndex, {
           ...(conflict.archiveEntryName ? { archiveEntryName: conflict.archiveEntryName } : {}),

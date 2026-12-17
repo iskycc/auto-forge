@@ -3,7 +3,7 @@
 import { ddtScopeParameters } from "@/lib/ddt-scope-query";
 import { useEffect, useState } from "react";
 import { Alert, Spin, Typography } from "antd";
-import type { DdtCase, DdtScope } from "@autoforge/domain";
+import { ddtCaseEditableData, type DdtCase, type DdtScope } from "@autoforge/domain";
 import { ddtCaseDataSchema } from "@autoforge/contracts";
 import { ActionDialog } from "./action-dialog";
 import { Button, Textarea } from "./ui";
@@ -30,7 +30,7 @@ export function CaseDebugDdtEditor({
     void debugRequest<DdtCase>(url, { signal: controller.signal })
       .then((next) => {
         setItem(next);
-        setDraft(JSON.stringify(next.data, null, 2));
+        setDraft(JSON.stringify(ddtCaseEditableData(next.data), null, 2));
       })
       .catch((problem: unknown) => {
         if (!controller.signal.aborted)

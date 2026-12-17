@@ -9,6 +9,9 @@ import type {
 import {
   debugScopeWhere,
   debugScopeValues,
+  debugCaseReadScope,
+  debugCaseListProjection,
+  type DebugCaseListRow,
   type DebugCaseRow,
   mapDebugCase,
   debugCasePage,
@@ -63,23 +66,24 @@ export class SqliteDdtDebugRepository implements DdtDebugRepository {
     return result;
   }
   async get(scope: DdtDebugScope, caseId: string) {
+    const readScope = debugCaseReadScope("sqlite", scope);
     const row = this.handle.client
-      .prepare(`SELECT * FROM ddt_debug_cases WHERE ${debugScopeWhere} AND case_id_normalized = ?`)
-      .get(...debugScopeValues(scope), caseId.toLocaleLowerCase("en-US")) as
-      DebugCaseRow | undefined;
+      .prepare(`SELECT * FROM ddt_debug_cases WHERE ${readScope.where} AND case_id_normalized = ?`)
+      .get(...readScope.values, caseId.toLocaleLowerCase("en-US")) as DebugCaseRow | undefined;
     return row ? mapDebugCase(row) : null;
   }
   async list(scope: DdtDebugScope, query: { query: string; cursor?: string; limit: number }) {
+    const readScope = debugCaseReadScope("sqlite", scope);
     const rows = this.handle.client
       .prepare(
-        `SELECT * FROM ddt_debug_cases WHERE ${debugScopeWhere} AND case_id_normalized > ? AND instr(case_id_normalized, ?) > 0 ORDER BY case_id_normalized LIMIT ?`,
+        `SELECT ${debugCaseListProjection("sqlite")} FROM ddt_debug_cases WHERE ${readScope.where} AND case_id_normalized > ? AND instr(case_id_normalized, ?) > 0 ORDER BY case_id_normalized LIMIT ?`,
       )
       .all(
-        ...debugScopeValues(scope),
+        ...readScope.values,
         query.cursor ?? "",
         query.query.toLocaleLowerCase("en-US"),
         query.limit + 1,
-      ) as DebugCaseRow[];
+      ) as DebugCaseListRow[];
     return debugCasePage(rows, query.limit);
   }
   async write(input: DdtDebugWrite) {

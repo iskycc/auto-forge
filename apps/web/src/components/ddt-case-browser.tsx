@@ -18,6 +18,7 @@ import { uiPatterns } from "@/components/ui/patterns";
 
 import {
   ddtCommonFields,
+  ddtCaseEditableData,
   ddtJourneySteps,
   ddtStepNames,
   isEmptyDdtCell,
@@ -387,7 +388,7 @@ export function DdtCaseDetail({
     setError("");
     setEditor({
       field,
-      text: field ? String(value ?? "") : JSON.stringify(item.data, null, 2),
+      text: field ? String(value ?? "") : JSON.stringify(ddtCaseEditableData(item.data), null, 2),
       valueType: value === null ? "null" : typeof value,
     });
     onStatusChange("editing");
