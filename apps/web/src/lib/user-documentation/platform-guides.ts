@@ -680,7 +680,7 @@ export const platformGuides: readonly DocumentationArticle[] = [
           {
             title: "提交请求并接收结果",
             detail:
-              "POST /api/v1/ai-agent/requests，JSON 包含 username 和 content。HTTP 202 返回原请求内容、requestId 和 sessionId。后台按账号当前权限查询或执行，向结果回调地址发送 username 和 content。",
+              "POST /api/v1/ai-agent/requests，JSON 包含 username 和 content。HTTP 202 返回原请求内容、requestId 和 sessionId。后台按账号当前权限查询或执行，再按已保存的字段映射发送 JSON 回调。",
           },
           {
             title: "查看调用记录",
@@ -705,7 +705,57 @@ export const platformGuides: readonly DocumentationArticle[] = [
           "发起或停止后，助手等待批次进入终态再回调。通过、失败和超时计数使用用户可查看的执行结果。暂停与继续在控制动作完成后回调。",
           "调用方重发同一请求时，可复用 Idempotency-Key。通过 GET /api/v1/ai-agent/requests/{requestId} 查询排队、执行等待或回调状态。接收端可按回调中的 Idempotency-Key 请求头去重。",
         ],
-        links: [{ label: "配置模型连接", topic: "platform-settings", section: "identity-ai" }],
+        links: [
+          { label: "配置模型连接", topic: "platform-settings", section: "identity-ai" },
+          {
+            label: "自定义回调请求体字段",
+            topic: "platform-settings",
+            section: "ai-agent-webhook-mapping",
+          },
+        ],
+      },
+      {
+        id: "ai-agent-webhook-mapping",
+        title: "自定义异步助手 Webhook 字段",
+        keywords: ["回调请求体字段映射", "添加映射", "JSON 字段", "receiver", "username", "msg"],
+        diagram: {
+          title: "结果回调字段映射",
+          caption: "示例把平台用户名发给 receiver，把助手回复发给 content，并附加消息类型。",
+          nodes: [
+            { title: "选择平台取值", detail: "用户名、回复、文本" },
+            { title: "填写接收字段", detail: "按接收端要求命名" },
+            { title: "保存配置", detail: "应用于新请求" },
+            { title: "发送 JSON POST", detail: "按受理时的映射发送" },
+          ],
+        },
+        steps: [
+          {
+            title: "填写接收方字段名",
+            detail:
+              "具有平台配置管理权限的管理员进入“平台设置 → 异步助手”。在“回调请求体字段映射”修改默认字段，例如将 username 改为 receiver，取值来源保持“平台用户名”。content 的取值来源是“助手回复（msg）”。",
+          },
+          {
+            title: "添加字段并保存",
+            detail:
+              "点击“添加映射”补充字段，可再次使用用户名或助手回复，也可选择“固定文本”，例如为 messageType 填写 text。接收字段名须唯一，最多 16 个。点击删除图标移除单条映射，再点击“保存配置”。",
+          },
+          {
+            title: "恢复默认字段",
+            detail:
+              "点击“恢复默认字段”并保存，后续回调重新使用 username 和 content。删除全部映射后保存同样使用默认字段。",
+          },
+        ],
+        table: {
+          columns: ["接收字段名", "取值来源", "回调值示例"],
+          rows: [
+            ["receiver", "平台用户名（username）", "operator"],
+            ["content", "助手回复（msg）", "回归任务已完成。"],
+            ["messageType", "固定文本", "text"],
+          ],
+        },
+        paragraphs: [
+          "回调值使用 JSON 字符串。新配置用于保存后受理的请求，已受理请求及其重试沿用受理时的地址和字段映射。提交请求与 HTTP 202 确认使用 username 和 content，回调接收方以 Idempotency-Key 请求头去重。",
+        ],
       },
       {
         id: "retention",

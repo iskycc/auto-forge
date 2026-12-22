@@ -81,6 +81,7 @@ describe("user documentation navigation", () => {
     ["确认下载并删除平台归档副本", "log-archives", "delete"],
     ["删除服务账号", "platform-settings", "service-accounts"],
     ["异步助手", "platform-settings", "async-ai-agent"],
+    ["回调请求体字段映射", "platform-settings", "ai-agent-webhook-mapping"],
     ["影响预览", "platform-settings", "retention"],
     ["分配角色", "organization", "roles"],
     ["预览模板", "webhooks", "templates"],

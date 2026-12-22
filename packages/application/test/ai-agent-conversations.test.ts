@@ -23,6 +23,7 @@ const work: AiAgentWork = {
   username: "operator",
   content: "执行它",
   webhookUrl: "http://callback.internal/results",
+  webhookMappings: [],
   phase: "queued",
   action: null,
   result: null,

@@ -2,10 +2,10 @@ import type {
   AiAgentAction,
   AiAgentConversationTurn,
   AiAgentHistoryCursor,
-  AiAgentRequestInput,
   AiAgentRequestPhase,
   AiAgentResult,
   AiAgentSubmission,
+  AiAgentWebhookMapping,
 } from "@autoforge/contracts";
 import type { RunBatchStatus } from "@autoforge/domain";
 
@@ -13,6 +13,7 @@ export type AiAgentStoredSettings = {
   revision: number;
   enabled: boolean;
   webhookUrl: string | null;
+  webhookMappings: AiAgentWebhookMapping[];
   keyHash: string | null;
 };
 
@@ -23,6 +24,7 @@ export type AiAgentRequest = AiAgentSubmission & {
   turnNumber: number | null;
   requestKey: string | null;
   webhookUrl: string;
+  webhookMappings: AiAgentWebhookMapping[];
   phase: AiAgentRequestPhase;
   action: AiAgentAction | null;
   result: AiAgentResult | null;
@@ -125,7 +127,7 @@ export interface AiAgentCallback {
   post(input: {
     url: string;
     requestId: string;
-    payload: AiAgentRequestInput;
+    payload: Record<string, string>;
     signal: AbortSignal;
   }): Promise<number>;
 }

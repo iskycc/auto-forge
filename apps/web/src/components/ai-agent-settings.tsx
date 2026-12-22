@@ -6,10 +6,20 @@ import { aiAgentSettingsSchema, type AiAgentSettings } from "@autoforge/contract
 import { readApiError } from "@/lib/client-api";
 import { ActionDialog } from "./action-dialog";
 import { AiAgentHistoryDialog } from "./ai-agent-history-dialog";
+import {
+  AiAgentWebhookFields,
+  aiAgentWebhookMappingDrafts,
+  aiAgentWebhookMappingsFromDrafts,
+  type AiAgentWebhookMappingDraft,
+} from "./ai-agent-webhook-fields";
 import { useConcurrentModificationFeedback } from "./concurrent-modification-feedback";
 import { useClientReadiness } from "./ui/use-client-readiness";
 
-type SettingsForm = { enabled: boolean; webhookUrl: string };
+type SettingsForm = {
+  enabled: boolean;
+  webhookUrl: string;
+  webhookMappings: AiAgentWebhookMappingDraft[];
+};
 
 export function AiAgentSettingsPanel({ initial }: { initial: AiAgentSettings }) {
   const [form] = Form.useForm<SettingsForm>();
@@ -20,6 +30,7 @@ export function AiAgentSettingsPanel({ initial }: { initial: AiAgentSettings }) 
   const [busy, setBusy] = useState(false);
   const [issuedKey, setIssuedKey] = useState<string>();
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string }>();
+  const initialMappings = aiAgentWebhookMappingDrafts(initial.webhookMappings);
 
   async function save(values: SettingsForm, rotateKey: boolean) {
     setBusy(true);
@@ -31,6 +42,7 @@ export function AiAgentSettingsPanel({ initial }: { initial: AiAgentSettings }) 
         body: JSON.stringify({
           ...values,
           webhookUrl: values.webhookUrl?.trim() || null,
+          webhookMappings: aiAgentWebhookMappingsFromDrafts(values.webhookMappings),
           revision: settings.revision,
           rotateKey,
         }),
@@ -39,6 +51,7 @@ export function AiAgentSettingsPanel({ initial }: { initial: AiAgentSettings }) 
       const body = (await response.json()) as { settings: unknown; apiKey?: string };
       const saved = aiAgentSettingsSchema.parse(body.settings);
       setSettings(saved);
+      form.setFieldValue("webhookMappings", aiAgentWebhookMappingDrafts(saved.webhookMappings));
       if (body.apiKey) setIssuedKey(body.apiKey);
       setNotice({ type: "success", text: "助手配置已保存。" });
     } catch (problem) {
@@ -79,10 +92,12 @@ export function AiAgentSettingsPanel({ initial }: { initial: AiAgentSettings }) 
         <Form<SettingsForm>
           form={form}
           layout="vertical"
+          validateTrigger="onBlur"
           disabled={!clientReady || busy}
           initialValues={{
             enabled: initial.enabled,
             webhookUrl: initial.webhookUrl ?? "",
+            webhookMappings: initialMappings,
           }}
           onFinish={(values) => void save(values, false)}
         >
@@ -97,7 +112,7 @@ export function AiAgentSettingsPanel({ initial }: { initial: AiAgentSettings }) 
           <Form.Item
             label="结果回调地址"
             name="webhookUrl"
-            extra="平台以 POST 发送用户名和结果内容。"
+            extra="平台以 JSON POST 按下方字段映射发送结果。"
             rules={[{ type: "url", message: "请填写完整的回调地址。" }]}
           >
             <Input
@@ -106,6 +121,7 @@ export function AiAgentSettingsPanel({ initial }: { initial: AiAgentSettings }) 
               autoComplete="off"
             />
           </Form.Item>
+          <AiAgentWebhookFields initial={initialMappings} />
           <Form.Item label="提交请求地址">
             <Typography.Paragraph
               className="!mb-0 break-all font-mono [&_.ant-typography-copy]:!h-8 [&_.ant-typography-copy]:!w-8"

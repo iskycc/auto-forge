@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { Pool } from "pg";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_PROJECT_ID } from "@autoforge/domain";
 import { createAttemptLogStore } from "../src/attempt-log-store";
 import { createSqliteDatabase } from "../src/database";
-import { createPostgresDatabase } from "../src/postgres-database";
+import { runSqliteMigrations } from "../src/migrations";
+import { createPostgresDatabase, runPostgresMigrations } from "../src/postgres-database";
 import { PostgresAiAgentRepository } from "../src/postgres-ai-agent";
 import { PostgresExecutionControlRepository } from "../src/postgres-execution-control";
 import { PostgresIdentityAccessRepository } from "../src/postgres-identity-access";
@@ -18,11 +19,73 @@ import { SqliteIdentityAccessRepository } from "../src/sqlite-identity-access";
 const since = "2026-12-21T00:00:00.000Z";
 const afterLease = "2026-12-21T00:00:11.000Z";
 const postgresUrl = process.env.AUTOFORGE_TEST_POSTGRES_URL;
+const webhookMappingMigration = "0116_ai_agent_webhook_mappings.sql";
 
 for (const dialect of ["sqlite", "postgresql"] as const) {
   describe.skipIf(dialect === "postgresql" && !postgresUrl)(
     `${dialect} asynchronous AI Agent`,
     () => {
+      it("upgrades pending callbacks with defaults and snapshots new mappings at acceptance", async () => {
+        const migrations = resolve(`packages/db/drizzle/${dialect}`);
+        const previousMigrations = await mkdtemp(resolve(tmpdir(), "ai-agent-migrations-"));
+        try {
+          await cp(migrations, previousMigrations, {
+            recursive: true,
+            filter: (path) => !path.endsWith(".sql") || basename(path) < webhookMappingMigration,
+          });
+          const { repository, query, migrate, close } = await fixture(dialect, previousMigrations);
+          try {
+            await seedCaller(query, "operator");
+            const url = "http://callback.internal/results";
+            await query(
+              `INSERT INTO ai_agent_settings(id,enabled,webhook_url,allowed_user_ids_json,key_hash,revision)
+               VALUES ('default',1,?,'[]','fixture-hash',1)`,
+              [url],
+            );
+            await query(
+              `INSERT INTO ai_agent_requests(id,actor_id,username,content,webhook_url,phase,available_at,created_at,updated_at)
+               VALUES ('before-upgrade','operator','operator','检查结果',?,'callback',?,?,?)`,
+              [url, since, since, since],
+            );
+            await migrate(migrations);
+
+            const initial = await repository.settings();
+            expect(initial).toMatchObject({ revision: 1, webhookUrl: url, webhookMappings: [] });
+            const webhookMappings = [
+              { field: "receiver", source: "username" },
+              { field: "content", source: "msg" },
+              { field: "messageType", source: "literal", value: "执行反馈" },
+            ] as const;
+            const configured = { ...initial, revision: 2, webhookMappings: [...webhookMappings] };
+            expect(await repository.saveSettings(configured)).toBe(true);
+            expect(await repository.settings()).toEqual(configured);
+            const request = {
+              id: randomUUID(),
+              actorId: "operator",
+              username: "operator",
+              content: "查看任务",
+              newSession: false,
+              requestKey: "mapped-request",
+              settingsRevision: configured.revision,
+              receivedAt: since,
+            };
+            expect(await repository.enqueue(request)).toMatchObject({ webhookMappings });
+            expect(
+              await repository.saveSettings({ ...initial, revision: 3, webhookMappings: [] }),
+            ).toBe(true);
+            expect(await repository.get(request.id)).toMatchObject({ webhookMappings });
+            expect(await repository.get("before-upgrade")).toMatchObject({
+              webhookUrl: url,
+              webhookMappings: [],
+            });
+          } finally {
+            await close();
+          }
+        } finally {
+          await rm(previousMigrations, { recursive: true, force: true });
+        }
+      });
+
       it("persists one wakeup per request and fences abandoned background leases", async () => {
         const { repository, query, close } = await fixture(dialect);
         try {
@@ -31,6 +94,7 @@ for (const dialect of ["sqlite", "postgresql"] as const) {
             revision: 1,
             enabled: true,
             webhookUrl: "http://callback.internal/results",
+            webhookMappings: [],
             keyHash: "fixture-hash",
           };
           expect(await repository.saveSettings(settings)).toBe(true);
@@ -113,6 +177,7 @@ for (const dialect of ["sqlite", "postgresql"] as const) {
             revision: 1,
             enabled: true,
             webhookUrl: "http://callback.internal/results",
+            webhookMappings: [],
             keyHash: "fixture-hash",
           });
           const request = {
@@ -424,9 +489,11 @@ function seedCaller(query: Awaited<ReturnType<typeof fixture>>["query"], id: str
   );
 }
 
-async function fixture(dialect: "sqlite" | "postgresql") {
+async function fixture(
+  dialect: "sqlite" | "postgresql",
+  migrationsFolder = resolve(`packages/db/drizzle/${dialect}`),
+) {
   const directory = await mkdtemp(resolve(tmpdir(), "autoforge-agent-"));
-  const migrationsFolder = resolve(`packages/db/drizzle/${dialect}`);
   const logStore = createAttemptLogStore(directory);
   if (dialect === "sqlite") {
     const sqlite = createSqliteDatabase({
@@ -437,6 +504,7 @@ async function fixture(dialect: "sqlite" | "postgresql") {
       repository: new SqliteAiAgentRepository(sqlite),
       controls: new SqliteExecutionControlRepository(sqlite, logStore),
       identities: new SqliteIdentityAccessRepository(sqlite),
+      migrate: (folder: string) => runSqliteMigrations(sqlite.client, folder),
       query: async (text: string, values: Array<string | number | null> = []) => {
         const statement = sqlite.client.prepare(text);
         if (statement.reader) return statement.all(...values) as Array<Record<string, unknown>>;
@@ -478,6 +546,7 @@ async function fixture(dialect: "sqlite" | "postgresql") {
     repository: new PostgresAiAgentRepository(postgres),
     controls: new PostgresExecutionControlRepository(postgres, logStore),
     identities: new PostgresIdentityAccessRepository(postgres),
+    migrate: (folder: string) => runPostgresMigrations(postgres.pool, folder),
     query: async (text: string, values: Array<string | number | null> = []) => {
       let index = 0;
       return (

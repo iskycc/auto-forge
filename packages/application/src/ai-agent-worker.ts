@@ -4,7 +4,11 @@ import {
   isDomainError,
   type AuthenticatedIdentity,
 } from "@autoforge/domain";
-import { aiAgentTools, readAiAgentToolCall } from "@autoforge/contracts";
+import {
+  AI_AGENT_DEFAULT_WEBHOOK_MAPPINGS,
+  aiAgentTools,
+  readAiAgentToolCall,
+} from "@autoforge/contracts";
 import {
   isRuntimeDatabaseContention,
   runtimeDiagnosticContext,
@@ -205,13 +209,23 @@ export class AiAgentWorker {
         hasPermission(actor, permission, projectId),
       );
     const result = mayDisclose ? work.result : { content: revokedMessage, access: [] };
+    const reply = { username: work.username, msg: result.content };
+    const mappings = work.webhookMappings.length
+      ? work.webhookMappings
+      : AI_AGENT_DEFAULT_WEBHOOK_MAPPINGS;
+    const payload = Object.fromEntries(
+      mappings.map((mapping) => [
+        mapping.field,
+        mapping.source === "literal" ? mapping.value : reply[mapping.source],
+      ]),
+    );
     const callbackAttempts = work.callbackAttempts + 1;
     let status: number | undefined;
     try {
       status = await this.dependencies.callback.post({
         url: work.webhookUrl,
         requestId: work.id,
-        payload: { username: work.username, content: result.content },
+        payload,
         signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
       });
     } catch {

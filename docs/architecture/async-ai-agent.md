@@ -14,7 +14,7 @@ flowchart LR
     Model -->|一项结构化操作| Worker
     Worker -->|核对用户权限与目标| Control[平台用例与执行服务]
     Control -->|查询结果或执行终态| Worker
-    Worker -->|用户名、结果内容| Callback[已配置 Webhook]
+    Worker -->|按请求快照映射字段| Callback[已配置 Webhook]
 ```
 
 ## 请求与回调
@@ -61,7 +61,7 @@ Idempotency-Key: chat-request-001
 
 发起和停止后等待批次终态。查看权限允许时回调带最终计数及登录详情链接。暂停和继续在控制动作保存后回调。平台会在查询、应用动作、等待终态及发送结果时重新核对当前授权。
 
-平台以 JSON POST 向接收请求时保存的地址回调。正文仅使用下列两个字段。接收方可通过回调的 `Idempotency-Key` 请求头匹配 HTTP 202 返回的 `requestId`，据此区分新旧会话并对重复投递去重。返回 HTTP 2xx 表示确认接收。
+平台以 JSON POST 向接收请求时保存的地址回调。默认正文包含 `username` 和 `content`。接收方可通过回调的 `Idempotency-Key` 请求头匹配 HTTP 202 返回的 `requestId`，据此区分新旧会话并对重复投递去重。返回 HTTP 2xx 表示确认接收。
 
 ```json
 {
@@ -69,6 +69,20 @@ Idempotency-Key: chat-request-001
   "content": "支付冒烟 #123 已完成。\n总数 1，通过 1，失败 0，超时 0，取消 0。"
 }
 ```
+
+### 回调请求体字段映射
+
+在「平台设置 → 异步助手」的「回调请求体字段映射」中，填写接收方字段名并从平台用户名 `username`、助手回复 `msg` 或固定文本中选择取值。可以增删映射、重复使用同一取值来源，字段名去掉首尾空格后须唯一，最多 16 个。修改后点击「保存配置」。例如将 `receiver` 映射到 `username`，将 `content` 映射到 `msg`，再添加取值为 `text` 的固定字段 `messageType`，接收方会收到以下正文。
+
+```json
+{
+  "receiver": "operator",
+  "content": "支付冒烟 #123 已完成。",
+  "messageType": "text"
+}
+```
+
+「恢复默认字段」或保存空映射会使用默认正文。平台在受理请求时一并保存回调地址和字段映射，原请求及其重试沿用该配置。入口的请求与确认字段保持 `username` 和 `content`，取值来源 `msg` 对应后台生成的回复。
 
 网络错误、超时、HTTP 408、429 和 5xx 最多重试五次。投递失败时请求状态为 `delivery_failed`，查询接口给出最新的 HTTP 状态或连接错误。调度与执行效果独立于投递重试。
 
@@ -84,4 +98,4 @@ Full 将会话及调用永久保存在 PostgreSQL，并将近期上下文加密�
 
 发起执行采用服务端请求 ID 对应批次，暂停、继续、停止将命令回执与批次状态放在同一事务中。重复投递与故障恢复复用已有操作结果。平台设置使用条件更新，替换密钥后新的接入请求使用新密钥。
 
-SQLite 和 PostgreSQL 各自应用 `0114_async_ai_agent.sql` 及 `0115_ai_agent_conversations.sql`，保存助手配置、请求、控制回执和会话。升级前受理的请求继续处理并保留在调用清单中，后续提交从新会话开始。恢复旧版本应使用升级前的数据库备份。功能初始关闭，Lite 使用嵌入式工作循环，Full 使用已有独立 Worker。
+SQLite 和 PostgreSQL 各自应用 `0114_async_ai_agent.sql`、`0115_ai_agent_conversations.sql` 和 `0116_ai_agent_webhook_mappings.sql`，保存助手配置、请求、控制回执和会话。增加字段映射的升级保留原会话及调用记录，已有配置和请求都使用默认正文。恢复旧版本应使用升级前的数据库备份。功能初始关闭，Lite 使用嵌入式工作循环，Full 使用已有独立 Worker。

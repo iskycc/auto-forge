@@ -13,7 +13,7 @@ import {
   seedInitializationSource,
 } from "./support/version-initialization";
 
-type Callback = { id: string; body: { username: string; content: string } };
+type Callback = { id: string; body: Record<string, string> };
 
 test("async AI Agent acknowledges, scopes, executes and delivers external requests", async ({
   page,
@@ -201,13 +201,16 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
       expect(receipt.message).toContain("正在处理中");
       return receipt.requestId;
     }
-    async function result(id: string) {
+    async function receivedCallback(id: string) {
       await expect
         .poll(() => callbacks.some((callback) => callback.id === id), { timeout: 40_000 })
         .toBe(true);
-      const callback = callbacks.find((item) => item.id === id)!;
-      expect(Object.keys(callback.body).sort()).toEqual(["content", "username"]);
-      return callback.body;
+      return callbacks.find((item) => item.id === id)!.body;
+    }
+    async function result(id: string) {
+      const body = await receivedCallback(id);
+      expect(Object.keys(body).sort()).toEqual(["content", "username"]);
+      return { username: body.username!, content: body.content! };
     }
     const status = async (id: string) =>
       (await (await request.get(`${endpoint}/${id}`, { headers })).json()) as {
@@ -441,6 +444,84 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
     }
     await history.getByRole("button", { name: "关闭", exact: true }).click();
 
+    const settingsEndpoint = "/api/v1/ai-agent/configuration";
+    const mappings = page.getByRole("group", { name: "回调请求体字段映射" });
+    const saveSettings = page.getByRole("button", { name: "保存配置" });
+    const saveMappings = async () => {
+      const update = page.waitForResponse(
+        (response) =>
+          response.url().endsWith(settingsEndpoint) && response.request().method() === "PUT",
+      );
+      await saveSettings.click();
+      expect((await update).ok()).toBe(true);
+      await expect(page.getByText("助手配置已保存。", { exact: true })).toBeVisible();
+    };
+    await expect(mappings.getByRole("textbox", { name: "接收字段名 1" })).toHaveValue("username");
+    await mappings.getByRole("textbox", { name: "接收字段名 1" }).fill(" content ");
+    await saveSettings.click();
+    await expect(mappings.getByText("接收字段名“content”已重复。")).toBeVisible();
+    await mappings.getByRole("textbox", { name: "接收字段名 1" }).fill("receiver");
+    await mappings.getByRole("button", { name: "添加映射" }).click();
+    await mappings.getByRole("textbox", { name: "接收字段名 3" }).fill("messageType");
+    await mappings.getByRole("combobox", { name: "取值来源 3" }).click();
+    await page.getByRole("option", { name: "固定文本", exact: true }).click();
+    const literal = '执行反馈 "AutoForge"';
+    await mappings.getByRole("textbox", { name: "固定文本 3" }).fill(literal);
+    await mappings.getByRole("button", { name: "添加映射" }).click();
+    await expect(mappings.getByRole("textbox", { name: "接收字段名 4" })).toBeVisible();
+    await mappings.getByRole("button", { name: "删除映射 4" }).click();
+    await saveMappings();
+    const configuration = await browserJson<{ revision: number }>(page, settingsEndpoint);
+    const legacySettings = {
+      revision: configuration.body.revision,
+      enabled: true,
+      webhookUrl: `${origin}/callback`,
+    };
+    const invalid = await browserJson(page, settingsEndpoint, {
+      method: "PUT",
+      body: {
+        ...legacySettings,
+        webhookMappings: [
+          { field: "receiver", source: "username" },
+          { field: " receiver ", source: "msg" },
+        ],
+      },
+    });
+    expect(invalid.status).toBe(400);
+    expect(
+      (await browserJson(page, settingsEndpoint, { method: "PUT", body: legacySettings })).status,
+    ).toBe(200);
+    await page.reload();
+    await expect(mappings.getByRole("textbox", { name: "接收字段名 1" })).toHaveValue("receiver");
+    await expect(mappings.getByRole("textbox", { name: "固定文本 3" })).toHaveValue(literal);
+
+    const customQuery = "使用自定义回调格式查询项目";
+    calls.set(customQuery, { name: "list_projects", args: { query: null } });
+    expect(await receivedCallback(await submit(viewer.username, customQuery))).toEqual({
+      receiver: viewer.username,
+      content: expect.stringContaining(project.name),
+      messageType: literal,
+    });
+
+    for (const width of [1024, 1536]) {
+      await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      await mappings.scrollIntoViewIfNeeded();
+      await expectUiIntegrity(page);
+      await page.screenshot({
+        path: resolve(
+          process.env.AUTOFORGE_UI_SCREENSHOT_DIR ?? testInfo.outputDir,
+          `async-ai-agent-webhook-mappings-${width}.png`,
+        ),
+        animations: "disabled",
+      });
+    }
+    await mappings.getByRole("button", { name: "恢复默认字段" }).click();
+    await saveMappings();
+    expect(await result(await submit(viewer.username, customQuery))).toEqual({
+      username: viewer.username,
+      content: expect.stringContaining(project.name),
+    });
+
     await page.getByRole("link", { name: "使用说明" }).click();
     await expect(page).toHaveURL(/\/docs\/platform-settings#async-ai-agent$/u);
     const diagram = page.getByRole("img", { name: "异步助手从接收到回调" });
@@ -461,6 +542,39 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
     await new Promise<void>((close) => {
       server.close(() => close());
       server.closeAllConnections();
+    });
+  }
+});
+
+test("async AI Agent webhook guide opens a readable mapping diagram", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/docs/platform-settings#async-ai-agent");
+  await page.getByRole("link", { name: "自定义回调请求体字段", exact: true }).click();
+  await expect(page).toHaveURL(/\/docs\/platform-settings#ai-agent-webhook-mapping$/u);
+  const diagram = page.getByRole("img", { name: "结果回调字段映射" });
+  const directory = process.env.AUTOFORGE_UI_SCREENSHOT_DIR ?? testInfo.outputDir;
+  await mkdir(directory, { recursive: true });
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await diagram.scrollIntoViewIfNeeded();
+    await expect(diagram).toBeInViewport();
+    await expectPageFitsViewport(page);
+    const overflowingLabels = await diagram.locator("g").evaluateAll((nodes) =>
+      nodes.flatMap((node) => {
+        const box = node.querySelector("rect")!.getBBox();
+        return Array.from(node.querySelectorAll("text"))
+          .filter((label) => {
+            const textBounds = label.getBBox();
+            return textBounds.x + textBounds.width > box.x + box.width;
+          })
+          .map((label) => label.textContent);
+      }),
+    );
+    expect(overflowingLabels).toEqual([]);
+    await page.screenshot({
+      path: resolve(directory, `async-ai-agent-webhook-guide-${width}.png`),
+      animations: "disabled",
     });
   }
 });

@@ -42,6 +42,7 @@ export class AiAgentService {
       revision: current.revision + 1,
       enabled: next.enabled,
       webhookUrl: next.webhookUrl,
+      webhookMappings: next.webhookMappings ?? current.webhookMappings,
       keyHash: apiKey ? keys.hash(apiKey) : current.keyHash,
     };
     if (!(await requests.saveSettings(saved))) throw settingsConflict();
@@ -141,6 +142,7 @@ export class AiAgentService {
       revision: settings.revision,
       enabled: settings.enabled,
       webhookUrl: settings.webhookUrl,
+      webhookMappings: settings.webhookMappings,
       keyConfigured: Boolean(settings.keyHash),
       modelConfigured: Boolean(model.configuration),
     };

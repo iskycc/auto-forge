@@ -4,6 +4,25 @@ All user-visible changes are recorded here. AutoForge follows semantic versionin
 also list database migrations, persisted-configuration changes, compatibility changes, offline assets,
 and known limitations.
 
+## 1.25.12 - 2026-12-22
+
+### Added
+
+- 「平台设置 → 异步助手」支持自定义结果 Webhook 的 JSON 字段。管理员可增删映射，把用户名和助手回复发送到接收方指定的字段，也可附加固定文本。默认字段为 `username` 和 `content`。
+- 站内帮助新增字段映射示例和流程图。同一篇文档内的章节链接可从当前章节直接跳转。
+
+### Migration and compatibility
+
+- Lite 和 Full 分别应用 SQLite、PostgreSQL 的 `0116_ai_agent_webhook_mappings.sql`。已有配置使用默认正文。新请求受理时保存回调地址和字段映射，后续重试使用该请求保存的配置。
+- 离线发布包含 amd64、arm64 后端镜像、Compose 部署包及签名发布元数据。
+
+### Verification
+
+- Lite 和 Full 的 Playwright 验证通过，覆盖自定义正文、重复字段校验、恢复默认和文档直达。已审查 1024 × 768 与 1536 × 960 的配置页截图。
+- 65 项定向 Vitest 测试通过，覆盖 SQLite 和 PostgreSQL 的升级及配置快照。Web 和 Worker 生产构建、Web 与测试类型检查以及变更文件的格式和 ESLint 检查通过。
+- 通用 UI 检查有一项基线失败，涉及公开执行链接组件的并发修改提示。当前锁定的 Next.js 16.4.1 在本机触发了安全更新提示。[Next.js 安全公告](https://nextjs.org/blog/december-2026-security-release)
+- 本次采用快速发布。完整标准 CI、Release checks 和发布后验收未运行。
+
 ## 1.25.11 - 2026-12-22
 
 ### Added

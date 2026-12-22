@@ -34,11 +34,64 @@ export const aiAgentWebhookUrlSchema = z
     );
   }, "回调地址须为无用户凭据、无片段的 HTTP(S) 地址。");
 
+export const AI_AGENT_WEBHOOK_MAPPING_LIMIT = 16;
+export const AI_AGENT_WEBHOOK_FIELD_LENGTH = 128;
+export const AI_AGENT_WEBHOOK_LITERAL_LENGTH = 512;
+
+const mappedWebhookField = z
+  .object({
+    field: z
+      .string()
+      .trim()
+      .min(1, "请填写接收字段名。")
+      .max(AI_AGENT_WEBHOOK_FIELD_LENGTH)
+      .regex(/^\P{Cc}+$/u, "接收字段名不能包含控制字符。"),
+    source: z.enum(["username", "msg"]),
+  })
+  .strict();
+
+const aiAgentWebhookMappingSchema = z.discriminatedUnion("source", [
+  mappedWebhookField,
+  mappedWebhookField.extend({
+    source: z.literal("literal"),
+    value: z.string().max(AI_AGENT_WEBHOOK_LITERAL_LENGTH),
+  }),
+]);
+
+export type AiAgentWebhookMapping = z.infer<typeof aiAgentWebhookMappingSchema>;
+
+export const AI_AGENT_DEFAULT_WEBHOOK_MAPPINGS = [
+  { field: "username", source: "username" },
+  { field: "content", source: "msg" },
+] as const satisfies readonly AiAgentWebhookMapping[];
+
+export const aiAgentWebhookMappingsSchema = z
+  .array(aiAgentWebhookMappingSchema)
+  .max(AI_AGENT_WEBHOOK_MAPPING_LIMIT, `最多添加 ${AI_AGENT_WEBHOOK_MAPPING_LIMIT} 个回调字段。`)
+  .superRefine((mappings, context) => {
+    const fields = new Set<string>();
+    for (const [index, { field }] of mappings.entries()) {
+      if (fields.has(field))
+        context.addIssue({
+          code: "custom",
+          path: [index, "field"],
+          message: `接收字段名“${field}”已重复。`,
+        });
+      fields.add(field);
+    }
+  });
+
+export const aiAgentStoredWebhookMappingsSchema = z.object({
+  schemaVersion: z.literal(1),
+  mappings: aiAgentWebhookMappingsSchema,
+});
+
 export const aiAgentSettingsInputSchema = z
   .object({
     revision: z.number().int().nonnegative(),
     enabled: z.boolean(),
     webhookUrl: aiAgentWebhookUrlSchema.nullable(),
+    webhookMappings: aiAgentWebhookMappingsSchema.optional(),
     rotateKey: z.boolean().default(false),
   })
   .strict()
@@ -51,6 +104,7 @@ export const aiAgentSettingsSchema = z.object({
   revision: z.number().int().nonnegative(),
   enabled: z.boolean(),
   webhookUrl: aiAgentWebhookUrlSchema.nullable(),
+  webhookMappings: aiAgentWebhookMappingsSchema.default([]),
   keyConfigured: z.boolean(),
   modelConfigured: z.boolean(),
 });

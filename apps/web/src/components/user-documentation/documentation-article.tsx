@@ -116,16 +116,23 @@ export function DocumentationArticleView({
             ) : null}
             {section.links?.length ? (
               <Flex wrap gap="middle" className="mt-4">
-                {section.links.map((link) => (
-                  <Link
-                    key={documentationHref(link.topic, link.section)}
-                    href={documentationHref(link.topic, link.section)}
-                    prefetch={false}
-                    className="text-primary-text hover:underline"
-                  >
-                    {link.label}
-                  </Link>
-                ))}
+                {section.links.map((link) => {
+                  const href = documentationHref(link.topic, link.section);
+                  return link.topic === article.topic && link.section ? (
+                    <Typography.Link key={href} href={`#${link.section}`}>
+                      {link.label}
+                    </Typography.Link>
+                  ) : (
+                    <Link
+                      key={href}
+                      href={href}
+                      prefetch={false}
+                      className="text-primary-text hover:underline"
+                    >
+                      {link.label}
+                    </Link>
+                  );
+                })}
               </Flex>
             ) : null}
           </Card>

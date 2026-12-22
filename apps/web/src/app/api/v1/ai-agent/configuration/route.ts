@@ -18,7 +18,7 @@ export async function PUT(request: Request) {
   try {
     requireSameOrigin(request);
     const identity = await authorizeRequest(request, "settings.manage", undefined);
-    const input = await readJsonBody(request, 8 * 1024);
+    const input = await readJsonBody(request, 128 * 1024);
     const services = await getPlatformServices();
     const result = await services.aiAgent.configure(input);
     await services.identityAccess.recordAuthorizedOperation(identity, {

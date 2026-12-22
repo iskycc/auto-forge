@@ -12,6 +12,7 @@ import {
   aiAgentConversationTurnSchema,
   aiAgentRequestPhaseSchema,
   aiAgentResultSchema,
+  aiAgentStoredWebhookMappingsSchema,
 } from "@autoforge/contracts";
 import type { RunBatchStatus } from "@autoforge/domain";
 import type { AiSql, AiSqlBatch, AiSqlStatement } from "./ai-analysis-repository";
@@ -41,21 +42,23 @@ export class SqlAiAgentRepository implements AiAgentRepository {
           revision: Number(row.revision),
           enabled: Number(row.enabled) === 1,
           webhookUrl: nullableText(row.webhook_url),
+          webhookMappings: readWebhookMappings(row.webhook_mappings_json),
           keyHash: nullableText(row.key_hash),
         }
-      : { revision: 0, enabled: false, webhookUrl: null, keyHash: null };
+      : { revision: 0, enabled: false, webhookUrl: null, webhookMappings: [], keyHash: null };
   }
 
   async saveSettings(input: AiAgentStoredSettings): Promise<boolean> {
     const [rows] = await this.write([
       sql(
-        `INSERT INTO ai_agent_settings(id,enabled,webhook_url,allowed_user_ids_json,key_hash,revision)
-       SELECT 'default',?,?,'[]',?,? WHERE ?=1 OR EXISTS(SELECT 1 FROM ai_agent_settings WHERE id='default')
+        `INSERT INTO ai_agent_settings(id,enabled,webhook_url,webhook_mappings_json,allowed_user_ids_json,key_hash,revision)
+       SELECT 'default',?,?,?,'[]',?,? WHERE ?=1 OR EXISTS(SELECT 1 FROM ai_agent_settings WHERE id='default')
        ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,webhook_url=excluded.webhook_url,
-         key_hash=excluded.key_hash,revision=excluded.revision
+         webhook_mappings_json=excluded.webhook_mappings_json,key_hash=excluded.key_hash,revision=excluded.revision
        WHERE ai_agent_settings.revision=excluded.revision-1 RETURNING id`,
         Number(input.enabled),
         input.webhookUrl,
+        JSON.stringify({ schemaVersion: 1, mappings: input.webhookMappings }),
         input.keyHash,
         input.revision,
         input.revision,
@@ -107,9 +110,9 @@ export class SqlAiAgentRepository implements AiAgentRepository {
       ...locks,
       ...sessionStatements,
       sql(
-        `INSERT INTO ai_agent_requests(id,actor_id,username,content,request_key,webhook_url,phase,available_at,created_at,updated_at,
-          session_id,turn_number,new_session)
-         SELECT ?,?,?,?,?,settings.webhook_url,'queued',?,?,?,sessions.id,sessions.last_turn,?
+        `INSERT INTO ai_agent_requests(id,actor_id,username,content,request_key,webhook_url,webhook_mappings_json,phase,available_at,
+          created_at,updated_at,session_id,turn_number,new_session)
+         SELECT ?,?,?,?,?,settings.webhook_url,settings.webhook_mappings_json,'queued',?,?,?,sessions.id,sessions.last_turn,?
          FROM ai_agent_settings settings CROSS JOIN ai_agent_sessions sessions
          WHERE settings.id='default' AND sessions.actor_id=? AND sessions.active=1 AND ${mayEnqueue}
          RETURNING *`,
@@ -448,6 +451,10 @@ function nullableText(value: unknown): string | null {
   return value === null ? null : String(value);
 }
 
+function readWebhookMappings(value: unknown) {
+  return aiAgentStoredWebhookMappingsSchema.parse(JSON.parse(String(value))).mappings;
+}
+
 function mapTarget(row: Record<string, unknown>): AiAgentTarget {
   return {
     id: String(row.id),
@@ -469,6 +476,7 @@ function mapRequest(row: Record<string, unknown>): AiAgentRequest {
     content: String(row.content),
     requestKey: nullableText(row.request_key),
     webhookUrl: String(row.webhook_url),
+    webhookMappings: readWebhookMappings(row.webhook_mappings_json),
     phase: aiAgentRequestPhaseSchema.parse(row.phase),
     action:
       row.action_json === null
