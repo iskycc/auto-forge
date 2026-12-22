@@ -829,6 +829,183 @@ for (const dialect of ["sqlite", "postgresql"] as const) {
           await close();
         }
       });
+
+      it("reads pending runs and true batch timestamps with only comparable history", async () => {
+        const { repository, query, close } = await fixture(dialect);
+        const firstClaim = "2026-12-21T00:05:00.000Z";
+        const finish = "2026-12-21T00:25:00.000Z";
+        try {
+          for (const [id, status, concurrency, revision] of [
+            ["current", "running", 4, 2],
+            ["comparable", "succeeded", 4, 2],
+            ["other-parallelism", "succeeded", 8, 2],
+            ["other-suite-revision", "succeeded", 4, 1],
+            ["cancelled", "cancelled", 4, 2],
+            ["abnormal", "failed", 4, 2],
+            ["baseline-only", "succeeded", 4, 2],
+            ["paused-history", "succeeded", 4, 2],
+            ["future", "scheduled", 4, 2],
+          ] as const) {
+            await query(
+              `INSERT INTO run_batches(id,suite_id,suite_name,suite_version,status,retry_limit,environment_json,
+                  total_runs,project_id,policy_json,created_at,updated_at,scheduled_for)
+                VALUES (?,'suite','支付回归',?,?,1,'[]',4,?,?,?,?,?)`,
+              [
+                id,
+                revision,
+                status,
+                DEFAULT_PROJECT_ID,
+                JSON.stringify({ concurrency }),
+                since,
+                finish,
+                id === "future" ? finish : since,
+              ],
+            );
+            if (id === "future") continue;
+            const baselineOnly = id === "baseline-only";
+            await query(
+              `INSERT INTO run_batch_status_events(id,batch_id,from_status,to_status,batch_version,reason,recorded_at)
+                VALUES (?,?,?,'running',2,?,?)`,
+              [
+                `${id}-running`,
+                id,
+                baselineOnly ? null : "scheduled",
+                baselineOnly ? "history.baseline" : "assignment.claimed",
+                firstClaim,
+              ],
+            );
+            if (status !== "running")
+              await query(
+                `INSERT INTO run_batch_status_events(id,batch_id,from_status,to_status,batch_version,reason,recorded_at)
+                  VALUES (?,?,'running',?,3,'attempt.completed',?)`,
+                [`${id}-end`, id, status, finish],
+              );
+          }
+          await query(
+            `INSERT INTO run_batch_status_events(id,batch_id,from_status,to_status,batch_version,reason,recorded_at)
+              VALUES ('historical-pause','baseline-only','running','running',3,'batch.scheduling_paused',?)`,
+            [firstClaim],
+          );
+          await query("UPDATE run_batches SET queue_resumed_at=? WHERE id='paused-history'", [
+            "2026-12-21T00:10:00.000Z",
+          ]);
+          for (const status of ["succeeded", "queued", "assigned", "running"]) {
+            await query(
+              `INSERT INTO execution_runs(id,batch_id,case_definition_id,case_version,display_name,class_name,
+                status,attempt_count,created_at,updated_at)
+                VALUES (?,'current',?,1,'Case','Example.Test',?,0,?,?)`,
+              [`case-${status}`, status, status, since, since],
+            );
+          }
+          expect(await repository.executionProgress("current", DEFAULT_PROJECT_ID)).toMatchObject({
+            startedAt: firstClaim,
+            endedAt: null,
+            total: 4,
+            queued: 1,
+            assigned: 1,
+            running: 1,
+            passed: 1,
+          });
+          expect(await repository.executionProgress("current", "other-project")).toBeNull();
+          expect(await repository.executionProgress("cancelled", DEFAULT_PROJECT_ID)).toMatchObject(
+            {
+              startedAt: firstClaim,
+              endedAt: finish,
+              status: "cancelled",
+            },
+          );
+          expect(await repository.executionTimingHistory("current", DEFAULT_PROJECT_ID)).toEqual([
+            { startedAt: firstClaim, endedAt: finish },
+          ]);
+          expect(await repository.executionTimingHistory("current", "other-project")).toEqual([]);
+          expect(
+            (
+              await repository.batches({
+                projectIds: [DEFAULT_PROJECT_ID],
+                project: null,
+                version: null,
+                task: null,
+                reference: null,
+                limit: 10,
+                activeOnly: true,
+                inFlightAt: firstClaim,
+                tasksOnly: true,
+              })
+            ).map((batch) => batch.id),
+          ).toEqual(["current"]);
+        } finally {
+          await close();
+        }
+      });
+
+      it("counts the greater of live slot usage and persisted reservations and excludes unavailable runners", async () => {
+        const { repository, query, close } = await fixture(dialect);
+        try {
+          for (const [id, busySlots, heartbeat, revoked] of [
+            ["reserved-node", 1, afterLease, null],
+            ["busy-node", 3, afterLease, null],
+            ["offline-node", 0, since, null],
+            ["revoked-node", 0, afterLease, since],
+          ] as const) {
+            await query(
+              `INSERT INTO runners(id,name,credential_hash,credential_revoked_at,disabled,os,
+                architecture,agent_version,protocol_version,labels_json,max_concurrency,busy_slots,last_seen_at,created_at,updated_at)
+                VALUES (?,?,?,?,FALSE,'linux','amd64','0.7.2',1,'[]',5,?,?,?,?)`,
+              [id, id, `hash-${id}`, revoked, busySlots, heartbeat, since, since],
+            );
+          }
+          await query(
+            `INSERT INTO run_batches(id,suite_id,suite_name,suite_version,status,retry_limit,environment_json,
+              total_runs,project_id,created_at,updated_at)
+              VALUES ('batch','suite','支付回归',1,'running',0,'[]',3,?,?,?)`,
+            [DEFAULT_PROJECT_ID, since, since],
+          );
+          for (const status of ["assigned", "running", "succeeded"]) {
+            await query(
+              `INSERT INTO execution_runs(id,batch_id,case_definition_id,case_version,display_name,class_name,
+                status,attempt_count,created_at,updated_at)
+                VALUES (?,'batch',?,1,'Case','Example.Test',?,1,?,?)`,
+              [`run-${status}`, `case-${status}`, status, since, since],
+            );
+            await query(
+              `INSERT INTO run_attempts(id,execution_run_id,runner_id,attempt_number,status,scheduling_score,created_at)
+                VALUES (?,?,'reserved-node',1,?,0,?)`,
+              [`attempt-${status}`, `run-${status}`, status, since],
+            );
+          }
+          const input = { runner: null, offlineBefore: afterLease, limit: 1 };
+          expect(await repository.runnerCapacity(input)).toEqual({
+            matchedNodes: 4,
+            onlineNodes: 2,
+            totalSlots: 10,
+            freeSlots: 5,
+            runners: [{ name: "reserved-node", state: "online", freeSlots: 3, totalSlots: 5 }],
+          });
+          expect(await repository.runnerCapacity({ ...input, runner: "BUSY" })).toMatchObject({
+            matchedNodes: 1,
+            onlineNodes: 1,
+            freeSlots: 2,
+          });
+          expect(
+            await repository.runnerCapacity({ ...input, runner: "offline-node" }),
+          ).toMatchObject({
+            matchedNodes: 1,
+            onlineNodes: 0,
+            freeSlots: 0,
+            runners: [{ state: "offline" }],
+          });
+          expect(
+            await repository.runnerCapacity({ ...input, runner: "revoked-node" }),
+          ).toMatchObject({
+            matchedNodes: 1,
+            onlineNodes: 0,
+            freeSlots: 0,
+            runners: [{ state: "disabled" }],
+          });
+        } finally {
+          await close();
+        }
+      });
     },
   );
 }

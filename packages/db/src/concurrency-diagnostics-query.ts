@@ -22,6 +22,10 @@ export type RunnerReservationRow = {
   own: number | string;
 };
 
+export const activeRunnerReservationConditions = `
+  a.status IN ('assigned','running') AND r.status IN ('assigned','running')
+  AND b.status IN ('queued','dispatching','scheduled','running')`;
+
 /** Read only scalar runtime features: the environment-to-run JSON map can be very large. */
 export function concurrencyCountsQuery(dialect: "sqlite" | "postgres", batchId: string) {
   const feature = (path: string) =>
@@ -62,16 +66,14 @@ export function runnerReservationsQuery(batchId: string, runnerIds: readonly str
       runnerIds.map((id) => sql`${id}`),
       sql`,`,
     )})
-      AND a.status IN ('assigned','running') AND r.status IN ('assigned','running')
-      AND b.status IN ('queued','dispatching','scheduled','running')
+      AND ${sql.raw(activeRunnerReservationConditions)}
     GROUP BY a.runner_id`;
 }
 
 export function projectReservationsQuery(projectId: string) {
   return sql`SELECT COUNT(*) AS value FROM run_attempts a
     JOIN execution_runs r ON r.id=a.execution_run_id JOIN run_batches b ON b.id=r.batch_id
-    WHERE b.project_id=${projectId} AND b.status IN ('queued','dispatching','scheduled','running')
-      AND r.status IN ('assigned','running') AND a.status IN ('assigned','running')`;
+    WHERE b.project_id=${projectId} AND ${sql.raw(activeRunnerReservationConditions)}`;
 }
 
 export function concurrencySnapshot(

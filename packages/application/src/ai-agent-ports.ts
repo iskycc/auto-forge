@@ -7,7 +7,7 @@ import type {
   AiAgentSubmission,
   AiAgentWebhookMapping,
 } from "@autoforge/contracts";
-import type { RunBatchStatus } from "@autoforge/domain";
+import type { RunBatchStatus, RunnerState } from "@autoforge/domain";
 
 export type AiAgentStoredSettings = {
   revision: number;
@@ -79,6 +79,39 @@ export type AiAgentBatch = AiAgentTarget & {
   sequenceNumber: number;
   status: RunBatchStatus;
   createdAt: string;
+  pauseRequestedAt: string | null;
+  terminationRequestedAt: string | null;
+};
+
+export type AiAgentExecutionProgress = {
+  status: RunBatchStatus;
+  pauseRequestedAt: string | null;
+  terminationRequestedAt: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  resumedAt: string | null;
+  currentRound: number;
+  total: number;
+  queued: number;
+  assigned: number;
+  running: number;
+  passed: number;
+  unlimitedRetries: boolean;
+};
+
+export type AiAgentExecutionTiming = { startedAt: string; endedAt: string };
+
+export type AiAgentRunnerCapacity = {
+  matchedNodes: number;
+  onlineNodes: number;
+  totalSlots: number;
+  freeSlots: number;
+  runners: Array<{
+    name: string;
+    state: RunnerState;
+    totalSlots: number;
+    freeSlots: number;
+  }>;
 };
 
 type AiAgentScope = {
@@ -135,8 +168,17 @@ export interface AiAgentRepository {
       reference: string | null;
       task: string | null;
       activeOnly: boolean;
+      inFlightAt?: string;
+      tasksOnly?: boolean;
     },
   ): Promise<AiAgentBatch[]>;
+  executionProgress(batchId: string, projectId: string): Promise<AiAgentExecutionProgress | null>;
+  executionTimingHistory(batchId: string, projectId: string): Promise<AiAgentExecutionTiming[]>;
+  runnerCapacity(input: {
+    runner: string | null;
+    offlineBefore: string;
+    limit: number;
+  }): Promise<AiAgentRunnerCapacity>;
 }
 
 export function hasNewAiAgentReply(work: AiAgentWork, next: AiAgentTransition): boolean {

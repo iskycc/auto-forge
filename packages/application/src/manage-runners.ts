@@ -2,6 +2,7 @@ import type { RunnerHeartbeatInput, RunnerRegistrationInput } from "@autoforge/c
 import {
   DomainError,
   runnerAuthenticationBlock,
+  runnerOfflineBefore,
   type Runner,
   type RunnerTelemetry,
 } from "@autoforge/domain";
@@ -20,7 +21,6 @@ import { buildRecoverySchedulingEvents } from "./recovery-scheduling-events";
 import { discardableRunnerBatchCacheIds } from "./reconcile-runner-batch-cache";
 
 const HEARTBEAT_INTERVAL_SECONDS = 15;
-const OFFLINE_AFTER_SECONDS = 45;
 const CREDENTIAL_ROTATION_GRACE_MS = 15 * 60_000;
 const DEREGISTER_RECOVERY_LIMIT = 100;
 
@@ -318,7 +318,7 @@ export class RunnerControlService {
   }
 
   private offlineBefore(): string {
-    return new Date(this.clock.now().getTime() - OFFLINE_AFTER_SECONDS * 1000).toISOString();
+    return runnerOfflineBefore(this.clock.now());
   }
 }
 

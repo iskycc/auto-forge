@@ -83,6 +83,8 @@ describe("user documentation navigation", () => {
     ["异步助手", "platform-settings", "async-ai-agent"],
     ["25 秒直接返回", "platform-settings", "async-ai-agent"],
     ["异步助手并发", "platform-settings", "async-ai-agent"],
+    ["并发槽位数量", "platform-settings", "ai-agent-execution-status"],
+    ["还需要多久才能执行完", "platform-settings", "ai-agent-execution-status"],
     ["回调请求体字段映射", "platform-settings", "ai-agent-webhook-mapping"],
     ["定时汇报", "platform-settings", "ai-agent-scheduled-reports"],
     ["影响预览", "platform-settings", "retention"],

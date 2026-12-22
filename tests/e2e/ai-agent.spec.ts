@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import {
   AI_AGENT_HTTP_REPLY_TIMEOUT_MS,
+  aiAgentTools,
   claimAssignmentsResponseSchema,
   type AiAgentHistoryPage,
   type ClaimAssignmentsResponse,
@@ -70,9 +71,14 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
     "run.read",
     "run.create",
     "run.cancel",
+    "runner.read",
   ]);
   const calls = new Map<string, { name: string; args: object }>();
   const modelMessages = new Map<string, Array<{ role: string; content: string }>>();
+  const modelToolSettings = new Map<
+    string,
+    { tools: unknown; tool_choice: unknown; parallel_tool_calls: unknown }
+  >();
   const callbacks: Callback[] = [];
   const deliveries: Callback[] = [];
   let rejectCallbackFor: string | undefined;
@@ -101,6 +107,11 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
     const messages = body.messages as Array<{ role: string; content: string }>;
     const text = messages.at(-1)!.content;
     modelMessages.set(text, messages);
+    modelToolSettings.set(text, {
+      tools: body.tools,
+      tool_choice: body.tool_choice,
+      parallel_tool_calls: body.parallel_tool_calls,
+    });
     const tool = calls.get(text);
     if (pendingQuery && tool?.name === "list_tasks") {
       pendingQuery = false;
@@ -116,7 +127,13 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
     response.writeHead(tool ? 200 : 400, { "content-type": "application/json" });
     response.end(
       JSON.stringify(
-        tool ? modelToolReply(tool.name, tool.args) : { error: "Unexpected test model input" },
+        tool
+          ? modelToolReply(
+              tool.name,
+              tool.args,
+              tool.name === "list_tasks" ? "模型在调用工具时生成的过程文本" : null,
+            )
+          : { error: "Unexpected test model input" },
       ),
     );
   });
@@ -291,10 +308,17 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
     const visibleProjects = await result(projectQueryId);
     expect(visibleProjects.content).toContain(project.name);
     expect(visibleProjects.content).not.toContain("默认项目");
-    expect(modelMessages.get(projectQuery)?.slice(1, -1)).toEqual([
+    expect(modelMessages.get(projectQuery)).toEqual([
+      { role: "system", content: expect.any(String) },
       { role: "user", content: taskQuery },
-      { role: "assistant", content: expect.stringContaining(fixture.suiteName) },
+      { role: "assistant", content: (await result(queryId)).content },
+      { role: "user", content: projectQuery },
     ]);
+    expect(modelToolSettings.get(projectQuery)).toEqual({
+      tools: aiAgentTools,
+      tool_choice: "required",
+      parallel_tool_calls: false,
+    });
 
     // The timeout and webhook retry above can outlast the fixture Runner's one-shot heartbeat.
     const runner = await registerRunner(page);
@@ -360,7 +384,35 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
         name: "control_execution",
         args: { ...selection, action, batch, task, reason: null },
       });
-      if (action === "stop") claim = await claimAiAgentAssignment(page, runner, run);
+      if (action === "stop") {
+        claim = await claimAiAgentAssignment(page, runner, run);
+        await seedAssistantExecutionTimings(run);
+        const inspect =
+          "现在还有什么任务在跑，执行机还剩多少槽位，刚才这个任务跑了多久，还要多久？";
+        calls.set(inspect, {
+          name: "inspect_execution_status",
+          args: {
+            ...selection,
+            batch: batchReference,
+            task: null,
+            activeBatches: { ...selection, task: null },
+            runnerSlots: true,
+            runner: runner.name,
+            detail: "estimate",
+          },
+        });
+        const inspection = (await result(await submit(operator.username, inspect))).content;
+        expect(inspection).toContain("在途任务（本人可查看）");
+        expect(inspection).toContain(batchReference);
+        expect(inspection).toContain("已执行时长");
+        expect(inspection).toContain("预计还需约 15 分钟");
+        expect(inspection).toContain("参考 2 个同配置的已完成批次");
+        expect(inspection).toContain(`${runner.name} · 剩余 0/1 槽`);
+        const restricted = (await result(await submit(viewer.username, inspect))).content;
+        expect(restricted).toContain(batchReference);
+        expect(restricted).toContain("需要“查看执行节点”权限");
+        expect(restricted).not.toContain(runner.name);
+      }
       const controlId = await submit(operator.username, content);
       expect((await result(controlId)).content).toContain(
         { pause: "已停止新增调度", resume: "已恢复调度", stop: "已提交终止指令" }[action],
@@ -875,14 +927,14 @@ test("assistant users share the next model slots during initial analysis and eac
   }
 });
 
-function modelToolReply(name: string, args: object) {
+function modelToolReply(name: string, args: object, content: string | null = null) {
   return {
     choices: [
       {
         finish_reason: "tool_calls",
         message: {
           role: "assistant",
-          content: null,
+          content,
           tool_calls: [
             {
               id: "tool-call",
@@ -896,7 +948,7 @@ function modelToolReply(name: string, args: object) {
   };
 }
 
-test("async AI Agent guides open readable mapping and reporting diagrams", async ({
+test("async AI Agent guides open readable mapping, reporting and execution query diagrams", async ({
   page,
 }, testInfo) => {
   const directory = process.env.AUTOFORGE_UI_SCREENSHOT_DIR ?? testInfo.outputDir;
@@ -904,6 +956,12 @@ test("async AI Agent guides open readable mapping and reporting diagrams", async
   for (const [link, anchor, name, filename] of [
     ["自定义回调请求体字段", "ai-agent-webhook-mapping", "结果回调字段映射", "webhook"],
     ["安排定时执行汇报", "ai-agent-scheduled-reports", "异步助手定时汇报流程", "scheduled-reports"],
+    [
+      "查询在途任务、槽位与预计耗时",
+      "ai-agent-execution-status",
+      "异步助手的实时执行查询",
+      "execution-status",
+    ],
   ] as const) {
     await page.goto("/docs/platform-settings#async-ai-agent");
     await page.locator("#async-ai-agent").getByRole("link", { name: link, exact: true }).click();
@@ -912,6 +970,11 @@ test("async AI Agent guides open readable mapping and reporting diagrams", async
     for (const width of [1024, 1536]) {
       await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
       await diagram.scrollIntoViewIfNeeded();
+      if (anchor === "ai-agent-execution-status") {
+        const section = page.locator(`#${anchor}`);
+        await section.evaluate((element) => element.scrollIntoView({ block: "start" }));
+        await expect(section.getByRole("table")).toBeInViewport();
+      }
       await expect(diagram).toBeInViewport();
       await expectPageFitsViewport(page);
       await expectDiagramLabelsFit(diagram);
@@ -975,6 +1038,7 @@ async function account(page: Page, projectId: string, permissions: string[]) {
 }
 
 async function registerRunner(page: Page) {
+  const name = uniqueName("agent-fixture-runner");
   const capabilities = [
     "runtime:project-assets-v1",
     "executor:testng-v1",
@@ -996,7 +1060,7 @@ async function registerRunner(page: Page) {
     headers: { authorization: `Bearer ${freshRunnerBootstrapToken()}` },
     data: {
       schemaVersion: 1,
-      name: uniqueName("agent-fixture-runner"),
+      name,
       os: "linux",
       architecture: "amd64",
       protocolVersion: 1,
@@ -1027,7 +1091,7 @@ async function registerRunner(page: Page) {
       })
     ).status(),
   ).toBe(200);
-  return { ...runner, labels: info.labels, capabilities };
+  return { ...runner, name, labels: info.labels, capabilities };
 }
 
 type AiAgentTestRunner = Awaited<ReturnType<typeof registerRunner>>;
@@ -1109,6 +1173,37 @@ async function releaseScheduledReport(reportId: string) {
       due,
       reportId,
     ]);
+  } finally {
+    await connection.close();
+  }
+}
+
+async function seedAssistantExecutionTimings(batchId: string) {
+  const postgresUrl = process.env.AUTOFORGE_E2E_POSTGRES_URL;
+  const connection = await openHistoryFixtureConnection({
+    directory: postgresUrl ? undefined : process.env.AUTOFORGE_E2E_DATA_DIR,
+    postgresUrl,
+  });
+  try {
+    const startedAt = new Date(Date.now() - 60 * 60_000).toISOString();
+    for (const minutes of [10, 20]) {
+      const id = uniqueName("ai-agent-timing-batch");
+      const endedAt = new Date(Date.parse(startedAt) + minutes * 60_000).toISOString();
+      await connection.execute(
+        `INSERT INTO run_batches(id,suite_id,suite_name,suite_version,batch_kind,status,retry_limit,retry_mode,
+          execution_timeout_ms,environment_json,total_runs,project_id,policy_json,sequence_number,created_at,updated_at)
+          SELECT ?,suite_id,suite_name,suite_version,batch_kind,'succeeded',retry_limit,retry_mode,
+            execution_timeout_ms,'[]',total_runs,project_id,policy_json,${connection.nextBatchSequence},?,?
+          FROM run_batches WHERE id=?`,
+        [id, startedAt, endedAt, batchId],
+      );
+      await connection.execute(
+        `INSERT INTO run_batch_status_events(id,batch_id,from_status,to_status,batch_version,reason,recorded_at)
+          VALUES (?,?,'scheduled','running',2,'assignment.claimed',?),
+                 (?,?,'running','succeeded',3,'attempt.completed',?)`,
+        [`${id}-start`, id, startedAt, `${id}-end`, id, endedAt],
+      );
+    }
   } finally {
     await connection.close();
   }

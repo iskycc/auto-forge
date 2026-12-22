@@ -35,7 +35,7 @@ import {
 import type { Clock, IdentityAccessRepository, IdGenerator, SecretCipherPort } from "./ports";
 
 const callbackRetriesMs = [10_000, 30_000, 120_000, 600_000, 1_800_000];
-const toolTokens = aiAgentTextTokens(JSON.stringify(aiAgentTools));
+const currentToolTokens = aiAgentTextTokens(JSON.stringify(aiAgentTools));
 
 export class AiAgentWorker {
   constructor(
@@ -149,7 +149,7 @@ export class AiAgentWorker {
     const zone = timeZone();
     const instructions = `${aiAgentInstructions}\n本轮提交时间 ${formatAiAgentReportTime(new Date(work.createdAt), zone)}。`;
     const minimumTokens =
-      toolTokens +
+      currentToolTokens +
       aiAgentTextTokens(instructions) +
       aiAgentTextTokens(work.content) +
       configuration.outputTokens;

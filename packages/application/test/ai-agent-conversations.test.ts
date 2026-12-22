@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AiAgentConversationTurn } from "@autoforge/contracts";
 import type { AuthenticatedIdentity } from "@autoforge/domain";
-import { AiAgentConversations } from "../src/ai-agent-conversations";
+import { AiAgentConversations, aiAgentTextTokens } from "../src/ai-agent-conversations";
 import type { AiAgentWork } from "../src/ai-agent-ports";
 
 const now = "2026-12-21T00:00:00.000Z";
@@ -58,6 +58,56 @@ const actor: AuthenticatedIdentity = {
 };
 
 describe("AI Agent conversation context", () => {
+  it("counts only recent user and final reply text and keeps stored action choices on the platform", async () => {
+    const fixture = contextFixture();
+    const latest: AiAgentConversationTurn = {
+      turnNumber: 2,
+      content: "执行支付回归",
+      result: {
+        content: "找到两个同名任务，请选择。",
+        access: [],
+        choices: [
+          { action: "start", projectId: "project", targetId: "suite-1" },
+          { action: "start", projectId: "project", targetId: "suite-2" },
+        ],
+      },
+    };
+    fixture.dependencies.requests.conversationTurns.mockResolvedValue([latest, turn]);
+    const conversations = new AiAgentConversations(fixture.dependencies);
+    const followUp = { ...work, turnNumber: 3 };
+    const budget = aiAgentTextTokens(latest.content) + aiAgentTextTokens(latest.result.content);
+    expect(await conversations.messages(followUp, actor, budget)).toEqual({
+      messages: [
+        { role: "user", content: latest.content },
+        { role: "assistant", content: latest.result.content },
+      ],
+      tokens: budget,
+    });
+    expect(await conversations.messages(followUp, actor, budget - 1)).toEqual({
+      messages: [],
+      tokens: 0,
+    });
+    expect(await conversations.previousReply(followUp)).toEqual(latest.result);
+  });
+
+  it("does not replay runner capacity after runner access is removed", async () => {
+    const fixture = contextFixture();
+    fixture.dependencies.requests.conversationTurns.mockResolvedValue([
+      { ...turn, result: { ...turn.result, content: "节点余量 7 槽", requiresRunnerRead: true } },
+    ]);
+    const conversations = new AiAgentConversations(fixture.dependencies);
+    const runnerViewer: AuthenticatedIdentity = {
+      ...actor,
+      projectPermissions: { project: ["case_suite.read", "runner.read"] },
+    };
+    expect((await conversations.messages(work, runnerViewer, 1_000)).messages[1]?.content).toBe(
+      "节点余量 7 槽",
+    );
+    expect((await conversations.messages(work, actor, 1_000)).messages[1]?.content).toBe(
+      "此历史结果的访问权限已变更。",
+    );
+  });
+
   it("reuses a cached database revision and excludes results no longer authorized", async () => {
     const fixture = contextFixture();
     const conversations = new AiAgentConversations(fixture.dependencies);

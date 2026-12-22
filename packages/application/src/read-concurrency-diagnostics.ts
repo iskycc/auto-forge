@@ -4,6 +4,7 @@ import {
   evaluateRunnerForScheduling,
   explainRunnerSchedulingCapacity,
   REQUIRED_EXECUTION_LABELS,
+  runnerOfflineBefore,
   type SchedulingThresholds,
 } from "@autoforge/domain";
 import type { Clock, RunBatchRepository } from "./ports";
@@ -39,7 +40,7 @@ export class ConcurrencyDiagnosticsService {
     const now = this.clock.now();
     const snapshot = await this.batches.readConcurrencySnapshot(
       batchId,
-      new Date(now.getTime() - 45_000).toISOString(),
+      runnerOfflineBefore(now),
       projectIds,
     );
     if (!snapshot)

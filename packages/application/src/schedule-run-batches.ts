@@ -38,6 +38,7 @@ import {
   REQUIRED_EXECUTION_LABELS,
   retryConcurrencyDecisionForRound,
   roundWindowConcurrency,
+  runnerOfflineBefore as offlineBefore,
   scheduleExecutionRuns,
   type CaseSuiteDetails,
   type DdtCase,
@@ -77,7 +78,6 @@ import { CoalescedOperation } from "./coalesced-operation";
 import { securityAuditDetails } from "./security-audit";
 import { setImmediate as yieldToExecutionControl } from "node:timers/promises";
 
-const OFFLINE_AFTER_SECONDS = 45;
 const RUNNER_METRICS_THROTTLE_MS = 30_000;
 const MAXIMUM_SCHEDULING_WINDOW = 4_096;
 const ASSIGNMENTS_PER_RESERVATION = 64;
@@ -2126,10 +2126,6 @@ function compatibilityBlocker(
   const category =
     issue.startsWith("java_") || issue.startsWith("testng_version_") ? "toolchain" : "runner";
   return blocker(`RUNNER_${issue.toUpperCase()}`, category, message, { runnerId });
-}
-
-function offlineBefore(now: Date): string {
-  return new Date(now.getTime() - OFFLINE_AFTER_SECONDS * 1_000).toISOString();
 }
 
 function metricsFreshAfter(now: Date, maximumAgeSeconds: number): string {

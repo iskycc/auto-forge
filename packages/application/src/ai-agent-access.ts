@@ -1,5 +1,10 @@
 import type { AiAgentResult } from "@autoforge/contracts";
-import { hasPermission, type AuthenticatedIdentity, type User } from "@autoforge/domain";
+import {
+  hasPermission,
+  hasPermissionInAnyScope,
+  type AuthenticatedIdentity,
+  type User,
+} from "@autoforge/domain";
 import type { AiAgentRepository, AiAgentStoredSettings } from "./ai-agent-ports";
 import { resolveAiActor } from "./ai-analysis";
 import type { Clock, IdentityAccessRepository } from "./ports";
@@ -32,9 +37,20 @@ export async function resolveAiAgentActor(
   return actor && canRepresent(settings, actor.user, clock.now()) ? actor : null;
 }
 
-export function authorizedAiAgentReply(result: AiAgentResult, actor: AuthenticatedIdentity | null) {
-  return actor &&
+export function canReadAiAgentResult(result: AiAgentResult, actor: AuthenticatedIdentity) {
+  return (
+    (!result.requiresRunnerRead || hasPermissionInAnyScope(actor, "runner.read")) &&
     result.access.every(({ projectId, permission }) => hasPermission(actor, permission, projectId))
+  );
+}
+
+export function authorizedAiAgentReply(result: AiAgentResult, actor: AuthenticatedIdentity | null) {
+  return actor && canReadAiAgentResult(result, actor)
     ? result
-    : { content: aiAgentAuthorizationRevoked, access: [] };
+    : {
+        content: result.requiresRunnerRead
+          ? "该请求的代理授权或查看权限已变更，请核对账号权限后重新提交。"
+          : aiAgentAuthorizationRevoked,
+        access: [],
+      };
 }

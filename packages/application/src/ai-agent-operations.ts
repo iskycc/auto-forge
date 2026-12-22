@@ -24,6 +24,7 @@ import type {
   AiAgentTransition,
   AiAgentWork,
 } from "./ai-agent-ports";
+import { inspectAiAgentExecutionStatus } from "./ai-agent-execution-status";
 import {
   firstAiAgentReportTime,
   formatAiAgentReportTime,
@@ -54,7 +55,15 @@ const statusLabels: Record<RunBatchStatus, string> = {
 export class AiAgentOperations {
   constructor(
     private readonly dependencies: {
-      requests: Pick<AiAgentRepository, "projects" | "tasks" | "batches">;
+      requests: Pick<
+        AiAgentRepository,
+        | "projects"
+        | "tasks"
+        | "batches"
+        | "executionProgress"
+        | "executionTimingHistory"
+        | "runnerCapacity"
+      >;
       batches: Pick<RunBatchRepository, "getMetadata" | "getSummary">;
       scheduling: Pick<RunBatchSchedulingService, "create">;
       control: Pick<RunBatchControlService, "changeBatchScheduling" | "terminateBatch">;
@@ -78,6 +87,14 @@ export class AiAgentOperations {
         return this.listTasks(actor, call.args);
       case "list_executions":
         return this.listExecutions(actor, call.args);
+      case "inspect_execution_status": {
+        const { content, projectIds, requiresRunnerRead } = await inspectAiAgentExecutionStatus(
+          this.dependencies,
+          actor,
+          call.args,
+        );
+        return aiAgentReply(content, projectIds, "run.read", { requiresRunnerRead });
+      }
       case "start_task":
         return this.planStart(actor, call.args);
       case "control_execution":
@@ -92,7 +109,7 @@ export class AiAgentOperations {
             missing_report_time: "请指定汇报的时间或间隔，例如明早七点半或每隔三十分钟。",
             multiple_actions: "请将这些操作分别发送，每条请求执行一项操作。",
             unsupported:
-              "助手支持查询项目、用例任务和执行结果，发起、暂停、继续和停止执行，以及定时汇报批次进展。",
+              "助手支持查询项目、在途任务、执行机槽位、批次进展和耗时，发起、暂停、继续和停止执行，以及定时汇报批次进展。",
           }[call.args.reason],
         );
     }
@@ -616,12 +633,14 @@ export function aiAgentReply(
   content: string,
   projectIds: readonly string[] = [],
   permission: AgentPermission = "project.read",
+  { requiresRunnerRead }: Pick<AiAgentResult, "requiresRunnerRead"> = {},
 ): AiAgentTransition {
   return {
     phase: "callback",
     result: {
       content: content.slice(0, 8000),
       access: [...new Set(projectIds)].map((projectId) => ({ projectId, permission })),
+      ...(requiresRunnerRead ? { requiresRunnerRead } : {}),
     },
     errorSummary: null,
   };

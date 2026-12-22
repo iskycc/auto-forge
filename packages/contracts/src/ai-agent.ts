@@ -175,6 +175,7 @@ export const aiAgentResultSchema = z
         }),
       )
       .max(50),
+    requiresRunnerRead: z.literal(true).optional(),
     choices: z.array(aiAgentActionSchema).min(2).max(AI_AGENT_TARGET_CHOICE_LIMIT).optional(),
   })
   .strict();

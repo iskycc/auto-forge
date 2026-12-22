@@ -19,6 +19,19 @@ const tools = {
       "按项目名、版本号、任务名查询执行结果，也可直接用页面显示的批次编号，例如 #123。task 填任务名，batch 填批次编号，未指定项为 null。",
     schema: z.strictObject({ ...scope, task: reference.nullable(), batch: reference.nullable() }),
   },
+  inspect_execution_status: {
+    description:
+      "查询在途用例任务、执行机剩余槽位或某批次的进度和耗时，可在同一次调用中组合。activeBatches 的 project、version、task 用于筛选在途列表，不查列表时设为 null。runnerSlots 表示查询执行机槽位，runner 为指定节点名或 null。detail 为 progress（进度及已执行多久）、estimate（另含按历史估算剩余时间）或 null。外层 project、version、task、batch 用于定位明细批次，batch 优先。",
+    schema: z.strictObject({
+      ...scope,
+      task: reference.nullable(),
+      batch: reference.nullable(),
+      activeBatches: z.strictObject({ ...scope, task: reference.nullable() }).nullable(),
+      runnerSlots: z.boolean(),
+      runner: reference.nullable(),
+      detail: z.enum(["progress", "estimate"]).nullable(),
+    }),
+  },
   start_task: {
     description:
       "按用户明确要求拉起用例任务。task 填平台显示的任务名，version 填用户提到的版本号，project 填用户提到的项目名。用户给出了任务名即可调用本工具，平台会定位实际任务。环境 IP 和并发仅在用户明确指定时填入，否则为 null。",

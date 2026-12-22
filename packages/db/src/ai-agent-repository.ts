@@ -20,6 +20,12 @@ import {
 } from "@autoforge/contracts";
 import type { RunBatchStatus } from "@autoforge/domain";
 import type { AiSql, AiSqlBatch, AiSqlStatement } from "./ai-analysis-repository";
+import {
+  aiAgentPolicyText,
+  readAiAgentExecutionProgress,
+  readAiAgentExecutionTimingHistory,
+  readAiAgentRunnerCapacity,
+} from "./ai-agent-execution-queries";
 import { aiAgentTurnReady } from "./ai-agent-turn-query";
 
 const runnable = "phase IN ('queued','action','waiting','callback')";
@@ -396,6 +402,8 @@ export class SqlAiAgentRepository implements AiAgentRepository {
       );
     }
     if (input.activeOnly) filter.add("b.status IN ('queued','scheduled','dispatching','running')");
+    if (input.inFlightAt) filter.add("b.scheduled_for<=?", input.inFlightAt);
+    if (input.tasksOnly) filter.add("b.suite_id NOT LIKE 'single:%'");
     if (input.reference) {
       const sequence = /^#?0*([1-9][0-9]{0,9})$/u.exec(input.reference.normalize("NFKC"));
       if (sequence && Number(sequence[1]) <= 2_147_483_647)
@@ -404,7 +412,7 @@ export class SqlAiAgentRepository implements AiAgentRepository {
     }
     const rows = await this.query(
       sql(
-        `SELECT b.id,b.suite_name AS name,b.sequence_number,b.status,b.created_at,
+        `SELECT b.id,b.suite_name AS name,b.sequence_number,b.status,b.created_at,b.pause_requested_at,b.cancel_requested_at,
       p.id AS project_id,p.name AS project_name,v.name AS version_name FROM run_batches b
       JOIN projects p ON p.id=b.project_id
       LEFT JOIN project_versions v ON v.id=${this.versionId("b")} AND v.project_id=p.id
@@ -419,13 +427,25 @@ export class SqlAiAgentRepository implements AiAgentRepository {
       sequenceNumber: Number(row.sequence_number),
       status: row.status as RunBatchStatus,
       createdAt: String(row.created_at),
+      pauseRequestedAt: nullableText(row.pause_requested_at),
+      terminationRequestedAt: nullableText(row.cancel_requested_at),
     }));
   }
 
+  executionProgress(batchId: string, projectId: string) {
+    return readAiAgentExecutionProgress(this.query, this.dialect, batchId, projectId);
+  }
+
+  executionTimingHistory(batchId: string, projectId: string) {
+    return readAiAgentExecutionTimingHistory(this.query, this.dialect, batchId, projectId);
+  }
+
+  runnerCapacity(input: Parameters<AiAgentRepository["runnerCapacity"]>[0]) {
+    return readAiAgentRunnerCapacity(this.query, this.dialect, input);
+  }
+
   private versionId(table: "s" | "b") {
-    return this.dialect === "sqlite"
-      ? `json_extract(${table}.policy_json,'$.projectVersionId')`
-      : `(${table}.policy_json::jsonb ->> 'projectVersionId')`;
+    return aiAgentPolicyText(this.dialect, table, "projectVersionId");
   }
 
   private deferReport(work: AiAgentWork, report: AiAgentDeferredReport, now: string) {

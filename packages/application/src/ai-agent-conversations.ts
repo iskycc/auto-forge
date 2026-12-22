@@ -1,8 +1,10 @@
 import { aiAgentConversationTurnSchema, type AiAgentConversationTurn } from "@autoforge/contracts";
-import { hasPermission, type AuthenticatedIdentity } from "@autoforge/domain";
+import type { AuthenticatedIdentity } from "@autoforge/domain";
+import { canReadAiAgentResult } from "./ai-agent-access";
 import type { AiAgentRepository, AiAgentSessionReference, AiAgentWork } from "./ai-agent-ports";
-import type { AiModelMessage } from "./ai-analysis-ports";
 import type { CachePort, Clock, SecretCipherPort } from "./ports";
+
+type ConversationMessage = { role: "user" | "assistant"; content: string };
 
 const cacheNamespace = "ai-agent-conversation";
 const cacheVersion = 1;
@@ -25,21 +27,20 @@ export class AiAgentConversations {
   ) {}
 
   async messages(work: AiAgentWork, actor: AuthenticatedIdentity, budget: number) {
-    const messages: AiModelMessage[] = [];
+    const messages: ConversationMessage[] = [];
     let tokens = 0;
     if (!work.sessionId || work.turnNumber === null || work.turnNumber <= 1 || budget <= 0)
       return { messages, tokens };
     const { turnNumber, actorId, sessionId } = work;
     for (const turn of await this.recent({ actorId, sessionId })) {
       if (turn.turnNumber >= turnNumber) continue;
-      const reply = turn.result.access.every(({ permission, projectId }) =>
-        hasPermission(actor, permission, projectId),
-      )
+      const reply = canReadAiAgentResult(turn.result, actor)
         ? turn.result.content
         : "此历史结果的访问权限已变更。";
       const turnTokens = aiAgentTextTokens(turn.content) + aiAgentTextTokens(reply);
       if (tokens + turnTokens > budget) break;
       tokens += turnTokens;
+      // Keep the persisted action choices out of the model context.
       messages.unshift(
         { role: "user", content: turn.content },
         { role: "assistant", content: reply },

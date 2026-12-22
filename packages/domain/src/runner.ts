@@ -1,5 +1,11 @@
 export type RunnerState = "online" | "offline" | "draining" | "disabled";
 
+const runnerOfflineAfterMs = 45_000;
+
+export function runnerOfflineBefore(now: Date): string {
+  return new Date(now.getTime() - runnerOfflineAfterMs).toISOString();
+}
+
 export type RunnerResourceSnapshot = {
   /** Space available to the Agent on its data directory's filesystem. */
   disk?: { path: string; totalBytes: number; availableBytes: number };
