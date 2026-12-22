@@ -20,8 +20,11 @@ import {
 import {
   AiAnalysisService,
   AiSkillLibrary,
+  RunBatchControlService,
+  type AiAgentRepository,
   type AiAnalysisRepository,
 } from "@autoforge/application";
+import { aiAgentResourceUrl, createAiAgentRuntime } from "../../server/ai-agent-runtime";
 import { notifyPlatformServicesReady, wakeAiWorker } from "./work-runtime";
 import { httpTrafficSnapshot } from "./runtime-metrics";
 import { ArchivedAttemptLogStore, SqliteLogArchiveRepository } from "@autoforge/db/sqlite";
@@ -141,6 +144,7 @@ import {
   retrySqliteLockContention,
   SqliteAttemptLogShareRepository,
   SqliteAiAnalysisRepository,
+  SqliteAiAgentRepository,
   SqlitePublicExecutionAccessRepository,
   SqliteCaseCatalogRepository,
   SqliteCaseSuiteRepository,
@@ -241,6 +245,7 @@ async function createPlatformServices() {
   let readModelRepository: ReadModelSnapshotRepository;
   let failureAnalysisRepository: FailureAnalysisRepository;
   let aiRepository: AiAnalysisRepository;
+  let aiAgentRepository: AiAgentRepository;
   let runners: RunnerRepository;
   let runnerInstallationProfileRepository: RunnerInstallationProfileRepository;
   let runnerGroupsRepository: RunnerGroupRepository;
@@ -327,6 +332,7 @@ async function createPlatformServices() {
     );
     catalog = new SqliteCaseCatalogRepository(database);
     aiRepository = new SqliteAiAnalysisRepository(database);
+    aiAgentRepository = new SqliteAiAgentRepository(database);
     suites = new SqliteCaseSuiteRepository(database);
     suiteActivityRepository = new SqliteCaseSuiteActivityRepository(database);
     ddtRepository = new SqliteDdtRepository(database);
@@ -663,6 +669,9 @@ async function createPlatformServices() {
     aiRepository = new (await import("@autoforge/db/postgres")).PostgresAiAnalysisRepository(
       database,
     );
+    aiAgentRepository = new (await import("@autoforge/db/postgres")).PostgresAiAgentRepository(
+      database,
+    );
     suites = new PostgresCaseSuiteRepository(database);
     suiteActivityRepository = new PostgresCaseSuiteActivityRepository(database);
     ddtRepository = new PostgresDdtRepository(database);
@@ -865,6 +874,27 @@ async function createPlatformServices() {
     dispatcher,
   );
   const runScheduling = new CoalescingSchedulingPort(runBatches, dispatcher);
+  const conversationCache = config.mode === "lite" ? new MemoryCache(64) : cache;
+  const aiAgent = createAiAgentRuntime(
+    {
+      requests: aiAgentRepository,
+      cache: conversationCache,
+      models: aiRepository,
+      identities,
+      batches,
+      scheduling: runBatches,
+      control: new RunBatchControlService(executions, runScheduling, clock, ids),
+      clock,
+      ids,
+      cipher: secretCipher,
+      canWork: () => runtimePriority().backgroundAllowed(),
+      batchUrl: (id) =>
+        aiAgentResourceUrl("run-batches", id, configurationStore.read().web.publicBaseUrl),
+      taskUrl: (id) =>
+        aiAgentResourceUrl("case-suites", id, configurationStore.read().web.publicBaseUrl),
+    },
+    workerLogger,
+  );
   // Legacy opaque log URLs remain readable; new URLs use persisted business-ID grants.
   const attemptLogShares = new AttemptLogShareService(
     attemptLogSharesRepository,
@@ -1009,6 +1039,9 @@ async function createPlatformServices() {
             },
             "ai-analysis-wakeup": async () => {
               wakeAiWorker();
+            },
+            "ai-agent-wakeup": async () => {
+              aiAgent.loop.wake();
             },
           },
           clock,
@@ -1198,6 +1231,8 @@ async function createPlatformServices() {
           else await platformOperations.runRetentionCycle(100);
         })
       : Promise.resolve();
+  const aiAgentLoop =
+    config.mode === "lite" ? aiAgent.loop.run(scheduleAbort.signal) : Promise.resolve();
   const runtimeInfrastructure = infrastructure;
   infrastructure = {
     ready: async () => {
@@ -1211,6 +1246,7 @@ async function createPlatformServices() {
         notificationLoop,
         logArchiveLoop,
         webhookLoop,
+        aiAgentLoop,
         retentionLoop,
         roundRecoveryLoop,
         executionRecoveryLoop,
@@ -1218,6 +1254,7 @@ async function createPlatformServices() {
         logDatabaseHeartbeatLoop,
         runtimeNoticeLoop,
       ]);
+      if (conversationCache !== cache) await conversationCache.close();
       await storageInventory.close();
       await clock.close();
       await runtimeInfrastructure.close();
@@ -1459,6 +1496,7 @@ async function createPlatformServices() {
     ),
     analysisSheet: new FailureAnalysisSheetService(failureAnalysis, failureAnalysisRepository),
     aiAnalysis,
+    aiAgent: aiAgent.service,
     aiSkills: new AiSkillLibrary(aiRepository.skills, objectStore, clock, ids),
     runScheduling,
     runnerRequestLimiter,

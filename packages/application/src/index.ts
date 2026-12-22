@@ -11,6 +11,7 @@ export * from "./import-ddt";
 export * from "./inspect-round-recovery";
 export * from "./completion-scheduling-events";
 export * from "./control-executions";
+export * from "./run-batch-control";
 export * from "./runner-protocol-budget";
 export * from "./log-ingestion";
 export * from "./manage-case-definitions";
@@ -44,6 +45,11 @@ export {
 } from "./platform-clock";
 
 export * from "./read-model-snapshots";
+export * from "./ai-agent";
+export * from "./ai-agent-ports";
+export * from "./ai-agent-conversations";
+export * from "./ai-agent-operations";
+export * from "./ai-agent-worker";
 
 export * from "./build-read-model";
 

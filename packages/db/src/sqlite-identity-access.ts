@@ -1212,27 +1212,27 @@ export class SqliteIdentityAccessRepository implements IdentityAccessRepository 
       .run();
   }
 
-  async appendAudit(event: AuditEvent): Promise<void> {
-    await retrySqliteLockContention(() => this.insertAudit(event));
+  async appendAudit(event: AuditEvent, options?: { onDuplicate: "ignore" }): Promise<void> {
+    await retrySqliteLockContention(() => this.insertAudit(event, options));
   }
 
-  private insertAudit(event: AuditEvent): void {
-    this.handle.db
-      .insert(auditEvents)
-      .values({
-        id: event.id,
-        actorType: event.actorType,
-        actorId: event.actorId ?? null,
-        action: event.action,
-        resourceType: event.resourceType,
-        resourceId: event.resourceId ?? null,
-        projectId: event.projectId ?? null,
-        result: event.result,
-        requestId: event.requestId ?? null,
-        detailsJson: JSON.stringify(event.details),
-        recordedAt: event.recordedAt,
-      })
-      .run();
+  private insertAudit(event: AuditEvent, options?: { onDuplicate: "ignore" }): void {
+    const insert = this.handle.db.insert(auditEvents).values({
+      id: event.id,
+      actorType: event.actorType,
+      actorId: event.actorId ?? null,
+      action: event.action,
+      resourceType: event.resourceType,
+      resourceId: event.resourceId ?? null,
+      projectId: event.projectId ?? null,
+      result: event.result,
+      requestId: event.requestId ?? null,
+      detailsJson: JSON.stringify(event.details),
+      recordedAt: event.recordedAt,
+    });
+    if (options?.onDuplicate === "ignore")
+      insert.onConflictDoNothing({ target: auditEvents.id }).run();
+    else insert.run();
   }
 
   async listAudit(input: {

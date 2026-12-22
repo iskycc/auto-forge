@@ -531,6 +531,7 @@ async function execute(task: WorkTask, signal: AbortSignal): Promise<unknown> {
             actorId: z.string().min(1).max(160),
             eventId: z.string().min(1).max(160),
             requestedAt: z.iso.datetime(),
+            commandId: z.string().min(1).max(160).optional(),
           })
           .strict()
           .parse(task.input),
@@ -545,6 +546,7 @@ async function execute(task: WorkTask, signal: AbortSignal): Promise<unknown> {
             reason: z.string().max(2048),
             eventId: z.string().min(1).max(160),
             requestedAt: z.iso.datetime(),
+            commandId: z.string().min(1).max(160).optional(),
           })
           .strict()
           .parse(task.input),

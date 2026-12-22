@@ -1,0 +1,131 @@
+import type {
+  AiAgentAction,
+  AiAgentConversationTurn,
+  AiAgentHistoryCursor,
+  AiAgentRequestInput,
+  AiAgentRequestPhase,
+  AiAgentResult,
+  AiAgentSubmission,
+} from "@autoforge/contracts";
+import type { RunBatchStatus } from "@autoforge/domain";
+
+export type AiAgentStoredSettings = {
+  revision: number;
+  enabled: boolean;
+  webhookUrl: string | null;
+  keyHash: string | null;
+};
+
+export type AiAgentRequest = AiAgentSubmission & {
+  id: string;
+  actorId: string;
+  sessionId: string | null;
+  turnNumber: number | null;
+  requestKey: string | null;
+  webhookUrl: string;
+  phase: AiAgentRequestPhase;
+  action: AiAgentAction | null;
+  result: AiAgentResult | null;
+  batchId: string | null;
+  modelFailures: number;
+  callbackAttempts: number;
+  errorSummary: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AiAgentWork = AiAgentRequest & { leaseToken: string };
+export type AiAgentTransition = Pick<AiAgentRequest, "phase"> &
+  Partial<
+    Pick<
+      AiAgentRequest,
+      "action" | "result" | "batchId" | "modelFailures" | "callbackAttempts" | "errorSummary"
+    >
+  > & { availableAt?: string };
+
+export type AiAgentTarget = {
+  id: string;
+  name: string;
+  projectId: string;
+  projectName: string;
+  versionName: string | null;
+};
+
+export type AiAgentTask = AiAgentTarget & {
+  enabled: boolean;
+  updatedAt: string;
+};
+
+export type AiAgentBatch = AiAgentTarget & {
+  sequenceNumber: number;
+  status: RunBatchStatus;
+  createdAt: string;
+};
+
+type AiAgentScope = {
+  projectIds: readonly string[] | undefined;
+  project: string | null;
+  version: string | null;
+  limit: number;
+};
+
+export type AiAgentSessionReference = { sessionId: string; actorId: string };
+
+export interface AiAgentRepository {
+  settings(): Promise<AiAgentStoredSettings>;
+  saveSettings(input: AiAgentStoredSettings): Promise<boolean>;
+  enqueue(
+    input: AiAgentSubmission & {
+      id: string;
+      actorId: string;
+      requestKey: string | null;
+      settingsRevision: number;
+      receivedAt: string;
+    },
+  ): Promise<AiAgentRequest | null>;
+  get(id: string): Promise<AiAgentRequest | null>;
+  listHistory(input: {
+    username?: string;
+    cursor?: AiAgentHistoryCursor;
+    limit: number;
+  }): Promise<AiAgentRequest[]>;
+  conversationRevision(session: AiAgentSessionReference): Promise<number | null>;
+  conversationTurns(
+    session: AiAgentSessionReference,
+    limit: number,
+  ): Promise<AiAgentConversationTurn[]>;
+  claim(input: { leaseToken: string; now: string; expiresAt: string }): Promise<AiAgentWork | null>;
+  transition(work: AiAgentWork, transition: AiAgentTransition, now: string): Promise<boolean>;
+  projects(input: {
+    projectIds: readonly string[] | undefined;
+    query: string | null;
+    limit: number;
+  }): Promise<Array<{ id: string; name: string }>>;
+  tasks(input: AiAgentScope & { query: string | null; exact: boolean }): Promise<AiAgentTask[]>;
+  batches(
+    input: AiAgentScope & {
+      reference: string | null;
+      task: string | null;
+      activeOnly: boolean;
+    },
+  ): Promise<AiAgentBatch[]>;
+}
+
+export function hasNewAiAgentReply(work: AiAgentWork, next: AiAgentTransition): boolean {
+  return Boolean(next.result && JSON.stringify(work.result) !== JSON.stringify(next.result));
+}
+
+export interface AiAgentKeys {
+  issue(): string;
+  hash(secret: string): string;
+  equal(left: string, right: string): boolean;
+}
+
+export interface AiAgentCallback {
+  post(input: {
+    url: string;
+    requestId: string;
+    payload: AiAgentRequestInput;
+    signal: AbortSignal;
+  }): Promise<number>;
+}

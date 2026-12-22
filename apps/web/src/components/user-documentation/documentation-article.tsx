@@ -73,6 +73,7 @@ export function DocumentationArticleView({
             {section.paragraphs?.map((paragraph) => (
               <Typography.Paragraph key={paragraph}>{paragraph}</Typography.Paragraph>
             ))}
+            {section.diagram ? <DocumentationDiagramView diagram={section.diagram} /> : null}
             {section.steps ? (
               <Steps
                 orientation="vertical"

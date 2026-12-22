@@ -460,7 +460,7 @@ export interface IdentityAccessRepository {
       updatedAt: string;
     },
   ): Promise<StoredLdapConfiguration>;
-  appendAudit(event: AuditEvent): Promise<void>;
+  appendAudit(event: AuditEvent, options?: { onDuplicate: "ignore" }): Promise<void>;
   listAudit(input: {
     actions?: readonly string[];
     query?: string;
@@ -606,6 +606,7 @@ export interface ExecutionControlRepository {
     actorId: string;
     eventId: string;
     requestedAt: string;
+    commandId?: string | undefined;
   }): Promise<boolean>;
   terminateBatch(input: {
     batchId: string;
@@ -614,6 +615,7 @@ export interface ExecutionControlRepository {
     reason: string;
     eventId: string;
     requestedAt: string;
+    commandId?: string | undefined;
   }): Promise<number>;
   cancelRun(input: {
     runId: string;

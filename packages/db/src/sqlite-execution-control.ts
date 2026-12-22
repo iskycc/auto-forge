@@ -962,7 +962,12 @@ export class SqliteExecutionControlRepository implements ExecutionControlReposit
           }
         | undefined;
       if (!batch) throw new DomainError("RUN_BATCH_NOT_FOUND", "指定的执行批次不存在。");
-      if (!shouldChangeBatchScheduling(batch, input.action)) return false;
+      const replay = this.batchControlReplay(input.commandId, input.batchId, input.action);
+      if (replay !== undefined) return replay > 0;
+      if (!shouldChangeBatchScheduling(batch, input.action)) {
+        this.recordControlReceipt(input.commandId, input.batchId, input.action, 0);
+        return false;
+      }
       this.handle.client
         .prepare(
           `UPDATE run_batches SET pause_requested_at=?, queue_resumed_at=CASE WHEN ?='resume' THEN ? ELSE queue_resumed_at END,
@@ -995,6 +1000,7 @@ export class SqliteExecutionControlRepository implements ExecutionControlReposit
           input.requestedAt,
           input.batchId,
         );
+      this.recordControlReceipt(input.commandId, input.batchId, input.action, 1);
       return true;
     });
   }
@@ -1008,7 +1014,10 @@ export class SqliteExecutionControlRepository implements ExecutionControlReposit
         .get(input.batchId) as
         { status: RunBatchStatus; version: number; cancel_requested_at: string | null } | undefined;
       if (!batch) throw new DomainError("RUN_BATCH_NOT_FOUND", "指定的执行批次不存在。");
-      if (isTerminalBatchStatus(batch.status)) return 0;
+      const replay = this.batchControlReplay(input.commandId, input.batchId, "stop");
+      if (replay !== undefined) return replay;
+      if (isTerminalBatchStatus(batch.status))
+        return this.recordControlReceipt(input.commandId, input.batchId, "stop", 0);
       if (!batch.cancel_requested_at) {
         const termination = this.handle.client
           .prepare(
@@ -1040,8 +1049,37 @@ export class SqliteExecutionControlRepository implements ExecutionControlReposit
         input.eventId,
         "batch.termination_requested",
       );
-      return changed;
+      return this.recordControlReceipt(input.commandId, input.batchId, "stop", changed);
     });
+  }
+
+  private batchControlReplay(
+    id: string | undefined,
+    batchId: string,
+    action: "pause" | "resume" | "stop",
+  ) {
+    if (!id) return undefined;
+    const row = this.handle.client
+      .prepare("SELECT batch_id,action,result_count FROM run_batch_control_receipts WHERE id=?")
+      .get(id) as { batch_id: string; action: string; result_count: number } | undefined;
+    if (row && (row.batch_id !== batchId || row.action !== action))
+      throw new DomainError("IDEMPOTENCY_CONFLICT", "该请求标识已用于其他执行操作。");
+    return row?.result_count;
+  }
+
+  private recordControlReceipt(
+    id: string | undefined,
+    batchId: string,
+    action: "pause" | "resume" | "stop",
+    count: number,
+  ) {
+    if (id)
+      this.handle.client
+        .prepare(
+          "INSERT INTO run_batch_control_receipts(id,batch_id,action,result_count) VALUES (?,?,?,?)",
+        )
+        .run(id, batchId, action, count);
+    return count;
   }
 
   async cancelRun(input: Parameters<ExecutionControlRepository["cancelRun"]>[0]): Promise<boolean> {

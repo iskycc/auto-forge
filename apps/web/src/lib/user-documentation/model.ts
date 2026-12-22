@@ -38,6 +38,7 @@ export type DocumentationSection = {
   title: string;
   keywords?: readonly string[];
   paragraphs?: readonly string[];
+  diagram?: DocumentationDiagram;
   steps?: readonly { title: string; detail: string }[];
   table?: { columns: readonly string[]; rows: readonly (readonly string[])[] };
   note?: { tone: "info" | "warning" | "success"; title: string; description: string };

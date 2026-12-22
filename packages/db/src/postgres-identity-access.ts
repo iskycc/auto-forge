@@ -1177,17 +1177,22 @@ export class PostgresIdentityAccessRepository implements IdentityAccessRepositor
     );
   }
 
-  async appendAudit(event: AuditEvent): Promise<void> {
+  async appendAudit(event: AuditEvent, options?: { onDuplicate: "ignore" }): Promise<void> {
     await this.ready();
-    await retryPostgresWrite(() => this.insertAudit(this.handle.pool, event));
+    await retryPostgresWrite(() => this.insertAudit(this.handle.pool, event, options));
   }
 
-  private async insertAudit(client: Pick<PoolClient, "query">, event: AuditEvent): Promise<void> {
+  private async insertAudit(
+    client: Pick<PoolClient, "query">,
+    event: AuditEvent,
+    options?: { onDuplicate: "ignore" },
+  ): Promise<void> {
     await client.query(
       `INSERT INTO audit_events (
          id, actor_type, actor_id, action, resource_type, resource_id,
          project_id, result, request_id, details_json, recorded_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       ${options?.onDuplicate === "ignore" ? "ON CONFLICT (id) DO NOTHING" : ""}`,
       [
         event.id,
         event.actorType,

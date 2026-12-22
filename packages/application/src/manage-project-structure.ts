@@ -74,7 +74,7 @@ export class ProjectStructureService {
       id: this.ids.next(),
       projectId,
       name: validated.name,
-      normalizedName: normalizeName(validated.name),
+      normalizedName: normalizeProjectStructureName(validated.name),
       recordedAt: this.clock.now().toISOString(),
     });
   }
@@ -86,7 +86,7 @@ export class ProjectStructureService {
       projectId,
       projectVersionId,
       name: validated.name,
-      normalizedName: normalizeName(validated.name),
+      normalizedName: normalizeProjectStructureName(validated.name),
       description: validated.description,
       recordedAt: this.clock.now().toISOString(),
     });
@@ -145,10 +145,10 @@ export class ProjectStructureService {
   }
 
   private async dependencyVersion(projectId: string, name: string): Promise<ProjectVersion> {
-    const normalizedName = normalizeName(name);
+    const normalizedName = normalizeProjectStructureName(name);
     const find = async () =>
       (await this.structures.list(projectId)).versions.find(
-        (candidate) => normalizeName(candidate.name) === normalizedName,
+        (candidate) => normalizeProjectStructureName(candidate.name) === normalizedName,
       );
     let version: ProjectVersion | undefined = await find();
     if (!version) {
@@ -371,6 +371,6 @@ export type RuntimeAssetDeletionOutcome =
   | { status: "deleted"; asset: ProjectRuntimeAsset }
   | { status: "failed"; runtimeAssetId: string; error: unknown };
 
-function normalizeName(value: string): string {
+export function normalizeProjectStructureName(value: string): string {
   return value.trim().normalize("NFKC").toLocaleLowerCase("en-US");
 }

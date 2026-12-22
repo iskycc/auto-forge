@@ -30,12 +30,14 @@ import { resolveAttemptSchedulingContexts } from "./attempt-scheduling-contexts"
 import { normalizeTestNgCompletion } from "./normalize-testng-completion";
 import type { RunnerProtocolAdmissionPort } from "./runner-protocol-budget";
 import type { LogIngestionPort } from "./log-ingestion";
+import { RunBatchControlService } from "./run-batch-control";
 
 const LEASE_DURATION_MS = 45_000;
 const RECOVERY_SCAN_LIMIT = 100;
 const RECOVERY_MINIMUM_INTERVAL_MS = 1_000;
 const RUNNER_SCHEDULING_BATCH_SCAN_LIMIT = 8;
 export class ExecutionControlService {
+  private readonly batchControl: RunBatchControlService;
   private recoveryInFlight: Promise<void> | undefined;
   private nextRecoveryAtMs = 0;
   private readonly runnerSchedulingInFlight = new Map<string, Promise<unknown>>();
@@ -52,7 +54,9 @@ export class ExecutionControlService {
     private readonly deletedRunnerContacts?: { observe(runnerId: string): Promise<void> },
     private readonly protocolAdmission?: RunnerProtocolAdmissionPort,
     private readonly logIngestion?: LogIngestionPort,
-  ) {}
+  ) {
+    this.batchControl = new RunBatchControlService(executions, scheduling, clock, ids);
+  }
 
   async claim(
     runnerId: string,
@@ -458,16 +462,8 @@ export class ExecutionControlService {
     return { schemaVersion: 1 as const, acceptedAt };
   }
 
-  async changeBatchScheduling(actorId: string, batchId: string, action: "pause" | "resume") {
-    const changed = await this.executions.changeBatchScheduling({
-      batchId,
-      action,
-      actorId,
-      eventId: this.ids.next(),
-      requestedAt: this.clock.now().toISOString(),
-    });
-    if (action === "resume") await this.scheduling.schedule(batchId);
-    return changed;
+  changeBatchScheduling(actorId: string, batchId: string, action: "pause" | "resume") {
+    return this.batchControl.changeBatchScheduling(actorId, batchId, action);
   }
 
   async terminateBatch(
@@ -476,14 +472,7 @@ export class ExecutionControlService {
     reason: string,
     actor?: import("@autoforge/domain").RunBatch["terminatedBy"],
   ): Promise<number> {
-    return this.executions.terminateBatch({
-      batchId,
-      actorId,
-      ...(actor ? { actor } : {}),
-      reason,
-      eventId: this.ids.next(),
-      requestedAt: this.clock.now().toISOString(),
-    });
+    return this.batchControl.terminateBatch(actorId, batchId, reason, actor);
   }
 
   /** Bounded lifecycle repair also runs when no Runner will claim or replay a completion. */

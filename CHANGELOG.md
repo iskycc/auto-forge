@@ -4,6 +4,25 @@ All user-visible changes are recorded here. AutoForge follows semantic versionin
 also list database migrations, persisted-configuration changes, compatibility changes, offline assets,
 and known limitations.
 
+## 1.25.11 - 2026-12-22
+
+### Added
+
+- 为可信接入方提供异步 AI 助手。平台账号按自身权限查询项目、任务及执行结果，或发起、暂停、继续和停止批次。请求入队后返回 HTTP 202，通过配置的 Webhook 发送结果。
+- 「平台设置 → 异步助手」提供调用记录弹窗。相同用户可继续对话，并可用 `newSession: true` 开启新会话。可信接入方可代理任一可正常使用的平台账号。
+- 异步助手支持按界面显示的版本号、任务名和批次编号定位目标。同名任务或多个在途批次会列出可选项，支持在当前会话按序号确认。
+
+### Migration and compatibility
+
+- Lite 和 Full 分别应用 `0114_async_ai_agent.sql` 与 `0115_ai_agent_conversations.sql`。SQLite 和 PostgreSQL 持久保存请求、会话与控制回执，Full 使用 Redis 缓存近期对话。异步助手初始关闭，沿用当前 Runner 协议。
+- 离线发布包含 amd64、arm64 后端镜像、Compose 部署包及签名发布元数据。
+
+### Verification
+
+- Lite 和 Full 的 Playwright 场景通过，覆盖按版本和名称发起、候选确认、批次控制、权限撤回、连续对话、调用记录及回调重试。已检查 1024 × 768 和 1536 × 960 的页面与站内文档截图。
+- SQLite 与 PostgreSQL 的定向仓储测试和迁移验证通过。Full 验证了不同用户与会话的 Redis 加密缓存。Web 和 Worker 的生产构建、类型检查以及变更文件的格式和 ESLint 检查通过。
+- 本次采用快速发布。完整标准 CI、Release checks 和发布后验收未运行。
+
 ## 1.25.10 - 2026-12-17
 
 ### Fixed

@@ -1010,7 +1010,12 @@ export class PostgresExecutionControlRepository implements ExecutionControlRepos
       );
       const batch = result.rows[0];
       if (!batch) throw new DomainError("RUN_BATCH_NOT_FOUND", "指定的执行批次不存在。");
-      if (!shouldChangeBatchScheduling(batch, input.action)) return false;
+      const replay = await batchControlReplay(client, input.commandId, input.batchId, input.action);
+      if (replay !== undefined) return replay > 0;
+      if (!shouldChangeBatchScheduling(batch, input.action)) {
+        await recordControlReceipt(client, input.commandId, input.batchId, input.action, 0);
+        return false;
+      }
       await client.query(
         `UPDATE run_batches SET pause_requested_at=$1, queue_resumed_at=CASE WHEN $2='resume' THEN $3 ELSE queue_resumed_at END,
          updated_at=$3, version=version+1 WHERE id=$4`,
@@ -1039,6 +1044,7 @@ export class PostgresExecutionControlRepository implements ExecutionControlRepos
           input.batchId,
         ],
       );
+      await recordControlReceipt(client, input.commandId, input.batchId, input.action, 1);
       return true;
     });
   }
@@ -1058,7 +1064,10 @@ export class PostgresExecutionControlRepository implements ExecutionControlRepos
       );
       const batchState = batch.rows[0];
       if (!batchState) throw new DomainError("RUN_BATCH_NOT_FOUND", "指定的执行批次不存在。");
-      if (isTerminalBatchStatus(batchState.status)) return 0;
+      const replay = await batchControlReplay(client, input.commandId, input.batchId, "stop");
+      if (replay !== undefined) return replay;
+      if (isTerminalBatchStatus(batchState.status))
+        return recordControlReceipt(client, input.commandId, input.batchId, "stop", 0);
       if (!batchState.cancel_requested_at) {
         const termination = await client.query(
           `UPDATE run_batches SET cancel_requested_at = $1, updated_at = $1, terminated_by_json = $4, version = version + 1
@@ -1093,7 +1102,7 @@ export class PostgresExecutionControlRepository implements ExecutionControlRepos
         input.eventId,
         "batch.termination_requested",
       );
-      return changed;
+      return recordControlReceipt(client, input.commandId, input.batchId, "stop", changed);
     });
   }
 
@@ -2408,6 +2417,39 @@ function cancellationResult(
     resultCode: "CANCELLED_BY_CONTROL_PLANE",
     summary: "控制面取消请求先于完成上报生效。",
   };
+}
+
+async function batchControlReplay(
+  client: PoolClient,
+  id: string | undefined,
+  batchId: string,
+  action: "pause" | "resume" | "stop",
+) {
+  if (!id) return undefined;
+  const {
+    rows: [row],
+  } = await client.query<{ batch_id: string; action: string; result_count: number }>(
+    "SELECT batch_id,action,result_count FROM run_batch_control_receipts WHERE id=$1",
+    [id],
+  );
+  if (row && (row.batch_id !== batchId || row.action !== action))
+    throw new DomainError("IDEMPOTENCY_CONFLICT", "该请求标识已用于其他执行操作。");
+  return row?.result_count;
+}
+
+async function recordControlReceipt(
+  client: PoolClient,
+  id: string | undefined,
+  batchId: string,
+  action: "pause" | "resume" | "stop",
+  count: number,
+) {
+  if (id)
+    await client.query(
+      "INSERT INTO run_batch_control_receipts(id,batch_id,action,result_count) VALUES ($1,$2,$3,$4)",
+      [id, batchId, action, count],
+    );
+  return count;
 }
 
 function rememberBounded(values: Set<string>, value: string): void {

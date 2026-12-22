@@ -89,6 +89,7 @@ export const runBatchCreationAuditSchema = z
     actorName: z.string().min(1).max(512),
     requestId: z.string().min(1).max(128),
     publishResult: z.boolean().optional(),
+    batchId: z.uuid().optional(),
   })
   .strict();
 

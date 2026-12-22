@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -401,7 +402,7 @@ for (const dialect of ["sqlite", "postgres"] as const) {
           }
           const first = await debugService.list(journey, { limit: 1, query: "" });
           expect(first.items.map((item) => item.caseId)).toEqual(["AA-JOURNEY"]);
-          expect(first.nextCursor).toBe("aa-journey");
+          assert.equal(first.nextCursor, "aa-journey");
           const second = await debugService.list(journey, {
             limit: 1,
             query: "",

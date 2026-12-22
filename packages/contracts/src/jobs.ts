@@ -24,6 +24,7 @@ export const jobEnvelopeSchema = z.object({
     "ddt-debug-import",
     "project-version-copy",
     "ai-analysis-wakeup",
+    "ai-agent-wakeup",
   ]),
   payload: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
 });

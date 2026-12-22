@@ -45,11 +45,15 @@ export async function createInitializationProject(page: Page) {
   return { projectId: project.body.id, name };
 }
 
-export async function seedInitializationSource(page: Page, projectId: string) {
+export async function seedInitializationSource(
+  page: Page,
+  projectId: string,
+  versionName = "来源版本_完整支付回归_".repeat(4),
+) {
   const version = await browserJson<{ id: string }>(
     page,
     `/api/v1/projects/${projectId}/versions`,
-    { method: "POST", body: { name: "来源版本_完整支付回归_".repeat(4) } },
+    { method: "POST", body: { name: versionName } },
   );
   expect(version.status).toBe(201);
   const stage = await browserJson<{ id: string }>(

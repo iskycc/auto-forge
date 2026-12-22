@@ -17,8 +17,9 @@ import { platformConfigurationView } from "@/lib/platform-configuration";
 import { getPlatformServices } from "@/lib/services";
 import { SectionTabs } from "@/components/section-tabs";
 import { AiModelSettings } from "@/components/ai-model-settings";
+import { AiAgentSettingsPanel } from "@/components/ai-agent-settings";
 
-type PlatformSection = "nodes" | "configuration" | "accounts" | "retention" | "ai";
+type PlatformSection = "nodes" | "configuration" | "accounts" | "retention" | "ai" | "agent";
 
 export default async function PlatformSettingsPage({
   searchParams,
@@ -54,10 +55,12 @@ export default async function PlatformSettingsPage({
   const services = await getPlatformServices();
   const configuration = services.configurationStore.read();
   const requestedSection = parameters.section;
+  const managesSettings = hasPermission(identity, "settings.manage");
   const activeSection: PlatformSection =
     (requestedSection === "nodes" && Boolean(services.platformNodes)) ||
     requestedSection === "accounts" ||
     requestedSection === "ai" ||
+    (requestedSection === "agent" && managesSettings) ||
     requestedSection === "retention"
       ? requestedSection
       : requestedSection === "automation"
@@ -138,6 +141,15 @@ export default async function PlatformSettingsPage({
             label: "模型配置",
             active: activeSection === "ai",
           },
+          ...(managesSettings
+            ? [
+                {
+                  href: "/settings/platform?section=agent",
+                  label: "异步助手",
+                  active: activeSection === "agent",
+                },
+              ]
+            : []),
           {
             href: "/settings/platform?section=retention",
             label: "数据保留",
@@ -151,6 +163,9 @@ export default async function PlatformSettingsPage({
             initial={await services.aiAnalysis.configuration()}
             canManage={hasPermission(identity, "settings.manage")}
           />
+        ) : null}
+        {activeSection === "agent" ? (
+          <AiAgentSettingsPanel initial={await services.aiAgent.settings()} />
         ) : null}
         {activeSection === "nodes" ? (
           <>
@@ -203,6 +218,11 @@ export default async function PlatformSettingsPage({
 
 function platformSectionHeading(section: PlatformSection): { title: string; description: string } {
   switch (section) {
+    case "agent":
+      return {
+        title: "异步助手",
+        description: "为可信接入方签发密钥，配置结果回调并查看调用记录。",
+      };
     case "ai":
       return {
         title: "模型配置",

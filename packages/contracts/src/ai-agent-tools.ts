@@ -1,0 +1,77 @@
+import { z } from "zod";
+
+const reference = z.string().trim().min(1).max(256);
+const scope = { project: reference.nullable(), version: reference.nullable() };
+
+const tools = {
+  list_projects: {
+    description: "查询本人可查看的项目。query 为项目名片段或 ID，未指定时为 null。",
+    schema: z.strictObject({ query: reference.nullable() }),
+  },
+  list_tasks: {
+    description:
+      "查询本人可查看的活动用例任务。project 填项目名，version 填平台显示的版本号，query 可填任务名片段。未指定项为 null。",
+    schema: z.strictObject({ ...scope, query: reference.nullable() }),
+  },
+  list_executions: {
+    description:
+      "按项目名、版本号、任务名查询执行结果，也可直接用页面显示的批次编号，例如 #123。task 填任务名，batch 填批次编号，未指定项为 null。",
+    schema: z.strictObject({ ...scope, task: reference.nullable(), batch: reference.nullable() }),
+  },
+  start_task: {
+    description:
+      "按用户明确要求拉起用例任务。task 填平台显示的任务名，version 填用户提到的版本号，project 填用户提到的项目名。用户给出了任务名即可调用本工具，平台会定位实际任务。环境 IP 和并发仅在用户明确指定时填入，否则为 null。",
+    schema: z.strictObject({
+      ...scope,
+      task: reference,
+      environmentAddresses: z.array(reference).min(1).max(100).nullable(),
+      concurrency: z.number().int().positive().nullable(),
+    }),
+  },
+  control_execution: {
+    description:
+      "暂停调度、继续调度或停止已有执行，action 为 pause、resume 或 stop。batch 填页面显示的批次编号，例如 #123。用户按任务指定时，填任务名和已知的版本号、项目名。未指定项为 null。",
+    schema: z.strictObject({
+      ...scope,
+      action: z.enum(["pause", "resume", "stop"]),
+      task: reference.nullable(),
+      batch: reference.nullable(),
+      reason: z.string().trim().min(1).max(500).nullable(),
+    }),
+  },
+  request_clarification: {
+    description: "请求不支持、缺少必要目标或要求多个操作时使用。",
+    schema: z.strictObject({
+      reason: z.enum(["missing_target", "multiple_actions", "unsupported"]),
+    }),
+  },
+} as const;
+
+type ToolName = keyof typeof tools;
+export type AiAgentToolCall = {
+  [Name in ToolName]: { name: Name; args: z.infer<(typeof tools)[Name]["schema"]> };
+}[ToolName];
+
+export const aiAgentTools = (Object.keys(tools) as ToolName[]).map((name) => {
+  const { description, schema } = tools[name];
+  const parameters = z.toJSONSchema(schema, { target: "draft-7" });
+  delete parameters.$schema;
+  return { type: "function", function: { name, description, parameters, strict: true } } as const;
+});
+
+export function readAiAgentToolCall(reply: {
+  tool_calls?: Array<{ function: { name: string; arguments: string } }>;
+}): AiAgentToolCall | null {
+  const [call] = reply.tool_calls ?? [];
+  const name = call?.function.name;
+  if (reply.tool_calls?.length !== 1 || !name || !Object.hasOwn(tools, name)) return null;
+  const tool = name as ToolName;
+  let value: unknown;
+  try {
+    value = JSON.parse(call.function.arguments);
+  } catch {
+    return null;
+  }
+  const parsed = tools[tool].schema.safeParse(value);
+  return parsed.success ? ({ name: tool, args: parsed.data } as AiAgentToolCall) : null;
+}

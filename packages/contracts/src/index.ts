@@ -49,6 +49,8 @@ export * from "./log-archives";
 
 export { batchSchedulingControlSchema } from "./batch-scheduling-control";
 export * from "./ai-analysis";
+export * from "./ai-agent";
+export * from "./ai-agent-tools";
 
 export * from "./jenkins-dependency-build";
 

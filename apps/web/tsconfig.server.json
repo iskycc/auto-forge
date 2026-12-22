@@ -16,6 +16,7 @@
     "server/work-thread.ts",
     "server/read-model-thread.ts",
     "server/analytics-fact-refresh.ts",
+    "server/ai-agent-runtime.ts",
     "server/ai-analysis-thread.ts",
     "server/ai-evidence.ts",
     "server/ai-model-gateway.ts",

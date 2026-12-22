@@ -7,8 +7,10 @@ import { detectRuntimeResources } from "@autoforge/platform-config/runtime-resou
 import { BackgroundWorkerPool } from "../../web/server/worker-pool";
 import { ReadModelWorkerHost } from "../../web/server/read-model-worker-host";
 import { AiAnalysisWorkerHost } from "../../web/server/ai-analysis-worker-host";
+import { aiAgentResourceUrl, createAiAgentRuntime } from "../../web/server/ai-agent-runtime";
 import { backgroundResourcePlan } from "../../web/src/lib/worker-sizing";
 import { runtimePriority } from "../../web/src/lib/runtime-priority";
+import { createWorkerConversationCache } from "../../web/src/lib/worker-conversation-cache";
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 
@@ -17,6 +19,7 @@ import {
   LogDatabaseCapacityFailover,
   PlatformOperationsService,
   RuntimeNotificationService,
+  RunBatchControlService,
   RunBatchSchedulingService,
   StorageMonitoringService,
   WebhookNotificationService,
@@ -46,6 +49,9 @@ import {
   PostgresPlatformOperationsRepository,
   PostgresWebhookRepository,
   PostgresIdentityAccessRepository,
+  PostgresExecutionControlRepository,
+  PostgresAiAgentRepository,
+  PostgresAiAnalysisRepository,
 } from "@autoforge/db/postgres";
 import { uuidV7 } from "@autoforge/ids";
 import { MinioObjectStore } from "@autoforge/object-store/minio";
@@ -134,8 +140,12 @@ const logRegistry = new PostgresLogDatabaseRepository(
   8,
 );
 const logCapacityFailover = new LogDatabaseCapacityFailover(logRegistry, clock, logger);
+const batchRepository = new PostgresRunBatchRepository(
+  database,
+  config.caseExecutionTimeoutSeconds,
+);
 const batches = new RunBatchSchedulingService(
-  new PostgresRunBatchRepository(database, config.caseExecutionTimeoutSeconds),
+  batchRepository,
   new PostgresCaseSuiteRepository(database),
   runnerRepository,
   clock,
@@ -174,6 +184,31 @@ if (nodeLogs) await nodeLogs.initialize(join(config.dataDirectory, "attempt-logs
 if (config.logServer)
   await logRegistry.initializeDaily(config.logServer, ids.next(), clock.now().toISOString());
 const attemptLogs = new PostgresRoutedAttemptLogStore(logRegistry, nodeLogs ?? localAttemptLogs);
+const identities = new PostgresIdentityAccessRepository(database);
+const conversationCache = createWorkerConversationCache(config.redisUrl);
+const aiAgent = createAiAgentRuntime(
+  {
+    requests: new PostgresAiAgentRepository(database),
+    cache: conversationCache.cache,
+    models: new PostgresAiAnalysisRepository(database),
+    identities,
+    batches: batchRepository,
+    scheduling: batches,
+    control: new RunBatchControlService(
+      new PostgresExecutionControlRepository(database, attemptLogs),
+      batches,
+      clock,
+      ids,
+    ),
+    clock,
+    ids,
+    cipher: new AesGcmSecretCipher(config.masterKey),
+    canWork: canRefresh,
+    batchUrl: (id) => aiAgentResourceUrl("run-batches", id, config.readPublicBaseUrl()),
+    taskUrl: (id) => aiAgentResourceUrl("case-suites", id, config.readPublicBaseUrl()),
+  },
+  logger,
+);
 const platformOperationsRepository = new PostgresPlatformOperationsRepository(
   database,
   attemptLogs,
@@ -289,7 +324,7 @@ const readModelWorkers = Array.from(
     ),
 );
 const runtimeNotifications = new RuntimeNotificationService(
-  new PostgresIdentityAccessRepository(database),
+  identities,
   platformOperationsRepository,
   runtimePriority(),
   clock,
@@ -337,6 +372,9 @@ const backgroundWorker = new JobWorker(
     "ai-analysis-wakeup": async () => {
       aiWorker.wake();
     },
+    "ai-agent-wakeup": async () => {
+      aiAgent.loop.wake();
+    },
   },
   clock,
   {
@@ -382,6 +420,7 @@ const health = {
 };
 const healthServer = await startHealthServer(config.healthPort, health);
 const loops = Promise.all([
+  aiAgent.loop.run(shutdown.signal),
   runPeriodic(shutdown.signal, 5000, "logs.archive", async () => {
     if (canRefresh()) await backgroundPool.runPlatformMaintenance("log-archives");
   }),
@@ -435,6 +474,7 @@ await waitForAbort(shutdown.signal);
 health.ready = false;
 await closeServer(healthServer);
 await withGracePeriod(loops, config.shutdownGraceMs, logger);
+conversationCache.close();
 clearInterval(pressureMonitor);
 eventLoopDelay.disable();
 await clock.close();

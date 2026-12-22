@@ -288,7 +288,7 @@ export class RunBatchSchedulingService {
     await this.logWriteAdmission?.prepareBatchWriteTarget?.();
     const createdAt = this.clock.now().toISOString();
     const scheduledFor = delayedStart(createdAt, validated.delaySeconds);
-    const batchId = this.ids.next();
+    const batchId = audit?.batchId ?? this.ids.next();
     const dispatchJob = {
       schemaVersion: 1 as const,
       messageId: this.ids.next(),
