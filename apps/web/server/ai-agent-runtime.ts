@@ -1,10 +1,13 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { aiAgentWebhookUrlSchema } from "@autoforge/contracts";
 import {
+  AI_AGENT_MODEL_RETRY_MS,
   AiAgentConversations,
   AiAgentOperations,
   AiAgentService,
   AiAgentWorker,
+  type AiAgentClaimLane,
   type CachePort,
   type WorkerLogger,
 } from "@autoforge/application";
@@ -13,6 +16,7 @@ import { OpenAiCompatibleGateway } from "./ai-model-gateway";
 
 type OperationDependencies = ConstructorParameters<typeof AiAgentOperations>[0];
 type WorkerDependencies = ConstructorParameters<typeof AiAgentWorker>[0];
+type AiAgentWorkerOptions = { requestConcurrency: number; workerHeadStartMs?: number };
 
 export function createAiAgentRuntime(
   dependencies: Omit<
@@ -21,9 +25,16 @@ export function createAiAgentRuntime(
   > &
     OperationDependencies & { cache: Pick<CachePort, "get" | "set"> },
   logger: WorkerLogger,
+  options: AiAgentWorkerOptions,
 ) {
   const service = new AiAgentService({
     ...dependencies,
+    wakeWorker: () => loop.wakeForSubmission(),
+    reportHttpReplyFailure: (error, requestId) =>
+      logger.info("AI Agent HTTP reply deferred", {
+        ...runtimeDiagnosticContext(error, { operation: "ai-agent.http-reply" }),
+        ...(requestId ? { agentRequestId: requestId } : {}),
+      }),
     keys: {
       issue: () => `af_agent_${randomBytes(32).toString("base64url")}`,
       hash: (key) => createHash("sha256").update(key).digest("hex"),
@@ -66,7 +77,8 @@ export function createAiAgentRuntime(
       },
     },
   });
-  return { service, loop: new AiAgentBackgroundLoop(worker, logger) };
+  const loop = new AiAgentBackgroundLoop(worker, logger, options);
+  return { service, loop };
 }
 
 export function aiAgentResourceUrl(
@@ -79,46 +91,95 @@ export function aiAgentResourceUrl(
 }
 
 class AiAgentBackgroundLoop {
-  private pending = false;
-  private resume: (() => void) | undefined;
+  private readonly sleepers = new Set<() => void>();
+  private wakeVersion = 0;
+  private submissionWake: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly worker: AiAgentWorker,
     private readonly logger: WorkerLogger,
+    private readonly options: AiAgentWorkerOptions,
   ) {}
 
   wake() {
-    this.pending = true;
-    this.resume?.();
+    this.wakeVersion++;
+    for (const finish of this.sleepers) finish();
+  }
+
+  wakeForSubmission() {
+    const delay = this.options.workerHeadStartMs ?? 0;
+    if (delay === 0) {
+      this.wake();
+      return;
+    }
+    this.submissionWake ??= setTimeout(() => {
+      this.submissionWake = undefined;
+      this.wake();
+    }, delay);
   }
 
   async run(signal: AbortSignal) {
+    const wake = () => this.wake();
+    signal.addEventListener("abort", wake, { once: true });
+    try {
+      await Promise.all([
+        ...Array.from({ length: this.options.requestConcurrency }, () =>
+          this.runLane(signal, "request"),
+        ),
+        this.runLane(signal, "callback"),
+      ]);
+    } finally {
+      clearTimeout(this.submissionWake);
+      signal.removeEventListener("abort", wake);
+    }
+  }
+
+  private async runLane(signal: AbortSignal, lane: AiAgentClaimLane) {
+    const minimumAgeMs = this.options.workerHeadStartMs ?? 0;
+    let retryAt = Infinity;
     while (!signal.aborted) {
-      this.pending = false;
+      const wakeVersion = this.wakeVersion;
       try {
-        if (await this.worker.processNext(signal)) continue;
+        const result = await this.worker.processNext(signal, lane, minimumAgeMs);
+        if (result) {
+          if (result.callbackReady) this.wake();
+          if (result.retryAfterMs !== undefined) {
+            retryAt = Math.min(retryAt, performance.now() + result.retryAfterMs);
+            // Queued requests often share the reason for a deferral. Avoid scanning them all
+            // while the model has no free quota or the database is under pressure.
+            if (lane === "request")
+              await delay(Math.min(AI_AGENT_MODEL_RETRY_MS, result.retryAfterMs), undefined, {
+                signal,
+              });
+          }
+          continue;
+        }
       } catch (error) {
+        if (signal.aborted) return;
         this.logger.error(
           "AI Agent background operation deferred",
           runtimeDiagnosticContext(error, { operation: "ai-agent.process" }),
         );
       }
-      await this.wait(signal);
+      await this.wait(
+        signal,
+        wakeVersion,
+        Math.max(50, Math.min(5_000, retryAt - performance.now())),
+      );
+      if (retryAt <= performance.now()) retryAt = Infinity;
     }
   }
 
-  private wait(signal: AbortSignal) {
-    if (this.pending || signal.aborted) return Promise.resolve();
+  private wait(signal: AbortSignal, wakeVersion: number, delayMs: number) {
+    if (wakeVersion !== this.wakeVersion || signal.aborted) return Promise.resolve();
     return new Promise<void>((resolve) => {
       const finish = () => {
         clearTimeout(timer);
-        this.resume = undefined;
-        signal.removeEventListener("abort", finish);
+        this.sleepers.delete(finish);
         resolve();
       };
-      const timer = setTimeout(finish, 5_000);
-      this.resume = finish;
-      signal.addEventListener("abort", finish, { once: true });
+      const timer = setTimeout(finish, delayMs);
+      this.sleepers.add(finish);
     });
   }
 }

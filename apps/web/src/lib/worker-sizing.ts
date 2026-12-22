@@ -3,6 +3,11 @@ const MAXIMUM_WORKER_HEAP_MB = 4096;
 const WORKER_MEMORY_SHARE = 0.4;
 const MAINTENANCE_HEAP_WEIGHT = 4;
 
+/** Assistant lanes mostly await I/O. Their model calls still share the database admission limit. */
+export function aiAgentRequestLanes(cpuCapacity: number, maximum: number): number {
+  return Math.min(maximum, Math.max(2, Math.floor(cpuCapacity)));
+}
+
 export type WebResourcePlan = {
   cpuCapacity: number;
   memoryCapacityBytes: number;

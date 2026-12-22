@@ -8,7 +8,7 @@ import { BackgroundWorkerPool } from "../../web/server/worker-pool";
 import { ReadModelWorkerHost } from "../../web/server/read-model-worker-host";
 import { AiAnalysisWorkerHost } from "../../web/server/ai-analysis-worker-host";
 import { aiAgentResourceUrl, createAiAgentRuntime } from "../../web/server/ai-agent-runtime";
-import { backgroundResourcePlan } from "../../web/src/lib/worker-sizing";
+import { aiAgentRequestLanes, backgroundResourcePlan } from "../../web/src/lib/worker-sizing";
 import { runtimePriority } from "../../web/src/lib/runtime-priority";
 import { createWorkerConversationCache } from "../../web/src/lib/worker-conversation-cache";
 import { createHash, randomBytes } from "node:crypto";
@@ -203,11 +203,18 @@ const aiAgent = createAiAgentRuntime(
     clock,
     ids,
     cipher: new AesGcmSecretCipher(config.masterKey),
+    timeZone: config.readTimeZone,
     canWork: canRefresh,
     batchUrl: (id) => aiAgentResourceUrl("run-batches", id, config.readPublicBaseUrl()),
     taskUrl: (id) => aiAgentResourceUrl("case-suites", id, config.readPublicBaseUrl()),
   },
   logger,
+  {
+    requestConcurrency: aiAgentRequestLanes(
+      resources.cpuCapacity,
+      Math.max(1, Math.min(8, config.databasePoolMax - 1)),
+    ),
+  },
 );
 const platformOperationsRepository = new PostgresPlatformOperationsRepository(
   database,

@@ -1,11 +1,15 @@
 import {
+  AI_AGENT_MODEL_PREPARATION_PRIORITY_MS,
   hasNewAiAgentReply,
   normalizeProjectStructureName,
   type AiAgentBatch,
+  type AiAgentDeferredReport,
+  type AiAgentHttpReply,
   type AiAgentRepository,
   type AiAgentRequest,
   type AiAgentStoredSettings,
   type AiAgentTarget,
+  type AiAgentWork,
 } from "@autoforge/application";
 import {
   aiAgentActionSchema,
@@ -16,13 +20,11 @@ import {
 } from "@autoforge/contracts";
 import type { RunBatchStatus } from "@autoforge/domain";
 import type { AiSql, AiSqlBatch, AiSqlStatement } from "./ai-analysis-repository";
+import { aiAgentTurnReady } from "./ai-agent-turn-query";
 
 const runnable = "phase IN ('queued','action','waiting','callback')";
 const due = `${runnable} AND available_at<=? AND (lease_expires_at IS NULL OR lease_expires_at<=?)`;
-const conversationReady = `(candidate.phase<>'queued' OR candidate.session_id IS NULL OR NOT EXISTS (
-  SELECT 1 FROM ai_agent_requests previous WHERE previous.session_id=candidate.session_id
-  AND previous.turn_number<candidate.turn_number AND previous.phase IN ('queued','action')
-))`;
+const requestReady = `(candidate.phase='callback' OR ${aiAgentTurnReady})`;
 const sql = (text: string, ...values: AiSqlStatement["values"]): AiSqlStatement => ({
   text,
   values,
@@ -111,8 +113,10 @@ export class SqlAiAgentRepository implements AiAgentRepository {
       ...sessionStatements,
       sql(
         `INSERT INTO ai_agent_requests(id,actor_id,username,content,request_key,webhook_url,webhook_mappings_json,phase,available_at,
-          created_at,updated_at,session_id,turn_number,new_session)
-         SELECT ?,?,?,?,?,settings.webhook_url,settings.webhook_mappings_json,'queued',?,?,?,sessions.id,sessions.last_turn,?
+          created_at,updated_at,session_id,turn_number,new_session,http_reply_deadline_at,actor_request_number)
+         SELECT ?,?,?,?,?,settings.webhook_url,settings.webhook_mappings_json,'queued',?,?,?,sessions.id,sessions.last_turn,?,?,
+           COALESCE((SELECT MAX(actor_request_number) FROM ai_agent_requests
+             WHERE actor_id=sessions.actor_id AND actor_request_number IS NOT NULL),0)+1
          FROM ai_agent_settings settings CROSS JOIN ai_agent_sessions sessions
          WHERE settings.id='default' AND sessions.actor_id=? AND sessions.active=1 AND ${mayEnqueue}
          RETURNING *`,
@@ -125,6 +129,7 @@ export class SqlAiAgentRepository implements AiAgentRepository {
         input.receivedAt,
         input.receivedAt,
         Number(input.newSession),
+        input.httpReplyDeadlineAt ?? null,
         input.actorId,
         ...gate,
       ),
@@ -143,6 +148,50 @@ export class SqlAiAgentRepository implements AiAgentRepository {
   async get(id: string) {
     const [row] = await this.query(sql("SELECT * FROM ai_agent_requests WHERE id=?", id));
     return row ? mapRequest(row) : null;
+  }
+
+  async readyHttpReplies(ids: readonly string[]): Promise<AiAgentHttpReply[]> {
+    if (!ids.length) return [];
+    const rows = await this.query(
+      sql(
+        `SELECT id,actor_id,result_json,http_reply_delivered_at FROM ai_agent_requests
+         WHERE id IN (${ids.map(() => "?").join(",")}) AND result_json IS NOT NULL
+         AND (http_reply_delivered_at IS NOT NULL OR (
+           http_reply_deadline_at IS NOT NULL AND phase='callback'
+           AND callback_attempts=0 AND lease_token IS NULL
+         ))`,
+        ...ids,
+      ),
+    );
+    return rows.map((row) => ({
+      id: String(row.id),
+      actorId: String(row.actor_id),
+      result: aiAgentResultSchema.parse(JSON.parse(String(row.result_json))),
+      httpReplyDeliveredAt: nullableText(row.http_reply_delivered_at),
+    }));
+  }
+
+  async completeHttpReply(id: string, now: string): Promise<boolean> {
+    // Evaluate the deadline when the update reaches the database, including after connection waits.
+    const databaseNow =
+      this.dialect === "postgres"
+        ? `to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
+        : "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+    const lock = this.dialect === "postgres" ? " FOR UPDATE SKIP LOCKED" : "";
+    const rows = await this.query(
+      sql(
+        `UPDATE ai_agent_requests SET phase='delivered',http_reply_delivered_at=?,updated_at=?
+         WHERE id=(SELECT id FROM ai_agent_requests WHERE id=?${lock})
+         AND phase='callback' AND result_json IS NOT NULL AND lease_token IS NULL
+         AND callback_attempts=0 AND http_reply_deadline_at>? AND http_reply_deadline_at>${databaseNow}
+         RETURNING id`,
+        now,
+        now,
+        id,
+        now,
+      ),
+    );
+    return rows.length > 0;
   }
 
   async listHistory(input: Parameters<AiAgentRepository["listHistory"]>[0]) {
@@ -192,14 +241,28 @@ export class SqlAiAgentRepository implements AiAgentRepository {
     );
   }
 
-  async claim({ leaseToken, now, expiresAt }: Parameters<AiAgentRepository["claim"]>[0]) {
+  async claim({
+    leaseToken,
+    now,
+    expiresAt,
+    lane,
+    createdBefore,
+  }: Parameters<AiAgentRepository["claim"]>[0]) {
+    const laneFilter =
+      lane === "request"
+        ? " AND candidate.phase<>'callback'"
+        : lane === "callback"
+          ? " AND candidate.phase='callback'"
+          : "";
+    const ageFilter = createdBefore === undefined ? "" : " AND candidate.created_at<=?";
+    const claimable = `${due} AND ${requestReady}${laneFilter}${ageFilter}`;
+    const claimTimes = createdBefore === undefined ? [now, now] : [now, now, createdBefore];
     if (
       !(
         await this.query(
           sql(
-            `SELECT 1 FROM ai_agent_requests candidate WHERE ${due} AND ${conversationReady} LIMIT 1`,
-            now,
-            now,
+            `SELECT 1 FROM ai_agent_requests candidate WHERE ${claimable} LIMIT 1`,
+            ...claimTimes,
           ),
         )
       ).length
@@ -208,14 +271,15 @@ export class SqlAiAgentRepository implements AiAgentRepository {
     const lock = this.dialect === "postgres" ? "FOR UPDATE SKIP LOCKED" : "";
     const [rows] = await this.write([
       sql(
-        `UPDATE ai_agent_requests SET lease_token=?,lease_expires_at=?
-       WHERE id=(SELECT candidate.id FROM ai_agent_requests candidate WHERE ${due} AND ${conversationReady}
+        `UPDATE ai_agent_requests SET lease_token=?,lease_expires_at=?,
+         model_priority_until=CASE WHEN phase='queued' THEN ? ELSE NULL END
+       WHERE id=(SELECT candidate.id FROM ai_agent_requests candidate WHERE ${claimable}
          ORDER BY available_at,candidate.id LIMIT 1 ${lock})
        AND ${due} RETURNING *`,
         leaseToken,
         expiresAt,
-        now,
-        now,
+        new Date(Date.parse(now) + AI_AGENT_MODEL_PREPARATION_PRIORITY_MS).toISOString(),
+        ...claimTimes,
         now,
         now,
       ),
@@ -230,7 +294,10 @@ export class SqlAiAgentRepository implements AiAgentRepository {
     now: string,
   ) {
     const updated = { ...work, ...next };
+    const availableAt = next.availableAt ?? now;
+    const replyDeadline = next.phase === "callback" ? work.httpReplyDeadlineAt : null;
     const changes = await this.write([
+      ...(next.scheduledReport ? this.deferReport(work, next.scheduledReport, now) : []),
       ...(work.sessionId && hasNewAiAgentReply(work, next)
         ? [
             sql(
@@ -245,7 +312,7 @@ export class SqlAiAgentRepository implements AiAgentRepository {
         : []),
       sql(
         `UPDATE ai_agent_requests SET phase=?,action_json=?,result_json=?,batch_id=?,model_failures=?,
-       callback_attempts=?,error_summary=?,available_at=?,updated_at=?,lease_token=NULL,lease_expires_at=NULL
+       callback_attempts=?,error_summary=?,available_at=?,updated_at=?,lease_token=NULL,lease_expires_at=NULL,model_priority_until=NULL
        WHERE id=? AND phase=? AND lease_token=? RETURNING id`,
         updated.phase,
         updated.action ? JSON.stringify(updated.action) : null,
@@ -254,7 +321,7 @@ export class SqlAiAgentRepository implements AiAgentRepository {
         updated.modelFailures,
         updated.callbackAttempts,
         updated.errorSummary,
-        next.availableAt ?? now,
+        replyDeadline && replyDeadline > availableAt ? replyDeadline : availableAt,
         now,
         work.id,
         work.phase,
@@ -361,21 +428,50 @@ export class SqlAiAgentRepository implements AiAgentRepository {
       : `(${table}.policy_json::jsonb ->> 'projectVersionId')`;
   }
 
-  private wakeup(id: string, createdAt: string) {
+  private deferReport(work: AiAgentWork, report: AiAgentDeferredReport, now: string) {
+    // Holding the source row prevents an expired claim from inserting a second occurrence.
+    const lock =
+      this.dialect === "postgres"
+        ? [sql("SELECT id FROM ai_agent_requests WHERE id=? FOR NO KEY UPDATE", work.id)]
+        : [];
+    return [
+      ...lock,
+      sql(
+        `INSERT INTO ai_agent_requests(id,actor_id,username,content,webhook_url,webhook_mappings_json,phase,
+          action_json,batch_id,available_at,created_at,updated_at,report_schedule_id,report_scheduled_for)
+         SELECT ?,actor_id,username,?,webhook_url,webhook_mappings_json,'action',?,?,?,?,?,COALESCE(report_schedule_id,id),?
+         FROM ai_agent_requests WHERE id=? AND phase=? AND lease_token=?`,
+        report.id,
+        report.content,
+        JSON.stringify(report.action),
+        report.action.targetId,
+        report.scheduledFor,
+        now,
+        now,
+        report.scheduledFor,
+        work.id,
+        work.phase,
+        work.leaseToken,
+      ),
+      this.wakeup(report.id, now, report.scheduledFor),
+    ];
+  }
+
+  private wakeup(id: string, createdAt: string, availableAt = createdAt) {
     const kind = "ai-agent-wakeup";
     const deduplicationKey = `ai-agent:${id}`;
     const payload = { requestId: id };
     if (this.dialect === "sqlite")
       return sql(
         `INSERT INTO queue_jobs(message_id,run_id,attempt,schema_version,kind,payload_json,priority,deduplication_key,status,available_at,created_at,updated_at)
-       SELECT ?,?,1,1,?,?,-100,?,'available',?,?,? WHERE EXISTS(SELECT 1 FROM ai_agent_requests WHERE id=?)
+       SELECT ?,?,1,1,?,?,-90,?,'available',?,?,? WHERE EXISTS(SELECT 1 FROM ai_agent_requests WHERE id=?)
        ON CONFLICT(deduplication_key) DO NOTHING RETURNING message_id`,
         id,
         id,
         kind,
         JSON.stringify(payload),
         deduplicationKey,
-        createdAt,
+        availableAt,
         createdAt,
         createdAt,
         id,
@@ -392,14 +488,14 @@ export class SqlAiAgentRepository implements AiAgentRepository {
         runId: id,
         attempt: 1,
         createdAt,
-        priority: -100,
+        priority: -90,
         deduplicationKey,
         kind,
         payload,
       }),
       deduplicationKey,
       createdAt,
-      createdAt,
+      availableAt,
       id,
     );
   }
@@ -477,6 +573,10 @@ function mapRequest(row: Record<string, unknown>): AiAgentRequest {
     requestKey: nullableText(row.request_key),
     webhookUrl: String(row.webhook_url),
     webhookMappings: readWebhookMappings(row.webhook_mappings_json),
+    httpReplyDeadlineAt: nullableText(row.http_reply_deadline_at),
+    httpReplyDeliveredAt: nullableText(row.http_reply_delivered_at),
+    reportScheduleId: nullableText(row.report_schedule_id),
+    reportScheduledFor: nullableText(row.report_scheduled_for),
     phase: aiAgentRequestPhaseSchema.parse(row.phase),
     action:
       row.action_json === null

@@ -1,9 +1,4 @@
-import {
-  DomainError,
-  hasPermission,
-  isDomainError,
-  type AuthenticatedIdentity,
-} from "@autoforge/domain";
+import { DomainError, isDomainError, type AuthenticatedIdentity } from "@autoforge/domain";
 import {
   AI_AGENT_DEFAULT_WEBHOOK_MAPPINGS,
   aiAgentTools,
@@ -14,17 +9,24 @@ import {
   runtimeDiagnosticContext,
 } from "@autoforge/contracts/runtime-diagnostics";
 import {
+  AI_AGENT_MODEL_RETRY_MS,
   hasNewAiAgentReply,
   type AiAgentCallback,
+  type AiAgentClaimLane,
   type AiAgentRepository,
   type AiAgentTransition,
   type AiAgentWork,
 } from "./ai-agent-ports";
 import { aiAgentTextTokens, type AiAgentConversations } from "./ai-agent-conversations";
 import { aiAgentReply, type AiAgentOperations } from "./ai-agent-operations";
+import { formatAiAgentReportTime } from "./ai-agent-report-time";
 import { aiAgentInstructions } from "./ai-agent-tools";
-import { canRepresent } from "./ai-agent";
-import { AI_KEY_PURPOSE, resolveAiActor } from "./ai-analysis";
+import {
+  aiAgentAuthorizationRevoked,
+  authorizedAiAgentReply,
+  resolveAiAgentActor,
+} from "./ai-agent-access";
+import { AI_KEY_PURPOSE } from "./ai-analysis";
 import {
   isAiModelRequestError,
   type AiAnalysisRepository,
@@ -33,9 +35,7 @@ import {
 import type { Clock, IdentityAccessRepository, IdGenerator, SecretCipherPort } from "./ports";
 
 const callbackRetriesMs = [10_000, 30_000, 120_000, 600_000, 1_800_000];
-const revokedMessage = "该请求的代理授权或项目权限已变更，请核对账号权限后重新提交。";
-const toolBudget =
-  aiAgentTextTokens(JSON.stringify(aiAgentTools)) + aiAgentTextTokens(aiAgentInstructions);
+const toolTokens = aiAgentTextTokens(JSON.stringify(aiAgentTools));
 
 export class AiAgentWorker {
   constructor(
@@ -53,20 +53,30 @@ export class AiAgentWorker {
       callback: AiAgentCallback;
       clock: Clock;
       ids: IdGenerator;
+      timeZone(): string;
       canWork(): boolean;
       reportFailure(error: unknown, requestId: string): void;
     },
   ) {}
 
-  async processNext(signal: AbortSignal): Promise<boolean> {
-    if (signal.aborted || !this.dependencies.canWork()) return false;
+  async processNext(
+    signal: AbortSignal,
+    lane: AiAgentClaimLane,
+    minimumAgeMs: number,
+  ): Promise<{ retryAfterMs?: number; callbackReady: boolean } | null> {
+    if (signal.aborted || !this.dependencies.canWork()) return null;
     const { requests, ids, clock } = this.dependencies;
+    const now = clock.now();
     const work = await requests.claim({
       leaseToken: ids.next(),
-      now: clock.now().toISOString(),
+      now: now.toISOString(),
       expiresAt: this.after(360_000),
+      lane,
+      ...(minimumAgeMs > 0
+        ? { createdBefore: new Date(now.getTime() - minimumAgeMs).toISOString() }
+        : {}),
     });
-    if (!work) return false;
+    if (!work) return null;
     let next: AiAgentTransition;
     try {
       next = await this.process(work, signal);
@@ -88,17 +98,27 @@ export class AiAgentWorker {
         next = aiAgentReply("助手处理请求时遇到平台错误。请凭请求标识核对执行记录后重试。");
       }
     }
-    if (await requests.transition(work, next, clock.now().toISOString())) {
-      if (hasNewAiAgentReply(work, next)) await this.dependencies.conversations.warm(work);
-    }
-    return true;
+    const committedAt = clock.now().toISOString();
+    const committed = await requests.transition(work, next, committedAt);
+    if (committed && hasNewAiAgentReply(work, next))
+      await this.dependencies.conversations.warm(work);
+    return {
+      callbackReady:
+        committed &&
+        work.phase !== "callback" &&
+        next.phase === "callback" &&
+        (!work.httpReplyDeadlineAt || work.httpReplyDeadlineAt <= committedAt),
+      ...(next.availableAt
+        ? { retryAfterMs: Math.max(0, Date.parse(next.availableAt) - clock.now().getTime()) }
+        : {}),
+    };
   }
 
   private async process(work: AiAgentWork, signal: AbortSignal): Promise<AiAgentTransition> {
     signal.throwIfAborted();
-    const actor = await this.actor(work);
+    const actor = await resolveAiAgentActor(this.dependencies, work.actorId);
     if (work.phase === "callback") return this.deliver(work, actor, signal);
-    if (!actor) return aiAgentReply(revokedMessage);
+    if (!actor) return aiAgentReply(aiAgentAuthorizationRevoked);
     const { operations } = this.dependencies;
     switch (work.phase) {
       case "queued": {
@@ -110,7 +130,7 @@ export class AiAgentWorker {
       case "action":
         return operations.apply(work, actor);
       case "waiting":
-        return operations.monitor(work, actor);
+        return operations.acknowledgeRecordedExecution(work, actor);
       default:
         throw new Error(`助手请求 ${work.id} 的处理阶段无效。`);
     }
@@ -121,11 +141,18 @@ export class AiAgentWorker {
     requester: AuthenticatedIdentity,
     signal: AbortSignal,
   ): Promise<AiAgentTransition> {
-    const { models, model, ids, clock, cipher, operations, conversations } = this.dependencies;
+    const { models, model, ids, clock, cipher, operations, conversations, timeZone } =
+      this.dependencies;
     const settings = await models.configuration();
     const configuration = settings.configuration;
     if (!configuration) return aiAgentReply("平台尚未配置助手使用的大模型，请联系管理员。");
-    const minimumTokens = toolBudget + aiAgentTextTokens(work.content) + configuration.outputTokens;
+    const zone = timeZone();
+    const instructions = `${aiAgentInstructions}\n本轮提交时间 ${formatAiAgentReportTime(new Date(work.createdAt), zone)}。`;
+    const minimumTokens =
+      toolTokens +
+      aiAgentTextTokens(instructions) +
+      aiAgentTextTokens(work.content) +
+      configuration.outputTokens;
     const budget = Math.min(configuration.contextTokens, configuration.tokensPerMinute);
     if (minimumTokens > budget)
       return aiAgentReply(
@@ -133,6 +160,8 @@ export class AiAgentWorker {
       );
     const history = await conversations.messages(work, requester, budget - minimumTokens);
     signal.throwIfAborted();
+    if (!this.dependencies.canWork())
+      return { phase: "queued", availableAt: this.after(AI_AGENT_MODEL_RETRY_MS) };
     const token = ids.next();
     if (
       !(await models.reserveModel({
@@ -142,9 +171,10 @@ export class AiAgentWorker {
         expiresAt: this.after(configuration.timeoutSeconds * 1000 + 15_000),
         tokens: minimumTokens + history.tokens,
         configuration,
+        assistant: { requestId: work.id, leaseToken: work.leaseToken },
       }))
     )
-      return { phase: "queued", availableAt: this.after(5_000) };
+      return { phase: "queued", availableAt: this.after(AI_AGENT_MODEL_RETRY_MS) };
     const timeout = AbortSignal.timeout(configuration.timeoutSeconds * 1000);
     let reply: Awaited<ReturnType<AiModelGatewayPort["complete"]>>;
     try {
@@ -152,7 +182,7 @@ export class AiAgentWorker {
         configuration,
         apiKey: settings.encryptedKey ? cipher.decrypt(settings.encryptedKey, AI_KEY_PURPOSE) : "",
         messages: [
-          { role: "system", content: aiAgentInstructions },
+          { role: "system", content: instructions },
           ...history.messages,
           { role: "user", content: work.content },
         ],
@@ -183,17 +213,8 @@ export class AiAgentWorker {
     }
     const call = readAiAgentToolCall(reply);
     if (!call) return aiAgentReply("未能识别有效的助手操作，请明确目标和要执行的操作后重试。");
-    const actor = await this.actor(work);
-    return actor ? operations.plan(actor, call) : aiAgentReply(revokedMessage);
-  }
-
-  private async actor(work: AiAgentWork): Promise<AuthenticatedIdentity | null> {
-    const { requests, identities, clock } = this.dependencies;
-    const [settings, actor] = await Promise.all([
-      requests.settings(),
-      resolveAiActor(identities, work.actorId),
-    ]);
-    return actor && canRepresent(settings, actor.user, clock.now()) ? actor : null;
+    const actor = await resolveAiAgentActor(this.dependencies, work.actorId);
+    return actor ? operations.plan(actor, call, zone) : aiAgentReply(aiAgentAuthorizationRevoked);
   }
 
   private async deliver(
@@ -203,13 +224,8 @@ export class AiAgentWorker {
   ): Promise<AiAgentTransition> {
     if (!work.result)
       throw new DomainError("AI_AGENT_RESULT_UNAVAILABLE", "助手请求结果暂不可用。");
-    const mayDisclose =
-      actor &&
-      work.result.access.every(({ projectId, permission }) =>
-        hasPermission(actor, permission, projectId),
-      );
-    const result = mayDisclose ? work.result : { content: revokedMessage, access: [] };
-    const reply = { username: work.username, msg: result.content };
+    const result = authorizedAiAgentReply(work.result, actor);
+    const reply = { username: work.username, message: result.content };
     const mappings = work.webhookMappings.length
       ? work.webhookMappings
       : AI_AGENT_DEFAULT_WEBHOOK_MAPPINGS;

@@ -8,23 +8,39 @@ import {
   type AiAgentHistoryPage,
   type AiAgentSettings,
 } from "@autoforge/contracts";
-import { DomainError, type User } from "@autoforge/domain";
-import type { AiAgentKeys, AiAgentRepository, AiAgentStoredSettings } from "./ai-agent-ports";
+import { DomainError } from "@autoforge/domain";
+import { authorizedAiAgentReply, canRepresent, resolveAiAgentActor } from "./ai-agent-access";
+import { AiAgentHttpReplies, readBeforeAbort } from "./ai-agent-http-replies";
+import type {
+  AiAgentHttpReply,
+  AiAgentKeys,
+  AiAgentRepository,
+  AiAgentRequest,
+  AiAgentStoredSettings,
+} from "./ai-agent-ports";
 import type { AiAnalysisRepository } from "./ai-analysis-ports";
 import { normalizeIdentityUsername } from "./manage-identity-access";
 import type { Clock, IdentityAccessRepository, IdGenerator } from "./ports";
 
 export class AiAgentService {
+  private readonly httpReplies: AiAgentHttpReplies;
+
   constructor(
     private readonly dependencies: {
       requests: AiAgentRepository;
-      identities: Pick<IdentityAccessRepository, "findUserByUsername">;
+      identities: IdentityAccessRepository;
       models: Pick<AiAnalysisRepository, "configuration">;
       keys: AiAgentKeys;
       clock: Clock;
       ids: IdGenerator;
+      reportHttpReplyFailure(error: unknown, requestId?: string): void;
+      wakeWorker(): void;
     },
-  ) {}
+  ) {
+    this.httpReplies = new AiAgentHttpReplies(dependencies.requests, (error) =>
+      dependencies.reportHttpReplyFailure(error),
+    );
+  }
 
   async settings(): Promise<AiAgentSettings> {
     return this.settingsView(await this.dependencies.requests.settings());
@@ -64,9 +80,16 @@ export class AiAgentService {
         username: record.username,
         sessionId: record.sessionId,
         turnNumber: record.turnNumber,
+        ...(record.reportScheduleId && record.reportScheduledFor
+          ? {
+              reportScheduleId: record.reportScheduleId,
+              reportScheduledFor: record.reportScheduledFor,
+            }
+          : {}),
         content: record.content,
         reply: record.result?.content ?? null,
         phase: record.phase,
+        ...delivery(record),
         callbackAttempts: record.callbackAttempts,
         error: record.errorSummary,
         createdAt: record.createdAt,
@@ -78,7 +101,11 @@ export class AiAgentService {
     };
   }
 
-  async accept(secret: string, input: unknown, requestKey?: string) {
+  async submit(
+    secret: string,
+    input: unknown,
+    options: { requestKey: string | null; replyDeadline: Date; signal: AbortSignal },
+  ) {
     const settings = await this.authenticate(secret);
     const submission = aiAgentSubmissionSchema.parse(input);
     const { username, content, newSession } = submission;
@@ -90,9 +117,11 @@ export class AiAgentService {
       ...submission,
       id: ids.next(),
       actorId: credential.user.id,
-      requestKey: requestKey === undefined ? null : aiAgentRequestKeySchema.parse(requestKey),
+      requestKey:
+        options.requestKey === null ? null : aiAgentRequestKeySchema.parse(options.requestKey),
       settingsRevision: settings.revision,
       receivedAt: clock.now().toISOString(),
+      httpReplyDeadlineAt: options.replyDeadline.toISOString(),
     });
     if (!received)
       throw new DomainError("AI_AGENT_SETTINGS_CONFLICT", "接入配置已更新，请重新发送请求。");
@@ -102,13 +131,65 @@ export class AiAgentService {
       received.newSession !== newSession
     )
       throw new DomainError("IDEMPOTENCY_CONFLICT", "同一请求标识已用于其他内容。");
+    if (received.phase === "queued") this.dependencies.wakeWorker();
+    const receipt = { requestId: received.id, sessionId: received.sessionId, username, content };
+    try {
+      const message = await this.directReply(received, options.signal);
+      if (message !== null) return { status: 200, body: { ...receipt, message } };
+    } catch (error) {
+      this.dependencies.reportHttpReplyFailure(error, received.id);
+      if (!options.signal.aborted) {
+        await new Promise<void>((finish) =>
+          options.signal.addEventListener("abort", () => finish(), { once: true }),
+        );
+      }
+    }
     return {
-      requestId: received.id,
-      sessionId: received.sessionId,
-      username,
-      content,
-      message: `${username} 的请求已收到，正在处理中。`,
+      status: 202,
+      body: {
+        ...receipt,
+        message: acceptedMessage(received),
+      },
     };
+  }
+
+  private async directReply(request: AiAgentRequest, signal: AbortSignal): Promise<string | null> {
+    if (signal.aborted) return null;
+    const { clock, requests } = this.dependencies;
+    if (request.httpReplyDeliveredAt && request.result)
+      return this.authorizedMessage({ ...request, result: request.result }, signal);
+    const deadline = request.httpReplyDeadlineAt;
+    if (!deadline || request.phase === "delivered" || request.phase === "delivery_failed")
+      return null;
+    const remaining = Date.parse(deadline) - clock.now().getTime();
+    if (remaining <= 0) return null;
+    const replySignal = AbortSignal.any([signal, AbortSignal.timeout(remaining)]);
+    while (!replySignal.aborted) {
+      const reply = await this.httpReplies.wait(request.id, replySignal);
+      if (!reply) break;
+      const message = await this.authorizedMessage(reply, replySignal);
+      if (message === null) break;
+      if (reply.httpReplyDeliveredAt) return message;
+
+      // Keep the outcome of a delivery write if the HTTP wait expires during it.
+      if (await requests.completeHttpReply(request.id, clock.now().toISOString())) return message;
+    }
+
+    // A replay may have joined the first connection shortly before its deadline.
+    const concurrent = await readBeforeAbort(() => requests.readyHttpReplies([request.id]), signal);
+    const delivered = concurrent?.find((reply) => reply.httpReplyDeliveredAt);
+    return delivered ? this.authorizedMessage(delivered, signal) : null;
+  }
+
+  private async authorizedMessage(
+    reply: AiAgentHttpReply,
+    signal: AbortSignal,
+  ): Promise<string | null> {
+    const actor = await readBeforeAbort(
+      () => resolveAiAgentActor(this.dependencies, reply.actorId),
+      signal,
+    );
+    return signal.aborted ? null : authorizedAiAgentReply(reply.result, actor).content;
   }
 
   async status(secret: string, id: string) {
@@ -119,10 +200,17 @@ export class AiAgentService {
       requestId: request.id,
       sessionId: request.sessionId,
       status: request.phase,
+      ...delivery(request),
       callbackAttempts: request.callbackAttempts,
       error: request.errorSummary,
       receivedAt: request.createdAt,
       updatedAt: request.updatedAt,
+      ...(request.reportScheduleId && request.reportScheduledFor
+        ? {
+            reportScheduleId: request.reportScheduleId,
+            reportScheduledFor: request.reportScheduledFor,
+          }
+        : {}),
     };
   }
 
@@ -157,13 +245,18 @@ function readHistoryCursor(value: string) {
   }
 }
 
-export function canRepresent(settings: AiAgentStoredSettings, user: User, now: Date) {
-  return (
-    settings.enabled &&
-    user.status === "active" &&
-    !user.forcePasswordChange &&
-    (!user.lockedUntil || user.lockedUntil <= now.toISOString())
-  );
+function delivery(request: AiAgentRequest) {
+  if (request.phase !== "delivered") return {};
+  return { deliveredVia: request.httpReplyDeliveredAt ? ("http" as const) : ("webhook" as const) };
+}
+
+function acceptedMessage(request: AiAgentRequest) {
+  const { phase, username } = request;
+  if (phase === "delivered" && !request.httpReplyDeliveredAt)
+    return `${username} 的请求已处理，结果已通过 Webhook 发送。`;
+  if (phase === "delivery_failed")
+    return `${username} 的请求已处理，Webhook 投递失败，请凭请求标识查询状态。`;
+  return `${username} 的请求已收到，平台仍在处理中，稍后会通过 Webhook 发送结果。`;
 }
 
 function settingsConflict() {

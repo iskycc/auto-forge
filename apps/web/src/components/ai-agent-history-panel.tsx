@@ -1,6 +1,6 @@
 "use client";
 
-import { Alert, Button, Flex, Form, Input, Table, Tag, Typography } from "antd";
+import { Alert, Button, Card, Flex, Form, Input, Table, Tag, Typography } from "antd";
 import { useEffect, useState } from "react";
 import {
   aiAgentHistoryPageSchema,
@@ -9,7 +9,6 @@ import {
 } from "@autoforge/contracts";
 import { readApiError } from "@/lib/client-api";
 import { formatPlatformDateTime } from "@/lib/platform-date-time";
-import { ActionDialog } from "./action-dialog";
 
 type RecordItem = AiAgentHistoryPage["items"][number];
 type HistoryFilter = { username: string; cursors: string[] };
@@ -18,13 +17,13 @@ type HistoryLoad = { filter: HistoryFilter } & ({ page: AiAgentHistoryPage } | {
 const phases: Record<AiAgentRequestPhase, { label: string; color: string }> = {
   queued: { label: "已排队", color: "default" },
   action: { label: "处理中", color: "processing" },
-  waiting: { label: "等待执行", color: "processing" },
-  callback: { label: "待回调", color: "warning" },
+  waiting: { label: "待确认指令", color: "processing" },
+  callback: { label: "待返回", color: "warning" },
   delivered: { label: "已回调", color: "success" },
   delivery_failed: { label: "回调失败", color: "error" },
 };
 
-export function AiAgentHistoryDialog({ onClose }: { onClose(): void }) {
+export function AiAgentHistoryPanel() {
   const [filter, setFilter] = useState<HistoryFilter>({ username: "", cursors: [] });
   const [loaded, setLoaded] = useState<HistoryLoad>();
   const [expandedId, setExpandedId] = useState<string>();
@@ -62,34 +61,7 @@ export function AiAgentHistoryDialog({ onClose }: { onClose(): void }) {
   const error = current && "error" in current ? current.error : undefined;
 
   return (
-    <ActionDialog
-      open
-      title="异步助手调用记录"
-      onClose={onClose}
-      className="w-[min(1040px,calc(100vw-3rem))]"
-      footer={
-        <Flex justify="space-between" align="center" wrap gap="small" className="w-full">
-          <Flex gap="small" align="center">
-            <Button
-              disabled={!current || !filter.cursors.length}
-              onClick={() => setFilter({ ...filter, cursors: filter.cursors.slice(0, -1) })}
-            >
-              上一页
-            </Button>
-            <Typography.Text type="secondary">第 {filter.cursors.length + 1} 页</Typography.Text>
-            <Button
-              disabled={!nextCursor}
-              onClick={() =>
-                nextCursor && setFilter({ ...filter, cursors: [...filter.cursors, nextCursor] })
-              }
-            >
-              下一页
-            </Button>
-          </Flex>
-          <Button onClick={onClose}>关闭</Button>
-        </Flex>
-      }
-    >
+    <Card title="调用记录" role="region" aria-label="调用记录" className="min-w-0">
       <Flex vertical gap="middle" className="min-w-0">
         <Flex justify="space-between" align="center" wrap gap="small">
           <Form<{ username?: string }>
@@ -103,7 +75,7 @@ export function AiAgentHistoryDialog({ onClose }: { onClose(): void }) {
                 aria-label="调用者用户名"
                 placeholder="输入完整用户名"
                 maxLength={256}
-                className="w-64"
+                className="w-56 min-w-0"
               />
             </Form.Item>
             <Button htmlType="submit" type="primary">
@@ -117,6 +89,7 @@ export function AiAgentHistoryDialog({ onClose }: { onClose(): void }) {
         {error ? <Alert type="error" showIcon title={error} /> : null}
         <Table<RecordItem>
           rowKey="id"
+          size="small"
           dataSource={page?.items ?? []}
           loading={!current}
           pagination={false}
@@ -130,9 +103,9 @@ export function AiAgentHistoryDialog({ onClose }: { onClose(): void }) {
           columns={[
             {
               title: "调用时间",
-              width: 180,
+              width: 156,
               render: (_, record) => (
-                <time dateTime={record.createdAt} title={record.createdAt}>
+                <time className="tabular-nums" dateTime={record.createdAt} title={record.createdAt}>
                   {formatPlatformDateTime(record.createdAt)}
                 </time>
               ),
@@ -141,17 +114,23 @@ export function AiAgentHistoryDialog({ onClose }: { onClose(): void }) {
             { title: "请求内容", dataIndex: "content", ellipsis: true },
             {
               title: "状态",
-              width: 108,
-              render: (_, record) => (
-                <Tag color={phases[record.phase].color}>{phases[record.phase].label}</Tag>
-              ),
+              width: 100,
+              render: (_, record) => {
+                const status = callStatus(record);
+                return (
+                  <Tag className="!me-0" color={status.color}>
+                    {status.label}
+                  </Tag>
+                );
+              },
             },
             {
               title: "操作",
-              width: 102,
+              width: 88,
               align: "center",
               render: (_, record) => (
                 <Button
+                  size="small"
                   aria-expanded={expandedId === record.id}
                   onClick={() => setExpandedId(expandedId === record.id ? undefined : record.id)}
                 >
@@ -161,9 +140,33 @@ export function AiAgentHistoryDialog({ onClose }: { onClose(): void }) {
             },
           ]}
         />
+        <Flex justify="end" align="center" gap="small" wrap>
+          <Button
+            disabled={!current || !filter.cursors.length}
+            onClick={() => setFilter({ ...filter, cursors: filter.cursors.slice(0, -1) })}
+          >
+            上一页
+          </Button>
+          <Typography.Text type="secondary">第 {filter.cursors.length + 1} 页</Typography.Text>
+          <Button
+            disabled={!nextCursor}
+            onClick={() =>
+              nextCursor && setFilter({ ...filter, cursors: [...filter.cursors, nextCursor] })
+            }
+          >
+            下一页
+          </Button>
+        </Flex>
       </Flex>
-    </ActionDialog>
+    </Card>
   );
+}
+
+function callStatus(record: RecordItem) {
+  if (record.deliveredVia === "http") return { label: "已直接返回", color: "success" };
+  if (record.reportScheduledFor && record.phase === "action")
+    return { label: "待定时汇报", color: "blue" };
+  return phases[record.phase];
 }
 
 function CallDetails({ record }: { record: RecordItem }) {
@@ -179,10 +182,21 @@ function CallDetails({ record }: { record: RecordItem }) {
             {record.turnNumber} 轮
           </Typography.Text>
         ) : null}
+        {record.reportScheduledFor ? (
+          <Typography.Text type="secondary">
+            计划汇报时间{" "}
+            <time dateTime={record.reportScheduledFor} title={record.reportScheduledFor}>
+              {formatPlatformDateTime(record.reportScheduledFor)}
+            </time>
+          </Typography.Text>
+        ) : null}
         <Typography.Text type="secondary">回调尝试 {record.callbackAttempts} 次</Typography.Text>
       </Flex>
       <div className="grid min-w-0 grid-cols-2 gap-3">
-        <CallText title="请求原文" text={record.content} />
+        <CallText
+          title={record.reportScheduledFor ? "汇报计划" : "请求原文"}
+          text={record.content}
+        />
         <CallText title="助手回复" text={record.reply ?? "正在处理，暂未生成回复。"} />
       </div>
       {record.error ? <Alert type="warning" showIcon title={record.error} /> : null}

@@ -17,21 +17,29 @@ import {
 } from "@autoforge/domain";
 import type {
   AiAgentBatch,
+  AiAgentDeferredReport,
   AiAgentRepository,
   AiAgentTarget,
   AiAgentTask,
   AiAgentTransition,
   AiAgentWork,
 } from "./ai-agent-ports";
+import {
+  firstAiAgentReportTime,
+  formatAiAgentReportTime,
+  nextAiAgentReportTime,
+} from "./ai-agent-report-time";
 import type { RunBatchControlService } from "./run-batch-control";
-import type { Clock, IdentityAccessRepository, RunBatchRepository } from "./ports";
+import type { Clock, IdGenerator, IdentityAccessRepository, RunBatchRepository } from "./ports";
 import type { RunBatchSchedulingService } from "./schedule-run-batches";
 import { securityAuditDetails } from "./security-audit";
 
 type AgentPermission = AiAgentResult["access"][number]["permission"];
 type Selection = { project: string | null; version: string | null };
+type ExecutionAction = Extract<AiAgentAction, { action: "start" | "pause" | "resume" | "stop" }>;
+type ScheduleReportAction = Extract<AiAgentAction, { action: "schedule_report" }>;
+type ReportAction = AiAgentDeferredReport["action"];
 const listLimit = 15;
-const awaitingBatchDelayMs = 15_000;
 
 const statusLabels: Record<RunBatchStatus, string> = {
   queued: "已排队",
@@ -52,12 +60,17 @@ export class AiAgentOperations {
       control: Pick<RunBatchControlService, "changeBatchScheduling" | "terminateBatch">;
       identities: Pick<IdentityAccessRepository, "appendAudit">;
       clock: Clock;
+      ids: IdGenerator;
       batchUrl(id: string): string;
       taskUrl(id: string): string;
     },
   ) {}
 
-  async plan(actor: AuthenticatedIdentity, call: AiAgentToolCall): Promise<AiAgentTransition> {
+  async plan(
+    actor: AuthenticatedIdentity,
+    call: AiAgentToolCall,
+    timeZone: string,
+  ): Promise<AiAgentTransition> {
     switch (call.name) {
       case "list_projects":
         return this.listProjects(actor, call.args.query);
@@ -69,14 +82,17 @@ export class AiAgentOperations {
         return this.planStart(actor, call.args);
       case "control_execution":
         return this.planControl(actor, call.args);
+      case "schedule_progress_report":
+        return this.planReport(actor, call.args, timeZone);
       case "request_clarification":
         return aiAgentReply(
           {
             missing_target:
               "请提供页面上的任务名和版本号，或给出执行批次编号（如 #123）。同名版本跨项目时，请一并注明项目名。",
+            missing_report_time: "请指定汇报的时间或间隔，例如明早七点半或每隔三十分钟。",
             multiple_actions: "请将这些操作分别发送，每条请求执行一项操作。",
             unsupported:
-              "助手支持查询项目、用例任务和执行结果，以及发起、暂停、继续和停止用例执行。",
+              "助手支持查询项目、用例任务和执行结果，发起、暂停、继续和停止执行，以及定时汇报批次进展。",
           }[call.args.reason],
         );
     }
@@ -101,6 +117,8 @@ export class AiAgentOperations {
     const action = requiredAction(work);
     const permission = actionPermission(action);
     requireProject(actor, permission, action.projectId);
+    if (action.action === "schedule_report") return this.scheduleReport(action);
+    if (action.action === "report_progress") return this.reportProgress(work, action);
     if (action.action === "start") return this.start(work, actor, action);
     const batch = await this.dependencies.batches.getMetadata(action.targetId, [action.projectId]);
     if (!batch) throw new DomainError("RUN_BATCH_NOT_FOUND", "指定的执行批次不存在。");
@@ -113,7 +131,13 @@ export class AiAgentOperations {
         work.id,
       );
       await this.auditControl(work, actor, action, affected);
-      return this.waitForBatch(batch, action);
+      return this.acknowledgeExecution(
+        batch,
+        action,
+        isTerminalBatchStatus(batch.status) && !batch.terminationRequestedAt
+          ? "批次已结束。"
+          : "已提交终止指令。",
+      );
     }
     const changed = await this.dependencies.control.changeBatchScheduling(
       actor.user.id,
@@ -128,32 +152,25 @@ export class AiAgentOperations {
         ? "已停止新增调度，在途用例会继续执行。"
         : "已恢复调度。"
       : `批次当前无需${command}调度。`;
-    return {
-      ...aiAgentReply(
-        `${batch.suiteName} #${batch.sequenceNumber}。${message}\n${this.dependencies.batchUrl(batch.id)}`,
-        [action.projectId],
-        "run.cancel",
-      ),
-      batchId: batch.id,
-    };
+    return this.acknowledgeExecution(batch, action, message);
   }
 
-  async monitor(work: AiAgentWork, actor: AuthenticatedIdentity): Promise<AiAgentTransition> {
+  async acknowledgeRecordedExecution(
+    work: AiAgentWork,
+    actor: AuthenticatedIdentity,
+  ): Promise<AiAgentTransition> {
     const action = requiredAction(work);
-    const permission = actionPermission(action);
-    requireProject(actor, permission, action.projectId);
+    if (action.action !== "start" && action.action !== "stop")
+      throw new Error(`助手请求 ${work.id} 缺少已提交的发起或终止动作。`);
+    requireProject(actor, actionPermission(action), action.projectId);
     const batch = work.batchId
       ? await this.dependencies.batches.getMetadata(work.batchId, [action.projectId])
       : null;
     if (!batch) throw new DomainError("RUN_BATCH_NOT_FOUND", "执行批次已不存在。");
-    if (!isTerminalBatchStatus(batch.status))
-      return this.waitForBatch(batch, work.result ? undefined : action);
-    if (hasPermission(actor, "run.read", action.projectId))
-      return this.describeBatch(batch.id, action.projectId);
-    return aiAgentReply(
-      `${batch.suiteName} #${batch.sequenceNumber} ${statusLabels[batch.status]}。`,
-      [action.projectId],
-      permission,
+    return this.acknowledgeExecution(
+      batch,
+      action,
+      action.action === "start" ? "已发起执行。" : "已提交终止指令。",
     );
   }
 
@@ -282,6 +299,94 @@ export class AiAgentOperations {
     );
   }
 
+  private async planReport(
+    actor: AuthenticatedIdentity,
+    input: Extract<AiAgentToolCall, { name: "schedule_progress_report" }>["args"],
+    timeZone: string,
+  ) {
+    if (!input.batch && !input.task) return aiAgentReply("请提供要汇报的执行批次编号或任务名。");
+    const firstAt = firstAiAgentReportTime(input, this.dependencies.clock.now(), timeZone);
+    const matches = await this.selectExecutions(actor, input, "run.read", false);
+    if (!matches.length) return aiAgentReply("没有找到可查看的批次，请核对批次编号或项目和版本。");
+    return executionTarget(
+      matches,
+      (batch): ScheduleReportAction => ({
+        action: "schedule_report",
+        projectId: batch.projectId,
+        targetId: batch.id,
+        firstAt,
+        intervalMinutes: input.intervalMinutes,
+        timeZone,
+      }),
+      batchLabel,
+      "找到多个符合条件的执行批次。",
+    );
+  }
+
+  private async scheduleReport(action: ScheduleReportAction): Promise<AiAgentTransition> {
+    const batch = await this.loadBatchProgress(action.targetId, action.projectId);
+    if (Date.parse(action.firstAt) <= this.dependencies.clock.now().getTime())
+      throw new DomainError("AI_AGENT_REPORT_TIME_PASSED", "汇报时间已过，请指定一个未来时间。");
+    const time = formatAiAgentReportTime(new Date(action.firstAt), action.timeZone);
+    const schedule =
+      action.intervalMinutes === null
+        ? `已安排在 ${time} 汇报一次。`
+        : `将每隔 ${action.intervalMinutes} 分钟汇报，首次在 ${time}。批次结束后发送最后一次结果。`;
+    const report: ReportAction = {
+      action: "report_progress",
+      projectId: action.projectId,
+      targetId: batch.id,
+      intervalMinutes: action.intervalMinutes,
+      timeZone: action.timeZone,
+    };
+    return {
+      ...aiAgentReply(
+        `${batch.suiteName} #${batch.sequenceNumber}。${schedule}`,
+        [action.projectId],
+        "run.read",
+      ),
+      batchId: batch.id,
+      scheduledReport: this.deferReport(report, action.firstAt, batch.sequenceNumber),
+    };
+  }
+
+  private async reportProgress(
+    work: AiAgentWork,
+    action: ReportAction,
+  ): Promise<AiAgentTransition> {
+    if (!work.reportScheduleId || !work.reportScheduledFor)
+      throw new Error(`助手汇报 ${work.id} 缺少计划来源或计划时间。`);
+    const batch = await this.loadBatchProgress(action.targetId, action.projectId);
+    const now = this.dependencies.clock.now();
+    const reply = this.batchProgressReply(
+      batch,
+      action.projectId,
+      `定时汇报 ${formatAiAgentReportTime(now, action.timeZone)}\n`,
+    );
+    if (action.intervalMinutes === null || isTerminalBatchStatus(batch.status)) return reply;
+    return {
+      ...reply,
+      scheduledReport: this.deferReport(
+        action,
+        nextAiAgentReportTime(work.reportScheduledFor, action.intervalMinutes, now),
+        batch.sequenceNumber,
+      ),
+    };
+  }
+
+  private deferReport(
+    action: ReportAction,
+    scheduledFor: string,
+    sequenceNumber: number,
+  ): AiAgentDeferredReport {
+    return {
+      id: this.dependencies.ids.next(),
+      content: `定时汇报批次 #${sequenceNumber} 的执行进展`,
+      scheduledFor,
+      action,
+    };
+  }
+
   private async selectExecutions(
     actor: AuthenticatedIdentity,
     input: Selection & { task: string | null; batch: string | null },
@@ -300,8 +405,16 @@ export class AiAgentOperations {
   }
 
   private async describeBatch(id: string, projectId: string) {
+    return this.batchProgressReply(await this.loadBatchProgress(id, projectId), projectId);
+  }
+
+  private async loadBatchProgress(id: string, projectId: string) {
     const batch = await this.dependencies.batches.getSummary(id, [projectId]);
     if (!batch) throw new DomainError("RUN_BATCH_NOT_FOUND", "指定的执行批次不存在。");
+    return batch;
+  }
+
+  private batchProgressReply(batch: RunBatch, projectId: string, heading = "") {
     const status =
       batch.terminationRequestedAt && !isTerminalBatchStatus(batch.status)
         ? "终止中"
@@ -310,19 +423,25 @@ export class AiAgentOperations {
             ? "暂停中"
             : "已暂停"
           : statusLabels[batch.status];
+    const finished =
+      batch.succeededRuns + batch.failedRuns + batch.timedOutRuns + batch.cancelledRuns;
+    const passRate =
+      batch.totalRuns > 0 ? Math.floor((batch.succeededRuns * 100) / batch.totalRuns) : 0;
     return aiAgentReply(
-      `${batch.suiteName} #${batch.sequenceNumber} ${status}。\n` +
-        `总数 ${batch.totalRuns}，通过 ${batch.succeededRuns}，失败 ${batch.failedRuns}，超时 ${batch.timedOutRuns}，取消 ${batch.cancelledRuns}。\n` +
+      `${heading}${batch.suiteName} #${batch.sequenceNumber} ${status}。\n` +
+        `第 ${batch.currentRound} 轮，已结算 ${finished}/${batch.totalRuns}，通过率 ${passRate}%。\n` +
+        `通过 ${batch.succeededRuns}，失败 ${batch.failedRuns}，超时 ${batch.timedOutRuns}，取消 ${batch.cancelledRuns}。\n` +
         `${this.dependencies.batchUrl(batch.id)}`,
       [projectId],
       "run.read",
     );
   }
 
-  private async start(work: AiAgentWork, actor: AuthenticatedIdentity, action: AiAgentAction) {
+  private async start(work: AiAgentWork, actor: AuthenticatedIdentity, action: ExecutionAction) {
     const { batches, scheduling } = this.dependencies;
     const existing = await batches.getMetadata(work.id, [action.projectId]);
-    if (existing?.suiteId === action.targetId) return this.waitForBatch(existing, action);
+    if (existing?.suiteId === action.targetId)
+      return this.acknowledgeExecution(existing, action, "已发起执行。");
     let created: RunBatch;
     try {
       created = await scheduling.create(
@@ -344,37 +463,32 @@ export class AiAgentOperations {
       );
     } catch (cause) {
       const replay = await batches.getMetadata(work.id, [action.projectId]);
-      if (replay?.suiteId === action.targetId) return this.waitForBatch(replay, action);
+      if (replay?.suiteId === action.targetId)
+        return this.acknowledgeExecution(replay, action, "已发起执行。");
       throw cause;
     }
-    return this.waitForBatch(created, action);
+    return this.acknowledgeExecution(created, action, "已发起执行。");
   }
 
-  private waitForBatch(
+  private acknowledgeExecution(
     batch: Pick<RunBatch, "id" | "suiteName" | "sequenceNumber">,
-    action?: AiAgentAction,
+    action: ExecutionAction,
+    message: string,
   ): AiAgentTransition {
     return {
-      phase: "waiting",
+      ...aiAgentReply(
+        `${batch.suiteName} #${batch.sequenceNumber}。${message}\n${this.dependencies.batchUrl(batch.id)}`,
+        [action.projectId],
+        actionPermission(action),
+      ),
       batchId: batch.id,
-      ...(action
-        ? {
-            result: {
-              content: `${batch.suiteName} #${batch.sequenceNumber} ${action.action === "start" ? "已发起，等待执行结果。" : "已请求终止，等待批次进入终态。"}`,
-              access: [{ projectId: action.projectId, permission: actionPermission(action) }],
-            },
-          }
-        : {}),
-      availableAt: new Date(
-        this.dependencies.clock.now().getTime() + awaitingBatchDelayMs,
-      ).toISOString(),
     };
   }
 
   private auditControl(
     work: AiAgentWork,
     actor: AuthenticatedIdentity,
-    action: AiAgentAction,
+    action: ExecutionAction,
     affected: number,
   ) {
     const operation = `run_batch.${action.action === "stop" ? "terminate" : action.action}`;
@@ -407,6 +521,7 @@ function requiredAction(work: AiAgentWork) {
 }
 
 function actionPermission(action: AiAgentAction): AgentPermission {
+  if (action.action === "schedule_report" || action.action === "report_progress") return "run.read";
   return action.action === "start" ? "run.create" : "run.cancel";
 }
 

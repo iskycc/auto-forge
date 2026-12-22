@@ -4,6 +4,30 @@ All user-visible changes are recorded here. AutoForge follows semantic versionin
 also list database migrations, persisted-configuration changes, compatibility changes, offline assets,
 and known limitations.
 
+## 1.25.13 - 2026-12-22
+
+### Added
+
+- 异步助手可按批次安排一次性或周期性进展汇报，使用平台时区计算发送时间。汇报包含执行状态和通过率，到期后通过 Webhook 投递。
+- 「平台设置 → 异步助手」直接显示调用记录。宽屏与接入配置并排，较窄的桌面窗口上下排列。记录支持按用户名筛选、展开详情和查看交付状态。
+
+### Changed
+
+- 助手在后台处理请求。25 秒内完成时返回 HTTP 200，`message` 为处理结果。超过 25 秒时返回 HTTP 202 和受理提示，随后通过 Webhook 发送结果。发起和停止执行等操作以指令提交成功为回执生成时点。
+- 不同账号可并发处理，同一账号的请求按受理顺序处理。助手优先取得空闲的模型额度，已在途的 AI 初析调用继续完成。Full 的 Web 在资源空闲时可协助独立 Worker。
+- Webhook 字段映射的助手回复来源统一使用 `message`，既有 `msg` 配置继续兼容。站内文档同步更新了接入步骤、定时汇报和并发规则。
+
+### Migration and compatibility
+
+- Lite 和 Full 分别应用 `0117_ai_agent_progress_reports.sql`、`0118_ai_agent_http_replies.sql` 和 `0119_ai_agent_model_priority.sql`。已有会话与调用记录可继续读取。接入方需同时处理 HTTP 200 和 HTTP 202。
+- 离线发布包含 amd64、arm64 后端镜像、Compose 部署包和签名发布元数据。
+
+### Verification
+
+- 117 项定向测试通过，覆盖 SQLite 和 PostgreSQL。Lite 和 Full 各通过 3 项 Playwright 测试，覆盖 25 秒回退、回调重试、执行控制、定时汇报和模型竞争。已审查 1024 × 768 与 1536 × 960 的页面截图，Web 和 Worker 生产构建通过。
+- 通用 UI 审计有一项既有失败，涉及公开执行链接编辑器的冲突反馈。
+- 本次采用快速发布。Release 保留双架构构建、镜像启动、SBOM、签名和资产校验。完整标准 CI、Release checks 和发布后验收未运行。
+
 ## 1.25.12 - 2026-12-22
 
 ### Added

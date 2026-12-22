@@ -25,6 +25,10 @@ export type AiAgentRequest = AiAgentSubmission & {
   requestKey: string | null;
   webhookUrl: string;
   webhookMappings: AiAgentWebhookMapping[];
+  httpReplyDeadlineAt: string | null;
+  httpReplyDeliveredAt: string | null;
+  reportScheduleId: string | null;
+  reportScheduledFor: string | null;
   phase: AiAgentRequestPhase;
   action: AiAgentAction | null;
   result: AiAgentResult | null;
@@ -36,14 +40,27 @@ export type AiAgentRequest = AiAgentSubmission & {
   updatedAt: string;
 };
 
+export type AiAgentHttpReply = Pick<AiAgentRequest, "id" | "actorId" | "httpReplyDeliveredAt"> & {
+  result: AiAgentResult;
+};
+
 export type AiAgentWork = AiAgentRequest & { leaseToken: string };
+export type AiAgentClaimLane = "request" | "callback";
+export const AI_AGENT_MODEL_RETRY_MS = 1_000;
+export const AI_AGENT_MODEL_PREPARATION_PRIORITY_MS = 5_000;
+export type AiAgentDeferredReport = {
+  id: string;
+  content: string;
+  scheduledFor: string;
+  action: Extract<AiAgentAction, { action: "report_progress" }>;
+};
 export type AiAgentTransition = Pick<AiAgentRequest, "phase"> &
   Partial<
     Pick<
       AiAgentRequest,
       "action" | "result" | "batchId" | "modelFailures" | "callbackAttempts" | "errorSummary"
     >
-  > & { availableAt?: string };
+  > & { availableAt?: string; scheduledReport?: AiAgentDeferredReport };
 
 export type AiAgentTarget = {
   id: string;
@@ -83,9 +100,12 @@ export interface AiAgentRepository {
       requestKey: string | null;
       settingsRevision: number;
       receivedAt: string;
+      httpReplyDeadlineAt?: string;
     },
   ): Promise<AiAgentRequest | null>;
   get(id: string): Promise<AiAgentRequest | null>;
+  readyHttpReplies(ids: readonly string[]): Promise<AiAgentHttpReply[]>;
+  completeHttpReply(id: string, now: string): Promise<boolean>;
   listHistory(input: {
     username?: string;
     cursor?: AiAgentHistoryCursor;
@@ -96,7 +116,13 @@ export interface AiAgentRepository {
     session: AiAgentSessionReference,
     limit: number,
   ): Promise<AiAgentConversationTurn[]>;
-  claim(input: { leaseToken: string; now: string; expiresAt: string }): Promise<AiAgentWork | null>;
+  claim(input: {
+    leaseToken: string;
+    now: string;
+    expiresAt: string;
+    lane?: AiAgentClaimLane;
+    createdBefore?: string;
+  }): Promise<AiAgentWork | null>;
   transition(work: AiAgentWork, transition: AiAgentTransition, now: string): Promise<boolean>;
   projects(input: {
     projectIds: readonly string[] | undefined;

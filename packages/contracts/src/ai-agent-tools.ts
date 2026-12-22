@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { aiAgentReportIntervalSchema } from "./ai-agent";
 
 const reference = z.string().trim().min(1).max(256);
 const scope = { project: reference.nullable(), version: reference.nullable() };
@@ -39,10 +40,24 @@ const tools = {
       reason: z.string().trim().min(1).max(500).nullable(),
     }),
   },
+  schedule_progress_report: {
+    description:
+      "按用户明确要求，在指定时间或按间隔通过 Webhook 汇报执行进展、通过率和结果。batch 填页面批次编号，如 #123。只提供一个时间方式：runAtLocal 是平台时区的本地日期时间（YYYY-MM-DDTHH:mm），或 intervalMinutes 是间隔分钟数。未提供项填 null。",
+    schema: z.strictObject({
+      ...scope,
+      task: reference.nullable(),
+      batch: reference.nullable(),
+      runAtLocal: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u)
+        .nullable(),
+      intervalMinutes: aiAgentReportIntervalSchema.nullable(),
+    }),
+  },
   request_clarification: {
     description: "请求不支持、缺少必要目标或要求多个操作时使用。",
     schema: z.strictObject({
-      reason: z.enum(["missing_target", "multiple_actions", "unsupported"]),
+      reason: z.enum(["missing_target", "missing_report_time", "multiple_actions", "unsupported"]),
     }),
   },
 } as const;

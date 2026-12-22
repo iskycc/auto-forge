@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { platformTimeZoneSchema } from "./platform";
+
+export const AI_AGENT_HTTP_REPLY_TIMEOUT_MS = 25_000;
 
 export const aiAgentRequestSchema = z
   .object({
@@ -46,23 +49,32 @@ const mappedWebhookField = z
       .min(1, "请填写接收字段名。")
       .max(AI_AGENT_WEBHOOK_FIELD_LENGTH)
       .regex(/^\P{Cc}+$/u, "接收字段名不能包含控制字符。"),
-    source: z.enum(["username", "msg"]),
+    source: z.enum(["username", "message", "msg"]),
   })
   .strict();
 
-const aiAgentWebhookMappingSchema = z.discriminatedUnion("source", [
-  mappedWebhookField,
-  mappedWebhookField.extend({
-    source: z.literal("literal"),
-    value: z.string().max(AI_AGENT_WEBHOOK_LITERAL_LENGTH),
-  }),
-]);
+const aiAgentWebhookMappingSchema = z
+  .discriminatedUnion("source", [
+    mappedWebhookField,
+    mappedWebhookField.extend({
+      source: z.literal("literal"),
+      value: z.string().max(AI_AGENT_WEBHOOK_LITERAL_LENGTH),
+    }),
+  ])
+  .transform((mapping) =>
+    mapping.source === "literal"
+      ? mapping
+      : {
+          field: mapping.field,
+          source: mapping.source === "msg" ? ("message" as const) : mapping.source,
+        },
+  );
 
 export type AiAgentWebhookMapping = z.infer<typeof aiAgentWebhookMappingSchema>;
 
 export const AI_AGENT_DEFAULT_WEBHOOK_MAPPINGS = [
   { field: "username", source: "username" },
-  { field: "content", source: "msg" },
+  { field: "content", source: "message" },
 ] as const satisfies readonly AiAgentWebhookMapping[];
 
 export const aiAgentWebhookMappingsSchema = z
@@ -118,18 +130,33 @@ export const aiAgentRequestPhaseSchema = z.enum([
   "delivery_failed",
 ]);
 
-const aiAgentExecutionAction = z.enum(["start", "pause", "resume", "stop"]);
 export const AI_AGENT_TARGET_CHOICE_LIMIT = 5;
-export const aiAgentActionSchema = z
-  .object({
-    action: aiAgentExecutionAction,
-    projectId: aiAgentIdSchema,
-    targetId: aiAgentIdSchema,
+export const aiAgentReportIntervalSchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(365 * 24 * 60);
+const actionTarget = { projectId: aiAgentIdSchema, targetId: aiAgentIdSchema };
+const reportTiming = {
+  intervalMinutes: aiAgentReportIntervalSchema.nullable(),
+  timeZone: platformTimeZoneSchema,
+};
+export const aiAgentActionSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    ...actionTarget,
+    action: z.enum(["start", "pause", "resume", "stop"]),
     environmentAddresses: z.array(z.string().max(253)).max(100).optional(),
     concurrency: z.number().int().positive().optional(),
     reason: z.string().max(500).optional(),
-  })
-  .strict();
+  }),
+  z.strictObject({
+    ...actionTarget,
+    ...reportTiming,
+    action: z.literal("schedule_report"),
+    firstAt: z.iso.datetime(),
+  }),
+  z.strictObject({ ...actionTarget, ...reportTiming, action: z.literal("report_progress") }),
+]);
 
 export const aiAgentResultSchema = z
   .object({
@@ -176,9 +203,12 @@ export const aiAgentHistoryPageSchema = z.object({
       username: z.string(),
       sessionId: aiAgentIdSchema.nullable(),
       turnNumber: z.number().int().positive().nullable(),
+      reportScheduleId: aiAgentIdSchema.optional(),
+      reportScheduledFor: z.iso.datetime().optional(),
       content: z.string(),
       reply: z.string().nullable(),
       phase: aiAgentRequestPhaseSchema,
+      deliveredVia: z.enum(["http", "webhook"]).optional(),
       callbackAttempts: z.number().int().nonnegative(),
       error: z.string().nullable(),
       createdAt: z.iso.datetime(),

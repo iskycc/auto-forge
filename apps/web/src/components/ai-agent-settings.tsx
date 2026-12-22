@@ -5,7 +5,7 @@ import { useState } from "react";
 import { aiAgentSettingsSchema, type AiAgentSettings } from "@autoforge/contracts";
 import { readApiError } from "@/lib/client-api";
 import { ActionDialog } from "./action-dialog";
-import { AiAgentHistoryDialog } from "./ai-agent-history-dialog";
+import { AiAgentHistoryPanel } from "./ai-agent-history-panel";
 import {
   AiAgentWebhookFields,
   aiAgentWebhookMappingDrafts,
@@ -22,11 +22,21 @@ type SettingsForm = {
 };
 
 export function AiAgentSettingsPanel({ initial }: { initial: AiAgentSettings }) {
+  return (
+    <div className="@container min-w-0">
+      <div className="grid min-w-0 items-start gap-5 @min-[65rem]:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+        <AiAgentConnectionSettings initial={initial} />
+        <AiAgentHistoryPanel />
+      </div>
+    </div>
+  );
+}
+
+function AiAgentConnectionSettings({ initial }: { initial: AiAgentSettings }) {
   const [form] = Form.useForm<SettingsForm>();
   const clientReady = useClientReadiness();
   const showConflict = useConcurrentModificationFeedback();
   const [settings, setSettings] = useState(initial);
-  const [showHistory, setShowHistory] = useState(false);
   const [busy, setBusy] = useState(false);
   const [issuedKey, setIssuedKey] = useState<string>();
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string }>();
@@ -74,15 +84,12 @@ export function AiAgentSettingsPanel({ initial }: { initial: AiAgentSettings }) 
   return (
     <Card
       title="接入配置"
+      role="region"
+      aria-label="接入配置"
       extra={
-        <Flex align="center" gap="middle">
-          <Button disabled={!clientReady} onClick={() => setShowHistory(true)}>
-            调用记录
-          </Button>
-          <Typography.Link href="/docs/platform-settings#async-ai-agent">使用说明</Typography.Link>
-        </Flex>
+        <Typography.Link href="/docs/platform-settings#async-ai-agent">使用说明</Typography.Link>
       }
-      className="min-w-0 max-w-4xl"
+      className="min-w-0"
     >
       <Flex vertical gap="middle">
         {!settings.modelConfigured ? (
@@ -112,7 +119,7 @@ export function AiAgentSettingsPanel({ initial }: { initial: AiAgentSettings }) 
           <Form.Item
             label="结果回调地址"
             name="webhookUrl"
-            extra="平台以 JSON POST 按下方字段映射发送结果。"
+            extra="超过 25 秒的请求和定时汇报通过下方字段映射发送 JSON 回调。"
             rules={[{ type: "url", message: "请填写完整的回调地址。" }]}
           >
             <Input
@@ -177,7 +184,6 @@ export function AiAgentSettingsPanel({ initial }: { initial: AiAgentSettings }) 
           </Flex>
         </ActionDialog>
       ) : null}
-      {showHistory ? <AiAgentHistoryDialog onClose={() => setShowHistory(false)} /> : null}
     </Card>
   );
 }

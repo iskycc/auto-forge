@@ -52,6 +52,7 @@ export function loadWorkerConfig(options: LoadPlatformConfigurationOptions = {})
     scheduling: { ...configuration.scheduler },
     readSchedulingConfiguration: () => configurationStore.readExecutionScheduling(),
     readPublicBaseUrl: () => configurationStore.read().web.publicBaseUrl,
+    readTimeZone: () => configurationStore.read().web.timeZone,
     maxJarBytes: configuration.limits.maxJarBytes,
     testNgTargetJavaVersion: configuration.limits.testNgTargetJavaVersion,
     caseExecutionTimeoutSeconds: configuration.limits.caseExecutionTimeoutSeconds,

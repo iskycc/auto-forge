@@ -44,6 +44,7 @@ import {
 } from "@autoforge/contracts/runtime-diagnostics";
 import { prioritizedExecutionControlRepository } from "./work-dispatch";
 import { runtimePriority } from "./runtime-priority";
+import { aiAgentRequestLanes } from "./worker-sizing";
 import { SystemDiagnosticReader } from "./system-diagnostics";
 import { InfrastructureUsageReader } from "./infrastructure-usage";
 import type { InfrastructureUsageSample } from "@autoforge/contracts";
@@ -225,6 +226,7 @@ type RuntimeInfrastructure = {
 
 async function createPlatformServices() {
   const config = loadAppConfig();
+  const diagnosticResources = detectRuntimeResources();
   let clock: ManagedPlatformClock = createLocalClock();
   const dispatcher = workDispatcher();
   const configurationStore = appConfigurationStore(config);
@@ -246,6 +248,7 @@ async function createPlatformServices() {
   let failureAnalysisRepository: FailureAnalysisRepository;
   let aiRepository: AiAnalysisRepository;
   let aiAgentRepository: AiAgentRepository;
+  let aiAgentDatabaseAvailable = () => true;
   let runners: RunnerRepository;
   let runnerInstallationProfileRepository: RunnerInstallationProfileRepository;
   let runnerGroupsRepository: RunnerGroupRepository;
@@ -454,6 +457,11 @@ async function createPlatformServices() {
       migrationsFolder: config.migrationsFolder,
       poolMax: config.databasePoolMax,
     });
+    aiAgentDatabaseAvailable = () => {
+      const pool = database.pool;
+      const busy = pool.totalCount - pool.idleCount;
+      return pool.waitingCount === 0 && busy < Math.max(1, config.databasePoolMax - 1);
+    };
     const minioStore = new MinioObjectStore(config.minio);
     objectStore = minioStore;
     objectDirectory = minioStore;
@@ -474,7 +482,7 @@ async function createPlatformServices() {
       migrationsFolder: config.migrationsFolder,
       poolMax: Math.min(
         config.databasePoolMax,
-        Math.max(4, Math.ceil(detectRuntimeResources().cpuCapacity / 2)),
+        Math.max(4, Math.ceil(diagnosticResources.cpuCapacity / 2)),
       ),
     });
     for (const handle of [database, executionDatabase]) {
@@ -887,13 +895,17 @@ async function createPlatformServices() {
       clock,
       ids,
       cipher: secretCipher,
-      canWork: () => runtimePriority().backgroundAllowed(),
+      timeZone: () => configurationStore.read().web.timeZone,
+      canWork: () => runtimePriority().backgroundAllowed() && aiAgentDatabaseAvailable(),
       batchUrl: (id) =>
         aiAgentResourceUrl("run-batches", id, configurationStore.read().web.publicBaseUrl),
       taskUrl: (id) =>
         aiAgentResourceUrl("case-suites", id, configurationStore.read().web.publicBaseUrl),
     },
     workerLogger,
+    config.mode === "lite"
+      ? { requestConcurrency: aiAgentRequestLanes(diagnosticResources.cpuCapacity, 4) }
+      : { requestConcurrency: 1, workerHeadStartMs: 1_000 },
   );
   // Legacy opaque log URLs remain readable; new URLs use persisted business-ID grants.
   const attemptLogShares = new AttemptLogShareService(
@@ -1231,8 +1243,7 @@ async function createPlatformServices() {
           else await platformOperations.runRetentionCycle(100);
         })
       : Promise.resolve();
-  const aiAgentLoop =
-    config.mode === "lite" ? aiAgent.loop.run(scheduleAbort.signal) : Promise.resolve();
+  const aiAgentLoop = aiAgent.loop.run(scheduleAbort.signal);
   const runtimeInfrastructure = infrastructure;
   infrastructure = {
     ready: async () => {
@@ -1272,7 +1283,6 @@ async function createPlatformServices() {
   });
 
   registerPlatformClock(clock);
-  const diagnosticResources = detectRuntimeResources();
   const diagnostics = new SystemDiagnosticReader({
     mode: config.mode,
     clock,

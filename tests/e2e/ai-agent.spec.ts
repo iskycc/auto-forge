@@ -1,10 +1,22 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { createServer } from "node:http";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { AddressInfo } from "node:net";
-import { COTEST_ADAPTER_CAPABILITY, DDT_CASE_ID_CAPABILITY } from "@autoforge/domain";
+import {
+  AI_AGENT_HTTP_REPLY_TIMEOUT_MS,
+  claimAssignmentsResponseSchema,
+  type AiAgentHistoryPage,
+  type ClaimAssignmentsResponse,
+} from "@autoforge/contracts";
+import {
+  COTEST_ADAPTER_CAPABILITY,
+  DDT_CASE_ID_CAPABILITY,
+  DEFAULT_PROJECT_ID,
+} from "@autoforge/domain";
+import { insertStackContextFixture } from "./support/ai-stack-context-fixture";
 import { freshRunnerBootstrapToken } from "./support/runner-bootstrap";
+import { openHistoryFixtureConnection } from "./support/history-fixture-connection";
 import { browserJson, ensureAdministrator, uniqueName } from "./support/session";
 import { configureTaskExecution } from "./support/task-execution";
 import { expectPageFitsViewport, expectUiIntegrity } from "./support/ui-guard";
@@ -15,7 +27,7 @@ import {
 
 type Callback = { id: string; body: Record<string, string> };
 
-test("async AI Agent acknowledges, scopes, executes and delivers external requests", async ({
+test("async AI Agent returns fast replies over HTTP and delivers late and scheduled replies by webhook", async ({
   page,
   request,
 }, testInfo) => {
@@ -59,16 +71,13 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
     "run.create",
     "run.cancel",
   ]);
-  await configureTaskExecution(page, fixture.suiteId, await registerRunner(page), {
-    concurrency: 1,
-  });
-
   const calls = new Map<string, { name: string; args: object }>();
   const modelMessages = new Map<string, Array<{ role: string; content: string }>>();
   const callbacks: Callback[] = [];
   const deliveries: Callback[] = [];
   let rejectCallbackFor: string | undefined;
   const receivedModel = deferred();
+  const modelReceivedDelayedQuery = deferred();
   const revokedRequest = "再次发起回归任务";
   const modelReceivedRevokedRequest = deferred();
   const releaseRevokedRequest = deferred();
@@ -95,6 +104,7 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
     const tool = calls.get(text);
     if (pendingQuery && tool?.name === "list_tasks") {
       pendingQuery = false;
+      modelReceivedDelayedQuery.resolve();
       await receivedModel.promise;
       response.writeHead(429, { "retry-after": "1" }).end();
       return;
@@ -106,29 +116,7 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
     response.writeHead(tool ? 200 : 400, { "content-type": "application/json" });
     response.end(
       JSON.stringify(
-        tool
-          ? {
-              choices: [
-                {
-                  finish_reason: "tool_calls",
-                  message: {
-                    role: "assistant",
-                    content: null,
-                    tool_calls: [
-                      {
-                        id: "tool-call",
-                        type: "function",
-                        function: {
-                          name: tool.name,
-                          arguments: JSON.stringify(tool.args),
-                        },
-                      },
-                    ],
-                  },
-                },
-              ],
-            }
-          : { error: "Unexpected test model input" },
+        tool ? modelToolReply(tool.name, tool.args) : { error: "Unexpected test model input" },
       ),
     );
   });
@@ -178,17 +166,18 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
 
     const endpoint = "/api/v1/ai-agent/requests";
     const headers = { authorization: `Bearer ${key}` };
+    const directResults = new Map<string, { username: string; content: string }>();
     async function submit(
       username: string,
       content: string,
-      options: { idempotencyKey?: string; newSession?: boolean } = {},
+      options: { idempotencyKey?: string; newSession?: boolean; status?: 200 | 202 } = {},
     ) {
       const { idempotencyKey, newSession } = options;
       const response = await request.post(endpoint, {
         headers: { ...headers, ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}) },
         data: { username, content, ...(newSession === undefined ? {} : { newSession }) },
       });
-      expect(response.status()).toBe(202);
+      expect(response.status()).toBe(options.status ?? 200);
       const receipt = (await response.json()) as {
         requestId: string;
         sessionId: string;
@@ -198,7 +187,11 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
       };
       expect(receipt).toMatchObject({ username, content });
       expect(receipt.sessionId).toMatch(/^[\w-]+$/u);
-      expect(receipt.message).toContain("正在处理中");
+      if (response.status() === 200) {
+        directResults.set(receipt.requestId, { username, content: receipt.message });
+      } else {
+        expect(receipt.message).toContain("Webhook");
+      }
       return receipt.requestId;
     }
     async function receivedCallback(id: string) {
@@ -208,6 +201,8 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
       return callbacks.find((item) => item.id === id)!.body;
     }
     async function result(id: string) {
+      const direct = directResults.get(id);
+      if (direct) return direct;
       const body = await receivedCallback(id);
       expect(Object.keys(body).sort()).toEqual(["content", "username"]);
       return { username: body.username!, content: body.content! };
@@ -216,8 +211,27 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
       (await (await request.get(`${endpoint}/${id}`, { headers })).json()) as {
         sessionId: string;
         status: string;
+        deliveredVia?: "http" | "webhook";
         callbackAttempts: number;
       };
+    async function reportHistory(scheduleId: string) {
+      const history = await browserJson<AiAgentHistoryPage>(
+        page,
+        `/api/v1/ai-agent/history?username=${encodeURIComponent(viewer.username)}&limit=30`,
+      );
+      expect(history.status).toBe(200);
+      return history.body.items.filter((item) => item.reportScheduleId === scheduleId);
+    }
+    async function nextReport(scheduleId: string) {
+      let pending: AiAgentHistoryPage["items"][number] | undefined;
+      await expect
+        .poll(async () => {
+          pending = (await reportHistory(scheduleId)).find((item) => item.phase === "action");
+          return pending?.id;
+        })
+        .toBeTruthy();
+      return pending!;
+    }
 
     expect(
       (
@@ -239,17 +253,27 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
     const taskQuery = "  查该项目的用例任务  ";
     const selection = { project: project.name, version: versionName };
     calls.set(taskQuery, { name: "list_tasks", args: { ...selection, query: null } });
-    const queryId = await submit(viewer.username, taskQuery, { idempotencyKey: "query-replay" });
-    rejectCallbackFor = queryId;
-    expect(await submit(viewer.username, taskQuery, { idempotencyKey: "query-replay" })).toBe(
-      queryId,
+    const delayedQuery = { idempotencyKey: "query-replay", status: 202 } as const;
+    const startedAt = performance.now();
+    const pendingQueryReply = submit(viewer.username, taskQuery, delayedQuery);
+    await modelReceivedDelayedQuery.promise;
+    expect(callbacks).toHaveLength(0);
+    const queryId = await pendingQueryReply;
+    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(
+      AI_AGENT_HTTP_REPLY_TIMEOUT_MS - 250,
     );
+    expect(performance.now() - startedAt).toBeLessThan(AI_AGENT_HTTP_REPLY_TIMEOUT_MS + 4_000);
+    rejectCallbackFor = queryId;
+    expect(await submit(viewer.username, taskQuery, delayedQuery)).toBe(queryId);
+    receivedModel.resolve();
     const projectQuery = "查询我能查看的项目";
     calls.set(projectQuery, { name: "list_projects", args: { query: null } });
-    const projectQueryId = await submit(viewer.username, projectQuery);
+    const [projectQueryId, concurrentReplay] = await Promise.all([
+      submit(viewer.username, projectQuery, { idempotencyKey: "direct-query-replay" }),
+      submit(viewer.username, projectQuery, { idempotencyKey: "direct-query-replay" }),
+    ]);
+    expect(concurrentReplay).toBe(projectQueryId);
     expect((await status(projectQueryId)).sessionId).toBe((await status(queryId)).sessionId);
-    expect(callbacks).toHaveLength(0);
-    receivedModel.resolve();
     expect(await result(queryId)).toEqual({
       username: viewer.username,
       content: expect.stringContaining(fixture.suiteName),
@@ -258,6 +282,11 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
     const queryDeliveries = deliveries.filter((callback) => callback.id === queryId);
     expect(queryDeliveries).toHaveLength(2);
     expect(queryDeliveries[0]).toEqual(queryDeliveries[1]);
+    expect(await status(queryId)).toMatchObject({ deliveredVia: "webhook", callbackAttempts: 2 });
+    expect(await status(projectQueryId)).toMatchObject({
+      deliveredVia: "http",
+      callbackAttempts: 0,
+    });
 
     const visibleProjects = await result(projectQueryId);
     expect(visibleProjects.content).toContain(project.name);
@@ -266,6 +295,10 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
       { role: "user", content: taskQuery },
       { role: "assistant", content: expect.stringContaining(fixture.suiteName) },
     ]);
+
+    // The timeout and webhook retry above can outlast the fixture Runner's one-shot heartbeat.
+    const runner = await registerRunner(page);
+    await configureTaskExecution(page, fixture.suiteId, runner.runnerId, { concurrency: 1 });
 
     const start = `执行 ${versionName} 版本的${fixture.suiteName}，环境 IP 使用 127.0.0.2，并发 1`;
     calls.set(start, {
@@ -282,17 +315,42 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
     expect((await result(deniedId)).content).toContain("没有执行此操作的权限");
     expect((await browserJson(page, `/api/v1/run-batches/${deniedId}/overview`)).status).toBe(404);
     const run = await submit(operator.username, start, { idempotencyKey: "start-replay" });
-    await expect.poll(async () => (await status(run)).status, { timeout: 30_000 }).toBe("waiting");
+    expect((await result(run)).content).toContain("已发起执行");
     expect(await submit(operator.username, start, { idempotencyKey: "start-replay" })).toBe(run);
     expect(modelMessages.get(start)?.map(({ role }) => role)).toEqual(["system", "user"]);
     expect((await status(run)).sessionId).not.toBe((await status(queryId)).sessionId);
-    expect(callbacks.some((callback) => callback.id === run)).toBe(false);
-    const runningBatch = await browserJson<{ sequenceNumber: number; suiteId: string }>(
-      page,
-      `/api/v1/run-batches/${run}?view=summary`,
-    );
+    const runningBatch = await browserJson<{
+      sequenceNumber: number;
+      suiteId: string;
+      status: string;
+    }>(page, `/api/v1/run-batches/${run}?view=summary`);
     expect(runningBatch.body.suiteId).toBe(fixture.suiteId);
+    expect(["queued", "dispatching", "scheduled", "running"]).toContain(runningBatch.body.status);
     const batchReference = `#${runningBatch.body.sequenceNumber}`;
+    const recurring = `每隔半个小时给我发一下批次 ${batchReference} 的执行进展、通过率`;
+    const reportTarget = { ...selection, task: null, batch: batchReference };
+    calls.set(recurring, {
+      name: "schedule_progress_report",
+      args: { ...reportTarget, runAtLocal: null, intervalMinutes: 30 },
+    });
+    const series = await submit(viewer.username, recurring, { idempotencyKey: "recurring-report" });
+    expect((await result(series)).content).toContain("每隔 30 分钟汇报");
+    expect(await submit(viewer.username, recurring, { idempotencyKey: "recurring-report" })).toBe(
+      series,
+    );
+    const firstReport = await nextReport(series);
+    expect(callbacks.some(({ id }) => id === firstReport.id)).toBe(false);
+    await releaseScheduledReport(firstReport.id);
+    const progress = (await result(firstReport.id)).content;
+    expect(progress).toContain(batchReference);
+    expect(progress).toContain("通过率 0%");
+    expect(progress).toContain("已结算 0/");
+    const finalReport = await nextReport(series);
+    expect(
+      Date.parse(finalReport.reportScheduledFor!) - Date.parse(firstReport.reportScheduledFor!),
+    ).toBe(30 * 60_000);
+
+    let claim: Awaited<ReturnType<typeof claimAiAgentAssignment>> | undefined;
     for (const [action, content, task, batch] of [
       ["pause", "暂停它", null, batchReference],
       ["resume", `继续 ${versionName} 的${fixture.suiteName}`, fixture.suiteName, null],
@@ -302,20 +360,22 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
         name: "control_execution",
         args: { ...selection, action, batch, task, reason: null },
       });
+      if (action === "stop") claim = await claimAiAgentAssignment(page, runner, run);
       const controlId = await submit(operator.username, content);
       expect((await result(controlId)).content).toContain(
-        { pause: "已停止新增调度", resume: "已恢复调度", stop: "已终止" }[action],
+        { pause: "已停止新增调度", resume: "已恢复调度", stop: "已提交终止指令" }[action],
       );
       if (action === "pause")
         expect(
           modelMessages.get(content)?.find(({ role }) => role === "assistant")?.content,
         ).toContain(batchReference);
     }
-    expect((await result(run)).content).toContain("已终止");
     const batch = await browserJson<{
       requestedBy: { username: string };
       terminatedBy: { username: string };
       environmentAddresses: string[];
+      status: string;
+      terminationRequestedAt: string;
     }>(page, `/api/v1/run-batches/${run}?view=summary`);
     expect(batch.status).toBe(200);
     expect(batch.body).toMatchObject({
@@ -323,6 +383,36 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
       terminatedBy: { username: operator.username },
       environmentAddresses: ["127.0.0.2"],
     });
+    expect(batch.body.terminationRequestedAt).toBeTruthy();
+    expect(["queued", "dispatching", "scheduled", "running"]).toContain(batch.body.status);
+    await completeAiAgentAssignment(page, runner, claim!);
+    await expect
+      .poll(
+        async () =>
+          (await browserJson<{ status: string }>(page, `/api/v1/run-batches/${run}?view=summary`))
+            .body.status,
+      )
+      .toBe("cancelled");
+    await releaseScheduledReport(finalReport.id);
+    expect((await result(finalReport.id)).content).toContain("已终止");
+    expect(await reportHistory(series)).toHaveLength(2);
+
+    const once = `明天早上七点半给我汇报批次 ${batchReference} 的最终进展`;
+    const tomorrow = new Intl.DateTimeFormat("sv-SE", {
+      timeZone: "Asia/Shanghai",
+      dateStyle: "short",
+    }).format(new Date(Date.now() + 24 * 60 * 60_000));
+    calls.set(once, {
+      name: "schedule_progress_report",
+      args: { ...reportTarget, runAtLocal: `${tomorrow}T07:30`, intervalMinutes: null },
+    });
+    const oncePlan = await submit(viewer.username, once);
+    expect((await result(oncePlan)).content).toContain(`${tomorrow} 07:30`);
+    expect(modelMessages.get(once)?.[0]?.content).toContain("Asia/Shanghai");
+    const onceReport = await nextReport(oncePlan);
+    expect(onceReport.reportScheduledFor).toBe(
+      new Date(`${tomorrow}T07:30:00+08:00`).toISOString(),
+    );
     calls.set("查询本次执行", {
       name: "list_executions",
       args: { ...selection, task: fixture.suiteName, batch: batchReference },
@@ -361,9 +451,7 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
     expect(chosenNumber).toBeDefined();
     const choose = `第${chosenNumber}个`;
     const chosenId = await submit(operator.username, choose);
-    await expect
-      .poll(async () => (await status(chosenId)).status, { timeout: 30_000 })
-      .toBe("waiting");
+    expect((await result(chosenId)).content).toContain("已发起执行");
     expect(modelMessages.has(choose)).toBe(false);
     const chosenBatch = await browserJson<{ suiteId: string; environmentAddresses: string[] }>(
       page,
@@ -383,7 +471,7 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
     ).toBe(200);
 
     calls.set(revokedRequest, calls.get(start)!);
-    const revokedId = await submit(operator.username, revokedRequest);
+    const revokedReply = submit(operator.username, revokedRequest);
     await modelReceivedRevokedRequest.promise;
     expect(
       (
@@ -395,6 +483,7 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
       ).status,
     ).toBe(204);
     releaseRevokedRequest.resolve();
+    const revokedId = await revokedReply;
     expect((await result(revokedId)).content).toContain("没有执行此操作的权限");
     expect((await browserJson(page, `/api/v1/run-batches/${revokedId}/overview`)).status).toBe(404);
 
@@ -419,20 +508,25 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
         .map(({ content }) => content),
     ).toEqual([newTopic, followUp]);
 
-    await page.getByRole("button", { name: "调用记录", exact: true }).click();
-    const history = page.getByRole("dialog", { name: "异步助手调用记录" });
+    const history = page.getByRole("region", { name: "调用记录" });
+    const connection = page.getByRole("region", { name: "接入配置" });
     await history.getByRole("textbox", { name: "调用者用户名" }).fill(viewer.username);
     await history.getByRole("button", { name: "筛选" }).click();
-    const row = history.getByRole("row", { name: /新会话，查询当前项目/u });
-    await row.getByRole("button", { name: "查看详情" }).click();
-    await expect(
-      history.getByText(`会话 ${newSessionId} · 第 1 轮`, { exact: true }),
-    ).toBeVisible();
-    await expect(history.getByText("请求原文", { exact: true })).toBeVisible();
-    await expect(history.getByText("助手回复", { exact: true })).toBeVisible();
-    await expect(history.getByRole("row", { name: /暂停它/u })).toHaveCount(0);
+    const pending = history.getByRole("row", { name: /定时汇报批次.*待定时汇报/u });
+    await pending.getByRole("button", { name: "查看详情" }).click();
+    await expect(history.getByText("计划汇报时间")).toBeVisible();
     for (const width of [1024, 1536]) {
       await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      const configBox = (await connection.boundingBox())!;
+      const historyBox = (await history.boundingBox())!;
+      if (width === 1536) {
+        expect(historyBox.x).toBeGreaterThan(configBox.x + configBox.width);
+        expect(historyBox.y).toBeCloseTo(configBox.y, 1);
+        await page.getByRole("heading", { name: "异步助手", exact: true }).scrollIntoViewIfNeeded();
+      } else {
+        expect(historyBox.y).toBeGreaterThan(configBox.y + configBox.height);
+        await history.getByText("调用记录", { exact: true }).scrollIntoViewIfNeeded();
+      }
       await expectUiIntegrity(page);
       await page.screenshot({
         path: resolve(
@@ -442,10 +536,25 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
         animations: "disabled",
       });
     }
-    await history.getByRole("button", { name: "关闭", exact: true }).click();
+    const row = history.getByRole("row", { name: /新会话，查询当前项目/u });
+    await expect(row.getByText("已直接返回", { exact: true })).toBeVisible();
+    await row.getByRole("button", { name: "查看详情" }).click();
+    const sessionDetails = history
+      .getByRole("cell")
+      .filter({ hasText: `会话 ${newSessionId} · 第 1 轮` });
+    await expect(sessionDetails.getByText("请求原文", { exact: true })).toBeVisible();
+    await expect(sessionDetails.getByText("助手回复", { exact: true })).toBeVisible();
+    await expect(history.getByRole("row", { name: /暂停它/u })).toHaveCount(0);
+    await row.getByRole("button", { name: "收起详情" }).click();
+    await releaseScheduledReport(onceReport.id);
+    const onceReply = (await result(onceReport.id)).content;
+    expect(onceReply).toContain("已终止");
+    expect(onceReply).toContain("通过率 0%");
+    expect(await reportHistory(oncePlan)).toHaveLength(1);
 
     const settingsEndpoint = "/api/v1/ai-agent/configuration";
     const mappings = page.getByRole("group", { name: "回调请求体字段映射" });
+    await expect(mappings.getByText("助手回复（message）", { exact: true })).toBeVisible();
     const saveSettings = page.getByRole("button", { name: "保存配置" });
     const saveMappings = async () => {
       const update = page.waitForResponse(
@@ -495,12 +604,22 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
     await expect(mappings.getByRole("textbox", { name: "接收字段名 1" })).toHaveValue("receiver");
     await expect(mappings.getByRole("textbox", { name: "固定文本 3" })).toHaveValue(literal);
 
+    const customReport = "使用自定义回调格式汇报批次";
+    calls.set(customReport, calls.get(once)!);
+    const customSchedule = await submit(viewer.username, customReport);
+    const customOccurrence = await nextReport(customSchedule);
+    await releaseScheduledReport(customOccurrence.id);
+    expect(await receivedCallback(customOccurrence.id)).toEqual({
+      receiver: viewer.username,
+      content: expect.stringContaining(batchReference),
+      messageType: literal,
+    });
+
     const customQuery = "使用自定义回调格式查询项目";
     calls.set(customQuery, { name: "list_projects", args: { query: null } });
-    expect(await receivedCallback(await submit(viewer.username, customQuery))).toEqual({
-      receiver: viewer.username,
+    expect(await result(await submit(viewer.username, customQuery))).toEqual({
+      username: viewer.username,
       content: expect.stringContaining(project.name),
-      messageType: literal,
     });
 
     for (const width of [1024, 1536]) {
@@ -522,6 +641,35 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
       content: expect.stringContaining(project.name),
     });
 
+    const revokeReport = "给我定时汇报这个批次的状态";
+    calls.set(revokeReport, calls.get(recurring)!);
+    const revokedSchedule = await submit(viewer.username, revokeReport);
+    expect((await result(revokedSchedule)).content).toContain("每隔 30 分钟汇报");
+    const revokedReport = await nextReport(revokedSchedule);
+    expect(
+      (
+        await browserJson(
+          page,
+          `/api/v1/users/${viewer.id}/project-roles/${project.projectId}/${viewer.roleId}`,
+          {
+            method: "DELETE",
+          },
+        )
+      ).status,
+    ).toBe(204);
+    await releaseScheduledReport(revokedReport.id);
+    const blockedReport = (await result(revokedReport.id)).content;
+    expect(blockedReport).toContain("没有执行此操作的权限");
+    expect(blockedReport).not.toContain(fixture.suiteName);
+    expect(await reportHistory(revokedSchedule)).toHaveLength(1);
+    expect(
+      await submit(viewer.username, projectQuery, { idempotencyKey: "direct-query-replay" }),
+    ).toBe(projectQueryId);
+    const protectedReply = (await result(projectQueryId)).content;
+    expect(protectedReply).toContain("项目权限已变更");
+    expect(protectedReply).not.toContain(project.name);
+    expect(deliveries.filter(({ id }) => directResults.has(id))).toEqual([]);
+
     await page.getByRole("link", { name: "使用说明" }).click();
     await expect(page).toHaveURL(/\/docs\/platform-settings#async-ai-agent$/u);
     const diagram = page.getByRole("img", { name: "异步助手从接收到回调" });
@@ -530,6 +678,7 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
       await diagram.scrollIntoViewIfNeeded();
       await expect(diagram).toBeInViewport();
       await expectPageFitsViewport(page);
+      await expectDiagramLabelsFit(diagram);
       const directory = process.env.AUTOFORGE_UI_SCREENSHOT_DIR ?? testInfo.outputDir;
       await page.screenshot({
         path: resolve(directory, `async-ai-agent-guide-${width}.png`),
@@ -546,38 +695,248 @@ test("async AI Agent acknowledges, scopes, executes and delivers external reques
   }
 });
 
-test("async AI Agent webhook guide opens a readable mapping diagram", async ({
+test("assistant users share the next model slots during initial analysis and each user's requests stay ordered", async ({
   page,
-}, testInfo) => {
-  await page.goto("/docs/platform-settings#async-ai-agent");
-  await page.getByRole("link", { name: "自定义回调请求体字段", exact: true }).click();
-  await expect(page).toHaveURL(/\/docs\/platform-settings#ai-agent-webhook-mapping$/u);
-  const diagram = page.getByRole("img", { name: "结果回调字段映射" });
-  const directory = process.env.AUTOFORGE_UI_SCREENSHOT_DIR ?? testInfo.outputDir;
-  await mkdir(directory, { recursive: true });
-  for (const width of [1024, 1536]) {
-    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
-    await diagram.scrollIntoViewIfNeeded();
-    await expect(diagram).toBeInViewport();
-    await expectPageFitsViewport(page);
-    const overflowingLabels = await diagram.locator("g").evaluateAll((nodes) =>
-      nodes.flatMap((node) => {
-        const box = node.querySelector("rect")!.getBBox();
-        return Array.from(node.querySelectorAll("text"))
-          .filter((label) => {
-            const textBounds = label.getBBox();
-            return textBounds.x + textBounds.width > box.x + box.width;
-          })
-          .map((label) => label.textContent);
-      }),
+  request,
+}) => {
+  test.setTimeout(120_000);
+  await ensureAdministrator(page);
+  const alice = await account(page, DEFAULT_PROJECT_ID, ["project.read"]);
+  const bob = await account(page, DEFAULT_PROJECT_ID, ["project.read"]);
+  const version = await browserJson<{ id: string }>(
+    page,
+    `/api/v1/projects/${DEFAULT_PROJECT_ID}/versions`,
+    { method: "POST", body: { name: uniqueName("助手并发验证") } },
+  );
+  expect(version.status).toBe(201);
+  const batchId = await insertStackContextFixture(
+    version.body.id,
+    Array.from({ length: 3 }, (_, index) => ({
+      classPath: `example.Analysis${index}Test`,
+      stack: "java.lang.AssertionError: 服务未完成写入",
+      cause: "事务写入超时",
+      inputs: {},
+    })),
+  );
+
+  const [first, next, independent] = ["查询项目一", "新会话查询项目", "查询项目二"] as const;
+  const waitForFirst = deferred();
+  const waitForIndependent = deferred();
+  const analysisGates = [deferred(), deferred()];
+  const arrivals: string[] = [];
+  let analysisCalls = 0;
+  const model = createServer(async (incoming, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+    if (incoming.url === "/callback") {
+      response.writeHead(204).end();
+      return;
+    }
+    const { messages, tools } = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+      messages: { role: string; content: string }[];
+      tools: { function: { name: string } }[];
+    };
+    const prompt = messages.at(-1)!.content;
+    response.setHeader("content-type", "application/json");
+    if (prompt === first || prompt === next || prompt === independent) {
+      arrivals.push(prompt);
+      if (prompt === first) await waitForFirst.promise;
+      if (prompt === independent) await waitForIndependent.promise;
+      response.end(JSON.stringify(modelToolReply("list_projects", { query: null })));
+      return;
+    }
+    const logEvidence = messages.filter(({ role }) => role === "tool").at(-1);
+    if (!logEvidence) {
+      response.writeHead(400).end('{"error":"Expected analysis evidence"}');
+      return;
+    }
+    const { evidenceId } = JSON.parse(logEvidence.content) as { evidenceId: string };
+    const index = analysisCalls++;
+    arrivals.push(`analysis-${index}`);
+    await analysisGates[index]?.promise;
+    response.end(
+      JSON.stringify(
+        modelToolReply(tools[0]!.function.name, {
+          recommendation: "business_issue_likely",
+          reason: "事务写入超时",
+          evidence: "运行日志记录事务写入超时。",
+          evidenceReferences: [evidenceId],
+        }),
+      ),
     );
-    expect(overflowingLabels).toEqual([]);
-    await page.screenshot({
-      path: resolve(directory, `async-ai-agent-webhook-guide-${width}.png`),
-      animations: "disabled",
+  });
+  await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${(model.address() as AddressInfo).port}`;
+  try {
+    const modelEndpoint = "/api/v1/ai-analysis/configuration";
+    const modelSettings = await browserJson<{ revision: number }>(page, modelEndpoint);
+    expect(
+      (
+        await browserJson(page, modelEndpoint, {
+          method: "PUT",
+          body: {
+            revision: modelSettings.body.revision,
+            configuration: {
+              enabled: true,
+              baseUrl: `${origin}/v1`,
+              modelId: "priority-fixture",
+              concurrency: 2,
+            },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    const assistantEndpoint = "/api/v1/ai-agent/configuration";
+    const assistantSettings = await browserJson<{ revision: number }>(page, assistantEndpoint);
+    const key = await browserJson<{ apiKey: string }>(page, assistantEndpoint, {
+      method: "PUT",
+      body: {
+        revision: assistantSettings.body.revision,
+        enabled: true,
+        webhookUrl: `${origin}/callback`,
+        rotateKey: true,
+      },
+    });
+    expect(key.status).toBe(200);
+
+    const jobs: string[] = [];
+    for (const index of [0, 1, 2]) {
+      const job = await browserJson<{ id: string }>(page, "/api/v1/ai-analysis", {
+        method: "POST",
+        body: {
+          batchId,
+          attemptId: `${batchId}-case-0${index}-attempt`,
+          requestKey: uniqueName("priority-analysis"),
+        },
+      });
+      expect(job.status).toBe(202);
+      jobs.push(job.body.id);
+    }
+    await expect.poll(() => arrivals, { timeout: 30_000 }).toEqual(["analysis-0", "analysis-1"]);
+
+    const submit = (username: string, content: string, newSession = false) =>
+      request.post("/api/v1/ai-agent/requests", {
+        headers: { authorization: `Bearer ${key.body.apiKey}` },
+        data: { username, content, newSession },
+      });
+    const awaitAccepted = async (username: string, content: string) => {
+      await expect
+        .poll(async () => {
+          const history = await browserJson<AiAgentHistoryPage>(
+            page,
+            `/api/v1/ai-agent/history?username=${encodeURIComponent(username)}`,
+          );
+          return history.body.items.some((item) => item.content === content);
+        })
+        .toBe(true);
+    };
+    const aliceFirst = submit(alice.username, first);
+    await awaitAccepted(alice.username, first);
+    const aliceNext = submit(alice.username, next, true);
+    const bobFirst = submit(bob.username, independent);
+    await awaitAccepted(alice.username, next);
+    await awaitAccepted(bob.username, independent);
+    analysisGates[0]!.resolve();
+    await expect.poll(() => arrivals.slice(2)).toHaveLength(1);
+    expect([first, independent]).toContain(arrivals[2]);
+    analysisGates[1]!.resolve();
+    await expect.poll(() => arrivals.slice(2, 4).sort()).toEqual([first, independent].sort());
+    expect(arrivals).not.toContain(next);
+    expect((await request.get("/api/v1/health/ready")).status()).toBe(200);
+
+    waitForFirst.resolve();
+    expect((await aliceFirst).status()).toBe(200);
+    expect((await aliceNext).status()).toBe(200);
+    expect(arrivals).toContain(next);
+    waitForIndependent.resolve();
+    expect((await bobFirst).status()).toBe(200);
+    for (const jobId of jobs) {
+      await expect
+        .poll(
+          async () => {
+            const result = await browserJson<{ job: { status: string } }>(
+              page,
+              `/api/v1/ai-analysis?batchId=${batchId}&jobId=${jobId}`,
+            );
+            return result.body?.job.status;
+          },
+          { timeout: 30_000 },
+        )
+        .toBe("completed");
+    }
+  } finally {
+    waitForFirst.resolve();
+    waitForIndependent.resolve();
+    for (const gate of analysisGates) gate.resolve();
+    await new Promise<void>((close, reject) => {
+      model.close((error) => (error ? reject(error) : close()));
+      model.closeAllConnections();
     });
   }
 });
+
+function modelToolReply(name: string, args: object) {
+  return {
+    choices: [
+      {
+        finish_reason: "tool_calls",
+        message: {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "tool-call",
+              type: "function",
+              function: { name, arguments: JSON.stringify(args) },
+            },
+          ],
+        },
+      },
+    ],
+  };
+}
+
+test("async AI Agent guides open readable mapping and reporting diagrams", async ({
+  page,
+}, testInfo) => {
+  const directory = process.env.AUTOFORGE_UI_SCREENSHOT_DIR ?? testInfo.outputDir;
+  await mkdir(directory, { recursive: true });
+  for (const [link, anchor, name, filename] of [
+    ["自定义回调请求体字段", "ai-agent-webhook-mapping", "结果回调字段映射", "webhook"],
+    ["安排定时执行汇报", "ai-agent-scheduled-reports", "异步助手定时汇报流程", "scheduled-reports"],
+  ] as const) {
+    await page.goto("/docs/platform-settings#async-ai-agent");
+    await page.locator("#async-ai-agent").getByRole("link", { name: link, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/docs/platform-settings#${anchor}$`, "u"));
+    const diagram = page.getByRole("img", { name });
+    for (const width of [1024, 1536]) {
+      await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      await diagram.scrollIntoViewIfNeeded();
+      await expect(diagram).toBeInViewport();
+      await expectPageFitsViewport(page);
+      await expectDiagramLabelsFit(diagram);
+      await page.screenshot({
+        path: resolve(directory, `async-ai-agent-${filename}-guide-${width}.png`),
+        animations: "disabled",
+      });
+    }
+  }
+});
+
+async function expectDiagramLabelsFit(diagram: Locator) {
+  const overflowingLabels = await diagram.locator("g").evaluateAll((nodes) =>
+    nodes.flatMap((node) => {
+      const box = node.querySelector("rect")!.getBBox();
+      return Array.from(node.querySelectorAll("text"))
+        .filter((label) => {
+          const textBounds = label.getBBox();
+          return textBounds.x + textBounds.width > box.x + box.width;
+        })
+        .map((label) => label.textContent);
+    }),
+  );
+  expect(overflowingLabels).toEqual([]);
+}
 
 function deferred() {
   let resolve!: () => void;
@@ -668,5 +1027,89 @@ async function registerRunner(page: Page) {
       })
     ).status(),
   ).toBe(200);
-  return runner.runnerId;
+  return { ...runner, labels: info.labels, capabilities };
+}
+
+type AiAgentTestRunner = Awaited<ReturnType<typeof registerRunner>>;
+type AiAgentTestClaim = ClaimAssignmentsResponse["assignments"][number];
+
+function aiAgentRunnerHeaders(runner: AiAgentTestRunner) {
+  return { authorization: `Bearer ${runner.credential}`, "x-autoforge-runner-id": runner.runnerId };
+}
+
+async function claimAiAgentAssignment(page: Page, runner: AiAgentTestRunner, batchId: string) {
+  let claim: AiAgentTestClaim | undefined;
+  await expect
+    .poll(
+      async () => {
+        const response = await page.request.post(
+          `/api/v1/runner-agents/${runner.runnerId}/claims`,
+          {
+            headers: aiAgentRunnerHeaders(runner),
+            data: {
+              schemaVersion: 1,
+              requestId: uniqueName("ai-agent-claim"),
+              availableSlots: 1,
+              labels: runner.labels,
+              capabilities: runner.capabilities,
+              waitSeconds: 0,
+            },
+          },
+        );
+        expect(response.status()).toBe(200);
+        claim = claimAssignmentsResponseSchema.parse(await response.json()).assignments[0];
+        return claim?.assignment.executionSpec.batchId;
+      },
+      { timeout: 20_000 },
+    )
+    .toBe(batchId);
+  return claim!;
+}
+
+async function completeAiAgentAssignment(
+  page: Page,
+  runner: AiAgentTestRunner,
+  claim: AiAgentTestClaim,
+) {
+  const response = await page.request.post(
+    `/api/v1/run-attempts/${claim.assignment.attemptId}/complete`,
+    {
+      headers: aiAgentRunnerHeaders(runner),
+      data: {
+        schemaVersion: 1,
+        completionId: uniqueName("ai-agent-complete"),
+        leaseToken: claim.lease.token,
+        result: {
+          status: "cancelled",
+          resultCode: "CANCELLED_BY_CONTROL_PLANE",
+          summary: "终止指令回调已送达",
+          durationMs: 100,
+        },
+      },
+    },
+  );
+  expect(response.status(), await response.text()).toBe(200);
+}
+
+async function releaseScheduledReport(reportId: string) {
+  const postgresUrl = process.env.AUTOFORGE_E2E_POSTGRES_URL;
+  const connection = await openHistoryFixtureConnection({
+    directory: postgresUrl ? undefined : process.env.AUTOFORGE_E2E_DATA_DIR,
+    postgresUrl,
+  });
+  const due = new Date().toISOString();
+  try {
+    // Advance the persisted eligibility time while keeping the requested occurrence timestamp.
+    await connection.execute(
+      "UPDATE ai_agent_requests SET available_at=? WHERE id=? AND report_schedule_id IS NOT NULL",
+      [due, reportId],
+    );
+    const wakeups = postgresUrl ? "transactional_outbox" : "queue_jobs";
+    await connection.execute(`UPDATE ${wakeups} SET available_at=? WHERE message_id=?`, [
+      due,
+      reportId,
+    ]);
+  } finally {
+    await connection.close();
+  }
 }

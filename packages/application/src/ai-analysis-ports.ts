@@ -263,15 +263,22 @@ export interface AiAnalysisRepository {
     now: string,
     consumeAttempt?: boolean,
   ): Promise<void>;
-  reserveModel(input: {
-    token: string;
-    revision: number;
-    now: string;
-    expiresAt: string;
-    tokens: number;
-    configuration: AiModelConfiguration;
-    work?: { jobId: string; stage: import("@autoforge/contracts").AiModelRequestStage };
-  }): Promise<boolean>;
+  reserveModel(
+    input: {
+      token: string;
+      revision: number;
+      now: string;
+      expiresAt: string;
+      tokens: number;
+      configuration: AiModelConfiguration;
+    } & (
+      | { assistant: { requestId: string; leaseToken: string }; work?: never }
+      | {
+          assistant?: never;
+          work?: { jobId: string; stage: import("@autoforge/contracts").AiModelRequestStage };
+        }
+    ),
+  ): Promise<boolean>;
   releaseModel(token: string): Promise<void>;
   coolDown(until: string): Promise<void>;
   exportConclusions(

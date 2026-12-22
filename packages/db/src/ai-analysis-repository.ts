@@ -1,11 +1,12 @@
-import type {
-  AiAnalysisRepository,
-  AiConfigurationRecord,
-  AiPlanningJob,
-  AiCandidate,
-  AiWork,
-  AiGroupWork,
-  AiIssueRefinement,
+import {
+  AI_AGENT_MODEL_RETRY_MS,
+  type AiAnalysisRepository,
+  type AiConfigurationRecord,
+  type AiPlanningJob,
+  type AiCandidate,
+  type AiWork,
+  type AiGroupWork,
+  type AiIssueRefinement,
 } from "@autoforge/application";
 import {
   AI_BATCH_CLASSIFICATION_STRATEGY,
@@ -22,6 +23,7 @@ import {
 import { SqlAiIssueClassification } from "./ai-issue-classification";
 import { issueMemberKey } from "./ai-issue-batch-write";
 import { SqlAiSkills } from "./ai-skills";
+import { aiAgentTurnReady } from "./ai-agent-turn-query";
 
 export type AiSqlStatement = { text: string; values: Array<string | number | null> };
 export type AiSql = (statement: AiSqlStatement) => Promise<Record<string, unknown>[]>;
@@ -43,6 +45,34 @@ const CLAIMABLE_ITEM = `j.status='analyzing' AND i.status IN ('queued','ready','
 const OPEN_INDEPENDENT_ANALYSIS = `j.status='summarizing' AND j.strategy IN (${ISSUE_STRATEGIES_SQL})`;
 const OWNED_ITEM_JOB = `EXISTS(SELECT 1 FROM ai_analysis_jobs j
   WHERE j.id=job_id AND (j.status='analyzing' OR (${OPEN_INDEPENDENT_ANALYSIS} AND evidence_key IS NOT NULL)))`;
+
+function modelAdmissionPriority(input: Parameters<AiAnalysisRepository["reserveModel"]>[0]) {
+  if (input.assistant) {
+    return statement(
+      `EXISTS(SELECT 1 FROM ai_agent_requests WHERE id=? AND phase='queued'
+        AND lease_token=? AND lease_expires_at>?)
+       AND NOT EXISTS(SELECT 1 FROM ai_model_leases WHERE assistant_request_id=?)`,
+      input.assistant.requestId,
+      input.assistant.leaseToken,
+      input.now,
+      input.assistant.requestId,
+    );
+  }
+
+  // Carry priority over the assistant's short capacity retry without holding a model slot.
+  // Long model backoff and an abandoned preparation lease leave the quota available to analysis.
+  return statement(
+    `NOT EXISTS(SELECT 1 FROM ai_agent_requests candidate
+      WHERE candidate.phase='queued' AND candidate.available_at<=?
+      AND (candidate.lease_expires_at IS NULL OR candidate.lease_expires_at<=? OR candidate.model_priority_until>?)
+      AND ${aiAgentTurnReady}
+      AND NOT EXISTS(SELECT 1 FROM ai_model_leases WHERE assistant_request_id=candidate.id)
+      AND EXISTS(SELECT 1 FROM ai_agent_settings WHERE id='default' AND enabled=1))`,
+    new Date(Date.parse(input.now) + AI_AGENT_MODEL_RETRY_MS).toISOString(),
+    input.now,
+    input.now,
+  );
+}
 
 function parseStoredModelConfiguration(serialized: string) {
   const configuration: unknown = JSON.parse(serialized);
@@ -864,6 +894,7 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
   async reserveModel(input: Parameters<AiAnalysisRepository["reserveModel"]>[0]) {
     const c = input.configuration;
     if (input.tokens > c.tokensPerMinute) return false;
+    const priority = modelAdmissionPriority(input);
     const results = await this.write([
       statement("DELETE FROM ai_model_leases WHERE expires_at<=? RETURNING token", input.now),
       statement(
@@ -872,7 +903,8 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
         window_expires_at=CASE WHEN window_expires_at<=? THEN ? ELSE window_expires_at END,last_token=?
         WHERE id='default' AND cooling_until<=? AND (window_expires_at<=? OR (requests<? AND tokens+?<=?))
         AND (SELECT COUNT(*) FROM ai_model_leases)<?
-        AND EXISTS(SELECT 1 FROM ai_model_configuration WHERE id='default' AND revision=?) RETURNING id`,
+        AND EXISTS(SELECT 1 FROM ai_model_configuration WHERE id='default' AND revision=?)
+        AND ${priority.text} RETURNING id`,
         input.now,
         input.now,
         input.tokens,
@@ -887,14 +919,16 @@ export class SqlAiAnalysisRepository implements AiAnalysisRepository {
         c.tokensPerMinute,
         c.concurrency,
         input.revision,
+        ...priority.values,
       ),
       statement(
-        `INSERT INTO ai_model_leases(token,expires_at,job_id,stage) SELECT ?,?,?,?
+        `INSERT INTO ai_model_leases(token,expires_at,job_id,stage,assistant_request_id) SELECT ?,?,?,?,?
          WHERE EXISTS(SELECT 1 FROM ai_model_admission WHERE id='default' AND last_token=?) RETURNING token`,
         input.token,
         input.expiresAt,
         input.work?.jobId ?? null,
         input.work?.stage ?? null,
+        input.assistant?.requestId ?? null,
         input.token,
       ),
     ]);

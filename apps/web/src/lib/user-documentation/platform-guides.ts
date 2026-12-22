@@ -649,21 +649,27 @@ export const platformGuides: readonly DocumentationArticle[] = [
           "调用记录",
           "调用者",
           "连续对话",
+          "异步助手并发",
+          "助手优先级",
           "新会话",
           "版本号执行任务",
           "同名任务",
           "选择执行批次",
           "暂停执行",
           "自动发起执行",
+          "25 秒直接返回",
+          "HTTP 200",
+          "HTTP 202",
         ],
         diagram: {
           title: "异步助手从接收到回调",
-          caption: "接入方收到确认后可继续处理其他请求。助手在后台按用户权限执行，再回传结果。",
+          caption:
+            "助手在后台按用户权限处理。25 秒内直接返回结果，超时后先确认受理，再通过 Webhook 发送结果。",
           nodes: [
             { title: "提交请求", detail: "接入密钥、账号与内容" },
-            { title: "即时确认", detail: "返回原文和请求编号" },
-            { title: "后台处理", detail: "续接对话并校验权限" },
-            { title: "结果回调", detail: "发送用户名与结果内容" },
+            { title: "保存请求", detail: "持久化并唤醒后台" },
+            { title: "后台处理", detail: "按账号排队并校验权限" },
+            { title: "交付结果", detail: "HTTP 返回或回调" },
           ],
         },
         steps: [
@@ -680,12 +686,12 @@ export const platformGuides: readonly DocumentationArticle[] = [
           {
             title: "提交请求并接收结果",
             detail:
-              "POST /api/v1/ai-agent/requests，JSON 包含 username 和 content。HTTP 202 返回原请求内容、requestId 和 sessionId。后台按账号当前权限查询或执行，再按已保存的字段映射发送 JSON 回调。",
+              "POST /api/v1/ai-agent/requests，JSON 包含 username 和 content。客户端等待时间应超过 25 秒。HTTP 200 的 message 是助手结果，HTTP 202 的 message 是受理提示，随后由 Webhook 发送结果。两种响应都带原用户名、请求内容、requestId 和 sessionId。",
           },
           {
             title: "查看调用记录",
             detail:
-              "点击“调用记录”打开弹窗，按完整用户名筛选。展开对应行可查看请求原文、助手回复、会话轮次和回调状态。",
+              "在“接入配置”旁的“调用记录”按完整用户名筛选。较窄的窗口中记录显示在配置下方。展开对应行可查看请求原文、助手回复、会话轮次和回调次数，列表标记“已直接返回”或“已回调”。",
           },
         ],
         table: {
@@ -702,8 +708,9 @@ export const platformGuides: readonly DocumentationArticle[] = [
           "例如将 content 写成“执行 2.3.1 版本的支付冒烟任务”，或“查询批次 #123 的执行结果”。平台按界面上的版本号、任务名或批次编号定位，唯一匹配即可办理。每条请求处理一项操作。",
           "出现同名任务或多个在途批次时，助手列出符合权限的候选。可在同一会话回复“第2个”，或补充项目名、版本号和显示的批次编号。名称相近时，先核对完整任务名。",
           "同一账号默认继续当前对话，例如提交执行后可再说“暂停它”。需要另开对话时，在第一条消息加入 newSession: true。旧会话仍可在调用记录中查看。Full 将会话保存于 PostgreSQL，Redis 加速读取，Lite 使用本地数据库和进程内缓存。",
-          "发起或停止后，助手等待批次进入终态再回调。通过、失败和超时计数使用用户可查看的执行结果。暂停与继续在控制动作完成后回调。",
-          "调用方重发同一请求时，可复用 Idempotency-Key。通过 GET /api/v1/ai-agent/requests/{requestId} 查询排队、执行等待或回调状态。接收端可按回调中的 Idempotency-Key 请求头去重。",
+          "不同账号可以并发处理，同一账号的请求按受理顺序执行，开启新会话也遵循此顺序。助手和 AI 初析共享模型总并发与调用限额。有待处理的助手时，下一空闲模型额度优先给助手，已发出的初析调用继续完成。结果已生成的请求进入独立交付流程。",
+          "发起、暂停、继续或停止指令保存后，助手立即发送该指令的处理结果。启动回执包含批次编号和详情链接，停止回执确认终止指令已提交。查询执行结果或安排定时汇报可获取批次进展和通过率。",
+          "调用方重发同一请求时，可复用 Idempotency-Key。通过 GET /api/v1/ai-agent/requests/{requestId} 查询处理状态和已完成的交付渠道。接收端可按回调中的 Idempotency-Key 请求头去重。",
         ],
         links: [
           { label: "配置模型连接", topic: "platform-settings", section: "identity-ai" },
@@ -712,12 +719,24 @@ export const platformGuides: readonly DocumentationArticle[] = [
             topic: "platform-settings",
             section: "ai-agent-webhook-mapping",
           },
+          {
+            label: "安排定时执行汇报",
+            topic: "platform-settings",
+            section: "ai-agent-scheduled-reports",
+          },
         ],
       },
       {
         id: "ai-agent-webhook-mapping",
         title: "自定义异步助手 Webhook 字段",
-        keywords: ["回调请求体字段映射", "添加映射", "JSON 字段", "receiver", "username", "msg"],
+        keywords: [
+          "回调请求体字段映射",
+          "添加映射",
+          "JSON 字段",
+          "receiver",
+          "username",
+          "message",
+        ],
         diagram: {
           title: "结果回调字段映射",
           caption: "示例把平台用户名发给 receiver，把助手回复发给 content，并附加消息类型。",
@@ -732,7 +751,7 @@ export const platformGuides: readonly DocumentationArticle[] = [
           {
             title: "填写接收方字段名",
             detail:
-              "具有平台配置管理权限的管理员进入“平台设置 → 异步助手”。在“回调请求体字段映射”修改默认字段，例如将 username 改为 receiver，取值来源保持“平台用户名”。content 的取值来源是“助手回复（msg）”。",
+              "具有平台配置管理权限的管理员进入“平台设置 → 异步助手”。在“回调请求体字段映射”修改默认字段，例如将 username 改为 receiver，取值来源保持“平台用户名”。content 的取值来源是“助手回复（message）”。",
           },
           {
             title: "添加字段并保存",
@@ -749,12 +768,47 @@ export const platformGuides: readonly DocumentationArticle[] = [
           columns: ["接收字段名", "取值来源", "回调值示例"],
           rows: [
             ["receiver", "平台用户名（username）", "operator"],
-            ["content", "助手回复（msg）", "回归任务已完成。"],
+            ["content", "助手回复（message）", "回归任务已完成。"],
             ["messageType", "固定文本", "text"],
           ],
         },
         paragraphs: [
-          "回调值使用 JSON 字符串。新配置用于保存后受理的请求，已受理请求及其重试沿用受理时的地址和字段映射。提交请求与 HTTP 202 确认使用 username 和 content，回调接收方以 Idempotency-Key 请求头去重。",
+          "回调值使用 JSON 字符串。新配置用于保存后受理的请求，已受理请求及其重试沿用受理时的地址和字段映射。HTTP 200 和 202 响应的字段固定，映射应用于 Webhook。回调接收方以 Idempotency-Key 请求头去重。",
+        ],
+      },
+      {
+        id: "ai-agent-scheduled-reports",
+        title: "安排定时执行汇报",
+        keywords: ["定时汇报", "批次进展", "通过率", "半小时", "明天七点半", "待定时汇报"],
+        diagram: {
+          title: "异步助手定时汇报流程",
+          caption: "助手先发送计划的确认消息。到点读取实际进度，再使用同一组回调配置发送汇报。",
+          nodes: [
+            { title: "提出汇报请求", detail: "批次号和时间" },
+            { title: "保存计划", detail: "确认首次汇报时间" },
+            { title: "到点读取进度", detail: "复查执行权限" },
+            { title: "发送汇报结果", detail: "进度和通过率" },
+          ],
+        },
+        steps: [
+          {
+            title: "指定批次和汇报时间",
+            detail:
+              "具有执行查看权限的用户可以说“每隔半个小时给我发一下批次 #123 的执行进展和通过率”，也可以说“明天早上七点半给我汇报批次 #123 的最终进展”。具体时刻按平台设置的时区计算。",
+          },
+          {
+            title: "查看回执与汇报",
+            detail:
+              "计划保存后会收到确认和首次时间。到点回调包括批次状态、轮次、通过率和详情链接。一次性计划在指定时刻汇报最新进度，批次已结束时发送最终结果。周期计划在首次观察到批次结束时发送最终结果并结束。",
+          },
+          {
+            title: "核对计划时间",
+            detail:
+              "管理员可在“平台设置 → 异步助手 → 调用记录”筛选用户，展开“待定时汇报”记录查看计划时间。每次汇报独立投递，接收方使用回调请求头 Idempotency-Key 区分不同期次和去重。",
+          },
+        ],
+        paragraphs: [
+          "每次汇报都会复查账号状态和执行查看权限。权限失效或批次已移除时停止后续汇报。平台重启后恢复已保存的计划，错过多个周期时发送一份最新状态并接回原定间隔。",
         ],
       },
       {

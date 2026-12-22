@@ -4,15 +4,18 @@ import { tmpdir } from "node:os";
 import { basename, resolve } from "node:path";
 import { Pool } from "pg";
 import { describe, expect, it } from "vitest";
+import { aiModelConfigurationSchema } from "@autoforge/contracts";
 import { DEFAULT_PROJECT_ID } from "@autoforge/domain";
 import { createAttemptLogStore } from "../src/attempt-log-store";
 import { createSqliteDatabase } from "../src/database";
 import { runSqliteMigrations } from "../src/migrations";
 import { createPostgresDatabase, runPostgresMigrations } from "../src/postgres-database";
 import { PostgresAiAgentRepository } from "../src/postgres-ai-agent";
+import { PostgresAiAnalysisRepository } from "../src/postgres-ai-analysis";
 import { PostgresExecutionControlRepository } from "../src/postgres-execution-control";
 import { PostgresIdentityAccessRepository } from "../src/postgres-identity-access";
 import { SqliteAiAgentRepository } from "../src/sqlite-ai-agent";
+import { SqliteAiAnalysisRepository } from "../src/sqlite-ai-analysis";
 import { SqliteExecutionControlRepository } from "../src/sqlite-execution-control";
 import { SqliteIdentityAccessRepository } from "../src/sqlite-identity-access";
 
@@ -53,7 +56,7 @@ for (const dialect of ["sqlite", "postgresql"] as const) {
             expect(initial).toMatchObject({ revision: 1, webhookUrl: url, webhookMappings: [] });
             const webhookMappings = [
               { field: "receiver", source: "username" },
-              { field: "content", source: "msg" },
+              { field: "content", source: "message" },
               { field: "messageType", source: "literal", value: "执行反馈" },
             ] as const;
             const configured = { ...initial, revision: 2, webhookMappings: [...webhookMappings] };
@@ -77,12 +80,361 @@ for (const dialect of ["sqlite", "postgresql"] as const) {
             expect(await repository.get("before-upgrade")).toMatchObject({
               webhookUrl: url,
               webhookMappings: [],
+              httpReplyDeadlineAt: null,
+              httpReplyDeliveredAt: null,
+            });
+            const legacyMappings = JSON.stringify({
+              schemaVersion: 1,
+              mappings: [{ field: "content", source: "msg" }],
+            });
+            await query(
+              "UPDATE ai_agent_requests SET webhook_mappings_json=? WHERE id='before-upgrade'",
+              [legacyMappings],
+            );
+            await query("UPDATE ai_agent_settings SET webhook_mappings_json=? WHERE id='default'", [
+              legacyMappings,
+            ]);
+            const renamed = [{ field: "content", source: "message" }];
+            expect(await repository.settings()).toMatchObject({ webhookMappings: renamed });
+            expect(await repository.get("before-upgrade")).toMatchObject({
+              webhookMappings: renamed,
             });
           } finally {
             await close();
           }
         } finally {
           await rm(previousMigrations, { recursive: true, force: true });
+        }
+      });
+
+      it("claims different users concurrently and preserves a user's order across new conversations", async () => {
+        const { repository, query, close } = await fixture(dialect);
+        try {
+          await enableAssistant(repository);
+          await seedCaller(query, "alice");
+          await seedCaller(query, "bob");
+          const first = await repository.enqueue(assistantRequest("alice", "alice-first"));
+          const second = await repository.enqueue({
+            ...assistantRequest("alice", "alice-second"),
+            newSession: true,
+            receivedAt: new Date(Date.parse(since) - 50).toISOString(),
+          });
+          const independent = await repository.enqueue(assistantRequest("bob", "bob-first"));
+          expect(first?.sessionId).not.toBe(second?.sessionId);
+          const claim = (leaseToken: string, lane: "request" | "callback" = "request") =>
+            repository.claim({ leaseToken, now: since, expiresAt: afterLease, lane });
+          expect(await claim("callback-before-result", "callback")).toBeNull();
+          expect(
+            await repository.claim({
+              leaseToken: "web-head-start",
+              now: since,
+              expiresAt: afterLease,
+              lane: "request",
+              createdBefore: new Date(Date.parse(since) - 1_000).toISOString(),
+            }),
+          ).toBeNull();
+          const simultaneous = await Promise.all([
+            claim("lane-1"),
+            claim("lane-2"),
+            claim("lane-3"),
+          ]);
+          expect(simultaneous.flatMap((work) => (work ? [work.id] : [])).sort()).toEqual(
+            [first!.id, independent!.id].sort(),
+          );
+          const alice = simultaneous.find((work) => work?.id === first?.id)!;
+          expect(await repository.transition(alice, { phase: "action" }, since)).toBe(true);
+          const command = await claim("alice-action");
+          expect(command?.id).toBe(first?.id);
+          expect(await claim("same-user-still-blocked")).toBeNull();
+
+          const result = { content: "操作已提交", access: [] };
+          expect(await repository.transition(command!, { phase: "callback", result }, since)).toBe(
+            true,
+          );
+          expect((await claim("slow-callback", "callback"))?.id).toBe(first?.id);
+          expect((await claim("alice-next"))?.id).toBe(second?.id);
+        } finally {
+          await close();
+        }
+      });
+
+      it("gives waiting assistants the next model slot and lets initial analysis use the remaining quota", async () => {
+        const { repository, models, query, close } = await fixture(dialect);
+        try {
+          await enableAssistant(repository);
+          await seedCaller(query, "alice");
+          await seedCaller(query, "bob");
+          const configuration = aiModelConfigurationSchema.parse({
+            baseUrl: "http://model.internal/v1",
+            modelId: "fixture",
+            concurrency: 2,
+          });
+          await models.saveConfiguration({ revision: 1, configuration, encryptedKey: null }, 0);
+          const time = (offset: number) => new Date(Date.parse(since) + offset).toISOString();
+          const admission = (token: string, now = since) => ({
+            token,
+            configuration,
+            revision: 1,
+            now,
+            expiresAt: time(60_000),
+            tokens: 100,
+          });
+          const claim = (leaseToken: string, now = since) =>
+            repository.claim({ leaseToken, now, expiresAt: afterLease, lane: "request" });
+          expect(await models.reserveModel(admission("already-analyzing"))).toBe(true);
+          const alice = await repository.enqueue(assistantRequest("alice", "alice-one"));
+          await repository.enqueue({ ...assistantRequest("alice", "alice-two"), newSession: true });
+          expect(await models.reserveModel(admission("analysis-must-yield"))).toBe(false);
+          const waiting = (await claim("alice-preparing"))!;
+          expect(waiting.id).toBe(alice?.id);
+          expect(await models.reserveModel(admission("not-before-preparation"))).toBe(false);
+          expect(
+            await repository.transition(
+              waiting,
+              { phase: "queued", availableAt: time(1_000) },
+              since,
+            ),
+          ).toBe(true);
+          expect(await models.reserveModel(admission("not-during-short-retry"))).toBe(false);
+
+          const work = (await claim("alice-model", time(1_000)))!;
+          expect(
+            await models.reserveModel({
+              ...admission("obsolete-worker", time(1_000)),
+              assistant: { requestId: work.id, leaseToken: waiting.leaseToken },
+            }),
+          ).toBe(false);
+          expect(
+            await models.reserveModel({
+              ...admission("alice-active", time(1_000)),
+              assistant: { requestId: work.id, leaseToken: work.leaseToken },
+            }),
+          ).toBe(true);
+          expect((await models.runtime({ now: time(1_000) })).activeRequests).toBe(2);
+          await models.releaseModel("already-analyzing");
+          expect(await models.reserveModel(admission("analysis-in-parallel", time(1_000)))).toBe(
+            true,
+          );
+
+          const bob = await repository.enqueue(assistantRequest("bob", "bob-one"));
+          const preparing = await claim("abandoned-preparation", time(1_000));
+          expect(preparing?.id).toBe(bob?.id);
+          await models.releaseModel("analysis-in-parallel");
+          expect(await models.reserveModel(admission("bob-has-priority", time(2_000)))).toBe(false);
+          expect(
+            await models.reserveModel(admission("abandoned-priority-expired", time(7_000))),
+          ).toBe(true);
+          expect((await models.runtime({ now: time(7_000) })).activeRequests).toBe(2);
+        } finally {
+          await close();
+        }
+      });
+
+      it("reserves fast replies for HTTP and releases expired requests to the callback worker", async () => {
+        const { repository, query, close } = await fixture(dialect);
+        try {
+          await seedCaller(query, "operator");
+          await repository.saveSettings({
+            revision: 1,
+            enabled: true,
+            webhookUrl: "http://callback.internal/results",
+            webhookMappings: [],
+            keyHash: "fixture-hash",
+          });
+          const time = (offset: number) => new Date(Date.now() + offset).toISOString();
+          const claim = (leaseToken: string) =>
+            repository.claim({ leaseToken, now: time(0), expiresAt: time(60_000) });
+          const submission = {
+            actorId: "operator",
+            username: "operator",
+            content: "查看任务",
+            newSession: false,
+            settingsRevision: 1,
+          };
+          const fast = {
+            ...submission,
+            id: randomUUID(),
+            requestKey: "fast-query",
+            receivedAt: time(0),
+            httpReplyDeadlineAt: time(25_000),
+          };
+          await repository.enqueue(fast);
+          expect(await repository.readyHttpReplies([fast.id])).toEqual([]);
+          const answer = { content: "项目中的任务", access: [] };
+          const work = (await claim("fast-working"))!;
+          expect(
+            await repository.transition(work, { phase: "callback", result: answer }, time(0)),
+          ).toBe(true);
+          expect(await claim("callback-too-early")).toBeNull();
+          expect(await repository.readyHttpReplies([fast.id])).toEqual([
+            { id: fast.id, actorId: "operator", result: answer, httpReplyDeliveredAt: null },
+          ]);
+          expect(
+            (
+              await Promise.all([
+                repository.completeHttpReply(fast.id, time(0)),
+                repository.completeHttpReply(fast.id, time(0)),
+              ])
+            ).filter(Boolean),
+          ).toHaveLength(1);
+          expect(await repository.get(fast.id)).toMatchObject({
+            phase: "delivered",
+            callbackAttempts: 0,
+            httpReplyDeliveredAt: expect.any(String),
+          });
+          expect(await claim("no-duplicate-callback")).toBeNull();
+          expect(
+            await repository.enqueue({
+              ...fast,
+              id: randomUUID(),
+              httpReplyDeadlineAt: time(60_000),
+            }),
+          ).toMatchObject({
+            id: fast.id,
+            httpReplyDeadlineAt: fast.httpReplyDeadlineAt,
+            result: answer,
+          });
+
+          const slow = {
+            ...submission,
+            id: randomUUID(),
+            requestKey: "slow-query",
+            receivedAt: time(-28_000),
+            httpReplyDeadlineAt: time(-3_000),
+          };
+          await repository.enqueue(slow);
+          const delayed = (await claim("slow-working"))!;
+          expect(
+            await repository.transition(delayed, { phase: "callback", result: answer }, time(0)),
+          ).toBe(true);
+          // A delayed HTTP write must also lose with a timestamp captured before the expiry.
+          expect(await repository.completeHttpReply(slow.id, slow.receivedAt)).toBe(false);
+          const callback = (await claim("slow-callback"))!;
+          expect(callback).toMatchObject({ id: slow.id, phase: "callback", result: answer });
+          expect(await repository.readyHttpReplies([slow.id])).toEqual([]);
+          expect(await repository.completeHttpReply(slow.id, time(0))).toBe(false);
+          expect(
+            await repository.transition(
+              callback,
+              { phase: "delivered", callbackAttempts: 1 },
+              time(0),
+            ),
+          ).toBe(true);
+          expect(await repository.get(slow.id)).toMatchObject({
+            phase: "delivered",
+            callbackAttempts: 1,
+            httpReplyDeliveredAt: null,
+          });
+        } finally {
+          await close();
+        }
+      });
+
+      it("persists a report and future wakeup once and recovers abandoned occurrences", async () => {
+        const { repository, query, close } = await fixture(dialect);
+        try {
+          await seedCaller(query, "operator");
+          const webhookUrl = "http://callback.internal/results";
+          const webhookMappings = [{ field: "reply", source: "message" as const }];
+          await repository.saveSettings({
+            revision: 1,
+            enabled: true,
+            webhookUrl,
+            webhookMappings,
+            keyHash: "fixture-hash",
+          });
+          const parent = await repository.enqueue({
+            id: randomUUID(),
+            actorId: "operator",
+            username: "operator",
+            content: "定时汇报进展",
+            requestKey: "report-plan",
+            newSession: false,
+            settingsRevision: 1,
+            receivedAt: since,
+          });
+          const claim = (leaseToken: string, now: string) =>
+            repository.claim({
+              leaseToken,
+              now,
+              expiresAt: new Date(Date.parse(now) + 10_000).toISOString(),
+            });
+          const expired = (await claim("plan-abandoned", since))!;
+          const plan = (await claim("plan-recovered", afterLease))!;
+          const firstDue = "2026-12-21T00:30:00.000Z";
+          const followingDue = "2026-12-21T01:00:00.000Z";
+          const report = {
+            id: randomUUID(),
+            content: "定时汇报批次 #123 的执行进展",
+            scheduledFor: firstDue,
+            action: {
+              action: "report_progress" as const,
+              targetId: "batch-123",
+              projectId: DEFAULT_PROJECT_ID,
+              intervalMinutes: 30,
+              timeZone: "Asia/Shanghai",
+            },
+          };
+          const next = {
+            phase: "callback" as const,
+            result: { content: "已安排汇报", access: [] },
+            scheduledReport: report,
+          };
+          expect(await repository.transition(expired, next, afterLease)).toBe(false);
+          expect(await repository.get(report.id)).toBeNull();
+          await expect(
+            repository.transition(
+              plan,
+              { ...next, scheduledReport: { ...report, id: plan.id } },
+              afterLease,
+            ),
+          ).rejects.toThrow();
+          expect(await repository.get(plan.id)).toMatchObject({ phase: "queued" });
+          expect(await repository.transition(plan, next, afterLease)).toBe(true);
+          expect(await repository.transition(plan, next, afterLease)).toBe(false);
+          const wakeupTable = dialect === "sqlite" ? "queue_jobs" : "transactional_outbox";
+          const wakeups = await query(
+            `SELECT available_at FROM ${wakeupTable} WHERE message_id=?`,
+            [report.id],
+          );
+          expect(new Date(String(wakeups[0]?.available_at)).toISOString()).toBe(firstDue);
+          const acknowledgement = (await claim("acknowledgement", afterLease))!;
+          expect(acknowledgement.id).toBe(parent?.id);
+          await repository.transition(acknowledgement, { phase: "delivered" }, afterLease);
+          await repository.saveSettings({
+            revision: 2,
+            enabled: true,
+            webhookUrl: "http://callback.internal/new",
+            webhookMappings: [],
+            keyHash: "fixture-hash",
+          });
+          expect(await claim("too-early", "2026-12-21T00:29:59.999Z")).toBeNull();
+          const [first, duplicate] = await Promise.all([
+            claim("first", firstDue),
+            claim("duplicate", firstDue),
+          ]);
+          expect([first, duplicate].filter(Boolean)).toHaveLength(1);
+          const live = (first ?? duplicate)!;
+          expect(live).toMatchObject({
+            id: report.id,
+            sessionId: null,
+            reportScheduleId: parent?.id,
+            reportScheduledFor: firstDue,
+            webhookUrl,
+            webhookMappings,
+          });
+          const following = { ...report, id: randomUUID(), scheduledFor: followingDue };
+          expect(
+            await repository.transition(live, { ...next, scheduledReport: following }, firstDue),
+          ).toBe(true);
+          expect(await repository.get(following.id)).toMatchObject({
+            reportScheduleId: parent?.id,
+            reportScheduledFor: followingDue,
+            webhookUrl,
+            webhookMappings,
+          });
+        } finally {
+          await close();
         }
       });
 
@@ -489,6 +841,29 @@ function seedCaller(query: Awaited<ReturnType<typeof fixture>>["query"], id: str
   );
 }
 
+function enableAssistant(repository: Awaited<ReturnType<typeof fixture>>["repository"]) {
+  return repository.saveSettings({
+    revision: 1,
+    enabled: true,
+    webhookUrl: "http://callback.internal/results",
+    webhookMappings: [],
+    keyHash: "fixture-hash",
+  });
+}
+
+function assistantRequest(actorId: string, id: string) {
+  return {
+    id,
+    actorId,
+    username: actorId,
+    content: "查看任务",
+    requestKey: id,
+    newSession: false,
+    settingsRevision: 1,
+    receivedAt: since,
+  };
+}
+
 async function fixture(
   dialect: "sqlite" | "postgresql",
   migrationsFolder = resolve(`packages/db/drizzle/${dialect}`),
@@ -502,6 +877,7 @@ async function fixture(
     });
     return {
       repository: new SqliteAiAgentRepository(sqlite),
+      models: new SqliteAiAnalysisRepository(sqlite),
       controls: new SqliteExecutionControlRepository(sqlite, logStore),
       identities: new SqliteIdentityAccessRepository(sqlite),
       migrate: (folder: string) => runSqliteMigrations(sqlite.client, folder),
@@ -544,6 +920,7 @@ async function fixture(
   }
   return {
     repository: new PostgresAiAgentRepository(postgres),
+    models: new PostgresAiAnalysisRepository(postgres),
     controls: new PostgresExecutionControlRepository(postgres, logStore),
     identities: new PostgresIdentityAccessRepository(postgres),
     migrate: (folder: string) => runPostgresMigrations(postgres.pool, folder),

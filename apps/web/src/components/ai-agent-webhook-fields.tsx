@@ -33,11 +33,11 @@ export function aiAgentWebhookMappingsFromDrafts(
 
 const sourceOptions = [
   { value: "username", label: "平台用户名（username）" },
-  { value: "msg", label: "助手回复（msg）" },
+  { value: "message", label: "助手回复（message）" },
   { value: "literal", label: "固定文本" },
 ];
 const mappingLabel = "回调请求体字段映射";
-const fieldColumns = "grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_32px] gap-x-3";
+const fieldColumns = "grid min-w-0 grid-cols-[minmax(0,4fr)_minmax(0,5fr)_32px] gap-x-3";
 
 export function AiAgentWebhookFields({ initial }: { initial: AiAgentWebhookMappingDraft[] }) {
   const form = Form.useFormInstance<{ webhookMappings: AiAgentWebhookMappingDraft[] }>();
@@ -112,7 +112,7 @@ export function AiAgentWebhookFields({ initial }: { initial: AiAgentWebhookMappi
               <Button
                 icon={<Plus size={15} />}
                 {...(fields.length >= AI_AGENT_WEBHOOK_MAPPING_LIMIT ? { disabled: true } : {})}
-                onClick={() => add({ field: "", source: "msg" })}
+                onClick={() => add({ field: "", source: "message" })}
               >
                 添加映射
               </Button>
