@@ -14,6 +14,7 @@ export type RoundCaseRowModel = {
   run: ExecutionRun;
   attempt: RunAttempt | undefined;
   round: number;
+  environmentIp?: string;
 };
 
 /** A control-plane failure can finish a run before an attempt or log exists. */

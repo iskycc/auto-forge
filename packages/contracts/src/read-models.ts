@@ -93,7 +93,7 @@ export const readModelQuerySchema = z.discriminatedUnion("kind", [
   scope.extend({ kind: z.literal("analytics"), filter: analyticsFilterSchema }),
   analysisScope.extend({
     kind: z.literal("batch_comparison"),
-    snapshotVersion: z.literal(2).optional(),
+    snapshotVersion: z.union([z.literal(2), z.literal(3)]).optional(),
     rightProjectId: identifier.optional(),
     leftBatchId: identifier,
     rightBatchId: identifier,
@@ -248,6 +248,20 @@ export const batchComparisonManifestSchema = analyticsBatchComparisonSchema
       slower: z.number().int().nonnegative(),
       faster: z.number().int().nonnegative(),
     }),
+    regressions: z
+      .object({
+        failed: z.number().int().nonnegative(),
+        timedOut: z.number().int().nonnegative(),
+        examples: z
+          .array(
+            z.object({
+              name: z.string().max(240),
+              outcome: z.enum(["failed", "timed_out"]),
+            }),
+          )
+          .max(10),
+      })
+      .optional(),
   });
 export type BatchComparisonManifest = z.infer<typeof batchComparisonManifestSchema>;
 

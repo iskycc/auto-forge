@@ -825,6 +825,45 @@ for (const dialect of ["sqlite", "postgresql"] as const) {
           expect(
             (await repository.batches({ ...activeQuery, reference: "#43" })).map(({ id }) => id),
           ).toEqual(["active-43"]);
+
+          for (const [stage, version, name, kind] of [
+            ["journey-stage", "version-231", "SIT", "journey"],
+            ["standard-stage", "version-232", "SIT", "standard"],
+          ] as const) {
+            await query(
+              `INSERT INTO test_stages(id,project_id,project_version_id,name,normalized_name,position,created_at,updated_at)
+                VALUES (?,'payments',?,?,LOWER(?),1,?,?)`,
+              [stage, version, name, name, since, since],
+            );
+            await query(
+              `INSERT INTO ddt_cases(id,project_id,project_version_id,test_stage_id,case_id,case_id_normalized,
+                 sr_num,sr_num_normalized,case_kind,data_json,created_at,updated_at)
+                VALUES (?,'payments',?,?,'支付_A','支付_a','SR123','sr123',?,'{}',?,?)`,
+              [`case-${kind}`, version, stage, kind, since, since],
+            );
+          }
+          const caseQuery = {
+            projectIds: ["payments"],
+            project: null,
+            version: null,
+            stage: "SIT",
+            target: { caseId: "支付_A", caseKind: null },
+            limit: 6,
+          };
+          expect((await repository.cases(caseQuery)).map(({ kind }) => kind)).toEqual([
+            "journey",
+            "standard",
+          ]);
+          expect(
+            await repository.cases({
+              ...caseQuery,
+              version: "2.3.1",
+              target: { caseId: "支付_a", caseKind: "journey" },
+            }),
+          ).toMatchObject([
+            { projectId: "payments", testStageId: "journey-stage", kind: "journey" },
+          ]);
+          expect(await repository.cases({ ...caseQuery, projectIds: ["unrelated"] })).toEqual([]);
         } finally {
           await close();
         }
@@ -986,6 +1025,13 @@ for (const dialect of ["sqlite", "postgresql"] as const) {
             onlineNodes: 1,
             freeSlots: 2,
           });
+          expect(await repository.runnerTargets("RESERVED", 6)).toEqual([
+            { id: "reserved-node", name: "reserved-node" },
+          ]);
+          await query("UPDATE runners SET name='Δ节点' WHERE id='revoked-node'", []);
+          expect(await repository.runnerTargets("Δ节点", 6)).toEqual([
+            { id: "revoked-node", name: "Δ节点" },
+          ]);
           expect(
             await repository.runnerCapacity({ ...input, runner: "offline-node" }),
           ).toMatchObject({

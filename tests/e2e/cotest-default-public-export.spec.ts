@@ -128,6 +128,7 @@ test("public execution exports the same failure-analysis Excel anonymously and r
     },
   });
   expect(heartbeat.status()).toBe(200);
+  const addresses = ["10.0.0.21", "2001:db8:abcd:ef01:2345:6789:abcd:7890"];
   const configured = await browserJson(page, `/api/v1/case-suites/${fixture.suite.id}`, {
     method: "PATCH",
     body: {
@@ -139,7 +140,7 @@ test("public execution exports the same failure-analysis Excel anonymously and r
           enabled: false,
           suiteName: "Export verification",
           testName: "Regression",
-          environmentAddresses: ["10.0.0.21"],
+          environmentAddresses: addresses,
         },
       },
     },
@@ -153,8 +154,10 @@ test("public execution exports the same failure-analysis Excel anonymously and r
   const batchId = created.body.id;
   const claims = await claimCases(page, runner);
   expect(claims).toHaveLength(2);
+  expect(
+    claims.map((claim) => claim.assignment.executionSpec.adapter?.environmentAddress).sort(),
+  ).toEqual([...addresses].sort());
   for (const [index, claim] of claims.entries()) {
-    expect(claim.assignment.executionSpec.adapter?.environmentAddress).toBe("10.0.0.21");
     expect(claim.assignment.executionSpec.inputs.some((input) => input.kind === "jar-bundle")).toBe(
       true,
     );
@@ -192,6 +195,41 @@ test("public execution exports the same failure-analysis Excel anonymously and r
   const visitorContext = await browser.newContext();
   try {
     const visitor = await visitorContext.newPage();
+    for (const [target, url, access] of [
+      [page, `/run-batches/${batchId}`, "console"],
+      [visitor, publication.body.shareUrl, "public"],
+    ] as const) {
+      await target.goto(url);
+      await openExecutionCaseDetails(target);
+      const cases = target.getByRole("dialog", { name: "用例执行明细", exact: true });
+      await expect(
+        cases.getByRole("columnheader", { name: "执行环境 IP", exact: true }),
+      ).toBeVisible();
+      for (const claim of claims) {
+        const { className, adapter } = claim.assignment.executionSpec;
+        const row = cases
+          .getByRole("row")
+          .filter({ has: target.locator(`[title="${className}"]`) });
+        await expect(
+          row.getByRole("cell", { name: adapter!.environmentAddress!, exact: true }),
+        ).toBeVisible();
+      }
+      await capture(target, testInfo, `execution-environment-ip-${access}`);
+      await target.setViewportSize({ width: 1024, height: 768 });
+      const table = cases.getByRole("table").filter({
+        has: target.getByRole("columnheader", { name: "执行环境 IP", exact: true }),
+      });
+      const tableOverflow = () =>
+        table.evaluate((element) => {
+          const scrollContainer = element.closest(".table-scroll")!;
+          return scrollContainer.scrollWidth - scrollContainer.clientWidth;
+        });
+      await expect.poll(tableOverflow).toBeLessThanOrEqual(1);
+      await cases.locator('select[aria-label="明细查看范围"]').selectOption("all");
+      await expect(table.getByRole("columnheader", { name: "轮次", exact: true })).toBeVisible();
+      await expect.poll(tableOverflow).toBeLessThanOrEqual(1);
+      await capture(target, testInfo, `execution-environment-ip-all-rounds-${access}`);
+    }
     for (const scope of ["round", "all", "final"]) {
       const query = `scope=${scope}${scope === "round" ? "&round=1" : ""}&template=failure-analysis`;
       const authenticated = await page.request.get(
@@ -207,6 +245,8 @@ test("public execution exports the same failure-analysis Excel anonymously and r
       expect(publicRows).toEqual(consoleRows);
       expect(publicRows).toHaveLength(2);
       expect(publicRows[1]!.join(" ")).toContain("业务断言失败");
+      expect(publicRows[0]!.join(" ")).not.toContain("执行环境 IP");
+      for (const address of addresses) expect(publicRows.flat()).not.toContain(address);
     }
     const blocked = await visitor.request.get(
       `${testInfo.project.use.baseURL}/api/v1/run-batches/${randomUUID()}/export?public=1&scope=final&template=failure-analysis`,

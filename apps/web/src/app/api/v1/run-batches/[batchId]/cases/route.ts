@@ -11,6 +11,7 @@ type Context = { params: Promise<{ batchId: string }> };
 
 const querySchema = z.object({
   cached: z.enum(["1"]).optional(),
+  environmentIp: z.literal("1").optional(),
   runnerId: z.string().min(1).max(160).optional(),
   executionRound: z.coerce.number().int().positive().optional(),
   scope: z.union([
@@ -78,6 +79,7 @@ export async function GET(request: Request, context: Context): Promise<NextRespo
           round: key.round,
           ...(key.attemptId ? { attemptId: key.attemptId } : {}),
         })),
+        input.environmentIp === "1",
       );
       return NextResponse.json(
         { items, total: snapshot.total },
@@ -96,6 +98,7 @@ export async function GET(request: Request, context: Context): Promise<NextRespo
       direction: input.direction,
       page: input.page,
       pageSize: input.pageSize,
+      ...(input.environmentIp ? { includeEnvironmentIp: true } : {}),
     });
     return NextResponse.json(result, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {

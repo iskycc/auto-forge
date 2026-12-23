@@ -94,6 +94,7 @@ export const jenkinsDependencyBuildSchema = z
 export const jenkinsDependencyViewSchema = z.object({
   revision: z.number().int().nonnegative(),
   buildRevision: z.number().int().nonnegative(),
+  configured: z.boolean().optional(),
   configuration: jenkinsDependencyConnectionSchema
     .omit({ apiToken: true })
     .extend({ apiTokenConfigured: z.boolean() })

@@ -76,11 +76,21 @@ export type AiAgentTask = AiAgentTarget & {
 };
 
 export type AiAgentBatch = AiAgentTarget & {
+  suiteId: string;
   sequenceNumber: number;
   status: RunBatchStatus;
   createdAt: string;
+  startedAt: string | null;
   pauseRequestedAt: string | null;
   terminationRequestedAt: string | null;
+};
+
+export type AiAgentCase = AiAgentTarget & {
+  projectVersionId: string;
+  testStageId: string;
+  stageName: string | null;
+  identifier: string;
+  kind: "testng" | "standard" | "journey";
 };
 
 export type AiAgentExecutionProgress = {
@@ -170,8 +180,18 @@ export interface AiAgentRepository {
       activeOnly: boolean;
       inFlightAt?: string;
       tasksOnly?: boolean;
+      terminalOnly?: boolean;
+      suiteId?: string;
+      before?: Pick<AiAgentBatch, "createdAt" | "id">;
     },
   ): Promise<AiAgentBatch[]>;
+  cases(
+    input: AiAgentScope & {
+      stage: string | null;
+      target: { className: string } | { caseId: string; caseKind: "standard" | "journey" | null };
+    },
+  ): Promise<AiAgentCase[]>;
+  runnerTargets(reference: string, limit: number): Promise<Array<{ id: string; name: string }>>;
   executionProgress(batchId: string, projectId: string): Promise<AiAgentExecutionProgress | null>;
   executionTimingHistory(batchId: string, projectId: string): Promise<AiAgentExecutionTiming[]>;
   runnerCapacity(input: {

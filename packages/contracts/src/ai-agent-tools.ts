@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { aiAgentReportIntervalSchema } from "./ai-agent";
+import { ddtCaseLookupSchema } from "./ddt";
+import { executionSpecSchema } from "./execution";
 
 const reference = z.string().trim().min(1).max(256);
 const scope = { project: reference.nullable(), version: reference.nullable() };
@@ -21,7 +23,7 @@ const tools = {
   },
   inspect_execution_status: {
     description:
-      "查询在途用例任务、执行机剩余槽位或某批次的进度和耗时，可在同一次调用中组合。activeBatches 的 project、version、task 用于筛选在途列表，不查列表时设为 null。runnerSlots 表示查询执行机槽位，runner 为指定节点名或 null。detail 为 progress（进度及已执行多久）、estimate（另含按历史估算剩余时间）或 null。外层 project、version、task、batch 用于定位明细批次，batch 优先。",
+      "组合查询在途任务、指定任务或批次、执行机。activeBatches 可筛选在途列表。detail 查进度／时长或剩余时间。inspection.configuration 查任务默认配置，batchInfo 查实际 IP／拉起人／开始时间，concurrency 查生效并发及调度原因，exceptions 查异常（可限轮次或仅超时），node 查指定 runner 的资源或用例进程。外层 batch 优先于 task。",
     schema: z.strictObject({
       ...scope,
       task: reference.nullable(),
@@ -30,6 +32,51 @@ const tools = {
       runnerSlots: z.boolean(),
       runner: reference.nullable(),
       detail: z.enum(["progress", "estimate"]).nullable(),
+      inspection: z
+        .strictObject({
+          configuration: z.boolean(),
+          batchInfo: z.boolean(),
+          concurrency: z.boolean(),
+          exceptions: z
+            .strictObject({
+              round: z.int32().positive().nullable(),
+              timeoutsOnly: z.boolean(),
+            })
+            .nullable(),
+          node: z.enum(["resources", "processes"]).nullable(),
+        })
+        .nullable(),
+    }),
+  },
+  read_case_history: {
+    description:
+      "用完整 TestNG 类路径 className 或原始 DDT CaseID caseId 查询最近实际执行结果，两者二选一。可用项目、版本、测试阶段 stage 和 DDT 类型缩小范围，limit 默认 10。",
+    schema: z.strictObject({
+      ...scope,
+      stage: reference.nullable(),
+      className: executionSpecSchema.shape.className.nullable(),
+      caseId: ddtCaseLookupSchema.shape.caseId.nullable(),
+      caseKind: z.enum(["standard", "journey"]).nullable(),
+      limit: z.number().int().min(1).max(20).nullable(),
+    }),
+  },
+  compare_executions: {
+    description:
+      "比较两个执行批次的最终结果、通过转失败和耗时变化。candidateBatch 是本次编号，baselineBatch 是基准编号。问与上次对比时 baselineBatch 为 null，按同任务选上一个已结束批次。也可用任务名和版本定位本次。",
+    schema: z.strictObject({
+      ...scope,
+      task: reference.nullable(),
+      candidateBatch: reference.nullable(),
+      baselineBatch: reference.nullable(),
+    }),
+  },
+  read_system_status: {
+    description:
+      "查询平台队列积压和 AI 初析进度。按需将 queue 或 aiAnalysis 设为 true，可用 batch 指定初析批次。",
+    schema: z.strictObject({
+      queue: z.boolean(),
+      aiAnalysis: z.boolean(),
+      batch: reference.nullable(),
     }),
   },
   start_task: {

@@ -1,5 +1,4 @@
 import { projectAdapterConfigurationInputSchema } from "@autoforge/contracts";
-import { DomainError } from "@autoforge/domain";
 import { z } from "zod";
 import { NextResponse } from "next/server";
 
@@ -11,6 +10,7 @@ import {
 } from "@/lib/auth";
 import { apiErrorResponse, readJsonBody } from "@/lib/api-response";
 import { getPlatformServices } from "@/lib/services";
+import { versionRuntimeConfigurationView } from "@/lib/version-runtime-view";
 
 type Context = { params: Promise<{ projectId: string; versionId: string }> };
 
@@ -24,13 +24,20 @@ export async function GET(request: Request, context: Context): Promise<NextRespo
   try {
     const identity = await authenticateRequest(request);
     const { projectId, versionId } = await context.params;
-    authorizedProjectScope(identity, "project.read", projectId);
+    const { projectStructures, versionRuntimeAccess } = await getPlatformServices();
+    const { canManage } = await versionRuntimeAccess.permissions(identity, {
+      projectId,
+      versionId,
+    });
+    const configuration = await projectStructures.getVersionRuntimeConfiguration(
+      projectId,
+      versionId,
+    );
     return NextResponse.json(
-      await (await getPlatformServices()).projectStructures.list(projectId).then((structure) => {
-        const version = structure.versions.find((candidate) => candidate.id === versionId);
-        if (!version) throw new DomainError("PROJECT_VERSION_NOT_FOUND", "指定的项目版本不存在。");
-        return version.adapterConfiguration;
-      }),
+      canManage ? configuration : versionRuntimeConfigurationView(configuration),
+      {
+        headers: { "cache-control": "private, no-store" },
+      },
     );
   } catch (error) {
     return apiErrorResponse(error, currentRequestId);

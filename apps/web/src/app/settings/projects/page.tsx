@@ -5,19 +5,31 @@ import { hasPermission } from "@autoforge/domain";
 
 import { ProjectActions } from "@/components/project-actions";
 import { ProjectStructureManager } from "@/components/project-structure-manager";
-import { requireAuthorizedPageProjectScope, requirePageProjectScope } from "@/lib/auth";
+import {
+  requireAuthorizedPageProjectScope,
+  requirePageIdentity,
+  requirePageProjectScope,
+} from "@/lib/auth";
 import { getPlatformServices } from "@/lib/services";
 import { canCopyProjectVersion } from "@autoforge/application";
-import { selectedProjectHierarchy, selectedProjectId } from "@/lib/selected-project";
+import {
+  selectableProjectIds,
+  selectedProjectHierarchy,
+  selectedProjectId,
+} from "@/lib/selected-project";
 import { redirectWorkspacePage } from "@/lib/request-workspace-location";
+import { projectRuntimeStructureView } from "@/lib/version-runtime-view";
 
 export default async function ProjectsPage({
   searchParams,
 }: {
   searchParams: Promise<{ section?: string; cursor?: string; query?: string }>;
 }) {
-  const { identity } = await requirePageProjectScope("project.read");
   const parameters = await searchParams;
+  const opensResources = parameters.section === "execution";
+  const identity = opensResources
+    ? await requirePageIdentity()
+    : (await requirePageProjectScope("project.read")).identity;
   // Preserve saved member links while removing the duplicated management entry.
   if (parameters.section === "members") {
     const query = new URLSearchParams({ section: "users", scope: "project" });
@@ -26,15 +38,28 @@ export default async function ProjectsPage({
     return redirectWorkspacePage(`/settings/access?${query}`);
   }
   const services = await getPlatformServices();
-  const projects = await services.identityAccess.listProjects(identity);
-  const projectId = await selectedProjectId(identity, projects, "project.read");
-  if (projectId) requireAuthorizedPageProjectScope(identity, "project.read", projectId);
+  const projects = opensResources
+    ? await services.identities.listProjects(selectableProjectIds(identity))
+    : await services.identityAccess.listProjects(identity);
+  const projectId = await selectedProjectId(
+    identity,
+    projects,
+    opensResources ? undefined : "project.read",
+  );
+  if (projectId && !opensResources)
+    requireAuthorizedPageProjectScope(identity, "project.read", projectId);
   const project = projects.find((candidate) => candidate.id === projectId);
+  const resourcesOnly =
+    opensResources && (!project || !hasPermission(identity, "project.read", project.id));
   const structure = project ? await services.projectStructures.list(project.id) : undefined;
   const hierarchy = await selectedProjectHierarchy(structure);
   const canManage = Boolean(
     project && !project.archived && hasPermission(identity, "project.manage", project.id),
   );
+  const delegatedRuntimeVersionIds =
+    project && !project.archived && !canManage
+      ? await services.versionRuntimeAccess.delegatedVersions(identity, project.id)
+      : [];
 
   return (
     <section className={cn("page-stack", uiPatterns["page-stack"])}>
@@ -47,27 +72,36 @@ export default async function ProjectsPage({
       >
         <div>
           <p className={cn("eyebrow", uiPatterns["eyebrow"])}>Organization</p>
-          <h1>项目设置</h1>
-          <p>管理项目名称、负责人及版本执行资源；新建项目、版本和阶段请使用顶栏下拉列表。</p>
+          <h1>{resourcesOnly ? "执行资源配置" : "项目设置"}</h1>
+          <p>
+            {resourcesOnly
+              ? "按版本查看 JDK 与用例执行依赖。"
+              : "管理项目名称、负责人及版本执行资源。新建项目、版本和阶段请使用顶栏下拉列表。"}
+          </p>
         </div>
       </header>
-      <ProjectActions
-        {...(project ? { project } : {})}
-        canManage={canManage}
-        key={project?.id ?? "none"}
-      />
+      {!resourcesOnly ? (
+        <ProjectActions
+          {...(project ? { project } : {})}
+          canManage={canManage}
+          key={project?.id ?? "none"}
+        />
+      ) : null}
       {project && structure ? (
         <ProjectStructureManager
           key={`${project.id}:${hierarchy.projectVersionId ?? "none"}`}
           canManage={canManage}
+          resourcesOnly={resourcesOnly}
+          delegatedRuntimeVersionIds={delegatedRuntimeVersionIds}
           canCopy={
+            !resourcesOnly &&
             canManage &&
             projects.some(
               (target) =>
                 !target.archived && canCopyProjectVersion(identity, project.id, target.id),
             )
           }
-          initialStructure={structure}
+          initialStructure={canManage ? structure : projectRuntimeStructureView(structure)}
           {...(hierarchy.projectVersionId ? { initialVersionId: hierarchy.projectVersionId } : {})}
           projectId={project.id}
           baseUrl={services.configurationStore.read().web.publicBaseUrl}

@@ -189,8 +189,36 @@ export const platformGuides: readonly DocumentationArticle[] = [
         id: "runtime",
         title: "准备 JDK 和依赖",
         paragraphs: [
-          "在版本对应的 JDK 与用例依赖页面上传或选择运行包。页面会显示 JDK 上传时间与依赖更新时间，执行前确认版本与架构兼容。",
+          "在顶栏打开版本下拉列表，点击“执行资源配置”，即可查看该版本的 JDK、依赖包和更新时间。能访问该项目的用户可以查看资源，页面会标明只读状态。",
+          "有项目管理权限或该版本白名单权限时，打开“上传本地压缩包”，选择 JDK 或依赖包并点击“上传并启用”。每次只替换所选资源，执行前请核对版本与架构。",
           "任务执行保存运行配置快照；修改版本配置是为后续执行做准备，不应据此判断历史批次使用了什么包。",
+        ],
+      },
+      {
+        id: "runtime-editors",
+        title: "授权指定版本的执行资源白名单",
+        keywords: [
+          "执行资源配置",
+          "执行资源白名单",
+          "JDK 上传权限",
+          "依赖上传权限",
+          "Jenkins 触发权限",
+          "只读",
+        ],
+        diagram: {
+          title: "为指定版本授权资源更新",
+          caption: "白名单按版本保存。其它版本继续使用各自的授权。",
+          nodes: [
+            { title: "选择版本", detail: "打开执行资源配置" },
+            { title: "搜索账号", detail: "项目管理员添加已有用户" },
+            { title: "保存白名单", detail: "用户需能访问当前项目" },
+            { title: "更新资源", detail: "上传文件或触发已配置构建" },
+          ],
+        },
+        paragraphs: [
+          "项目管理员点击“执行资源白名单”，搜索用户名或显示名称，选中账号后点击“保存白名单”。清除某个账号并保存，会撤销该账号通过白名单取得的授权。",
+          "白名单成员可上传并启用该版本的 JDK 或依赖包，也可触发管理员已配置的 Jenkins 构建并查看进度。项目管理员负责管理名单、登记资源链接、删除或继承资源及配置 Jenkins。",
+          "版本复制、继承和归档不会把授权带到其他版本。归档版本的资源可查看。Jenkins 流水线仍使用原有插件凭据上传构建产物。",
         ],
       },
       {
@@ -243,7 +271,7 @@ export const platformGuides: readonly DocumentationArticle[] = [
           "Jenkins 导入接入",
         ],
         paragraphs: [
-          "项目设置的“JDK 与依赖 JAR 压缩包”提供 Jenkins 对接指导与插件下载。点击“Jenkins 构建依赖”，在“流水线配置”输入该版本的任务地址、用户名、API Token 和构建参数。参数名需与 Jenkins 一致。点击“保存配置”，使用“检查连接”确认可构建。",
+          "“执行资源配置”提供 Jenkins 对接指导与插件下载。项目管理员可在“Jenkins 构建依赖 → 流水线配置”输入该版本的任务地址、用户名、API Token 和构建参数。参数名需与 Jenkins 一致。保存后使用“检查连接”确认可构建。",
           "切换到“构建状态”，点击“触发构建”并查看排队、构建中和最终结果。关闭窗口后可再次打开跟踪。若显示“提交待核对”，先在 Jenkins 查找是否接受了请求，再使用人工核对入口。",
           "由流水线中的插件将 Jenkins 执行器上的本地文件直接上传，支持相对或绝对路径，并自动计算大小与摘要。构建完成后检查依赖更新时间。当前在途的批次继续使用原快照。",
         ],
@@ -729,6 +757,16 @@ export const platformGuides: readonly DocumentationArticle[] = [
             topic: "platform-settings",
             section: "ai-agent-execution-status",
           },
+          {
+            label: "查询任务并发和节点资源",
+            topic: "platform-settings",
+            section: "ai-agent-diagnostics",
+          },
+          {
+            label: "查询用例历史、批次对比与系统信息",
+            topic: "platform-settings",
+            section: "ai-agent-history-and-operations",
+          },
         ],
       },
       {
@@ -774,6 +812,89 @@ export const platformGuides: readonly DocumentationArticle[] = [
         links: [
           { label: "查看执行批次", topic: "execution-records", section: "list" },
           { label: "查看执行节点", topic: "runners", section: "monitoring-terminal" },
+        ],
+      },
+      {
+        id: "ai-agent-diagnostics",
+        title: "查询任务并发和节点资源",
+        keywords: [
+          "助手并发诊断",
+          "当前批次",
+          "任务默认并发",
+          "执行机最新资源",
+          "节点进程占用",
+          "某轮超时",
+        ],
+        diagram: {
+          title: "通过异步助手排查调度",
+          caption: "任务默认设置、批次实际配置及节点采样可以在一条消息中核对。",
+          nodes: [
+            { title: "定位任务或批次", detail: "版本、任务名、编号" },
+            { title: "核对生效并发", detail: "默认、本次、当前" },
+            { title: "检查调度限制", detail: "项目、节点、轮次" },
+            { title: "查看最新采样", detail: "资源与用例进程" },
+          ],
+        },
+        table: {
+          columns: ["可发送的指令", "回复内容"],
+          rows: [
+            [
+              "2.3.1 支付回归的默认并发是多少，当前有哪些批次？",
+              "任务配置、在途编号、实际环境 IP、拉起人和开始时间",
+            ],
+            ["为什么批次 #123 并发没有跑满？", "本次基础并发、当前上限、运行与待领取数、调度原因"],
+            [
+              "查 runner-03 的最新资源和用例进程",
+              "心跳、CPU、内存、磁盘、采样时间与可见进程的平均资源占用",
+            ],
+            ["批次 #123 第 6 轮有哪些超时？", "按轮次筛选异常，具备节点权限时还可查看节点分布"],
+          ],
+        },
+        paragraphs: [
+          "任务配置需要查看用例任务权限，批次信息需要查看执行权限。并发诊断和异常节点分布还需要对应项目的节点查看权限。可在同一条消息组合查询。",
+          "节点资源使用最新心跳指标，采样过期时会标明。用例进程仅展示具有对应项目执行与节点查看权限的记录，每次最多十项。多个在途批次可按环境 IP 或拉起人辨认，再用编号追问。",
+        ],
+        links: [{ label: "查看并发诊断说明", topic: "run-tasks", section: "concurrency" }],
+      },
+      {
+        id: "ai-agent-history-and-operations",
+        title: "查询用例历史、批次对比与系统信息",
+        keywords: [
+          "单用例执行历史",
+          "助手批次对比",
+          "从通过变失败",
+          "助手队列积压",
+          "助手初析进度",
+        ],
+        diagram: {
+          title: "异步助手读取历史与运行概况",
+          caption: "带上类路径、CaseID 或批次编号，助手即可返回授权范围内的结果摘要。",
+          nodes: [
+            { title: "定位范围", detail: "用例、批次或平台" },
+            { title: "读取平台数据", detail: "历史、快照、队列" },
+            { title: "核对权限", detail: "复查结果可见性" },
+            { title: "生成简明回复", detail: "状态与详情链接" },
+          ],
+        },
+        table: {
+          columns: ["可发送的指令", "查看权限"],
+          rows: [
+            ["查询 2.3.1 的 com.example.CheckoutTest 最近 10 次结果", "查看用例"],
+            ["查询 SIT 阶段 CaseID 为 PAY-1 的执行历史", "查看用例"],
+            ["批次 #128 与上一次对比，哪些用例变成失败？", "两个批次均可查看"],
+            [
+              "看平台队列积压和 AI 初析正在分析哪些任务",
+              "查看平台设置，初析任务明细另复查项目权限",
+            ],
+          ],
+        },
+        paragraphs: [
+          "普通用例用完整类路径，DDT 和用户旅程用原始 CaseID。每个批次只展示该用例最后一次实际完成的结果，默认十条，最多二十条。可从用例详情继续查看历史和有权查看的日志。",
+          "对比省略基准编号时，助手选择同任务上一个已结束的批次。较大的对比由后台生成，超过即时回复窗口后可通过回调收到结果。AI 初析概况显示模型并发占用，并按项目权限展示任务进度。",
+        ],
+        links: [
+          { label: "查看批次对比说明", topic: "execution-records", section: "batch-comparison" },
+          { label: "查看队列与初析进展", topic: "system-info", section: "queue" },
         ],
       },
       {

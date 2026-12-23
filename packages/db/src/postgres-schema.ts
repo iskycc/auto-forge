@@ -47,6 +47,10 @@ export const pgProjectVersions = pgTable(
       .notNull()
       .default("active"),
     revision: integer("revision").notNull().default(1),
+    runtimeEditorsJson: text("runtime_editors_json")
+      .notNull()
+      .default('{"schemaVersion":1,"userIds":[]}'),
+    runtimeEditorsRevision: integer("runtime_editors_revision").notNull().default(0),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },

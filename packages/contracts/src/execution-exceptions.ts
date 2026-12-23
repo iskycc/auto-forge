@@ -38,6 +38,19 @@ export const executionExceptionPageSchema = z.object({
   consistent: z.boolean(),
   abnormalRuns: z.number().int().nonnegative(),
   items: z.array(executionExceptionSchema).max(100),
+  runnerBreakdown: z
+    .object({
+      total: z.number().int().nonnegative(),
+      groups: z
+        .array(
+          z.object({
+            name: z.string().nullable(),
+            count: z.number().int().nonnegative(),
+          }),
+        )
+        .max(5),
+    })
+    .optional(),
   nextCursor: z.string().optional(),
 });
 export type ExecutionExceptionPage = z.infer<typeof executionExceptionPageSchema>;

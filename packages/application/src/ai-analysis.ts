@@ -28,7 +28,12 @@ import type {
 } from "./ports";
 
 export const AI_KEY_PURPOSE = "ai-model-api-key-v1";
-const AI_READ_PERMISSIONS = ["run.read", "case.read", "log.read", "analysis.ai.read"] as const;
+export const AI_READ_PERMISSIONS = [
+  "run.read",
+  "case.read",
+  "log.read",
+  "analysis.ai.read",
+] as const;
 const AI_WRITE_PERMISSIONS = ["run.read", "case.read", "log.read", "analysis.ai.create"] as const;
 function hasAiPermissions(
   identity: AuthenticatedIdentity,
@@ -56,6 +61,17 @@ export class AiAnalysisService {
     private readonly report: (error: unknown) => void = () => {},
   ) {}
   async runtime(identity: AuthenticatedIdentity, refresh = false) {
+    const runtime = await this.authorizedRuntimeSnapshot(identity, refresh);
+    return {
+      ...runtime,
+      jobs: runtime.jobs.map(({ projectId, ...job }) => ({
+        ...job,
+        canCancel: hasAiPermissions(identity, projectId, AI_WRITE_PERMISSIONS),
+      })),
+    };
+  }
+
+  async authorizedRuntimeSnapshot(identity: AuthenticatedIdentity, refresh = false) {
     const projectPermissions = AI_READ_PERMISSIONS.filter(
       (permission) => !identity.systemPermissions.includes(permission),
     );
@@ -67,14 +83,7 @@ export class AiAnalysisService {
           .map(([id]) => id)
           .sort()
       : undefined;
-    const runtime = await this.readRuntimeSnapshot(projectIds, refresh);
-    return {
-      ...runtime,
-      jobs: runtime.jobs.map(({ projectId, ...job }) => ({
-        ...job,
-        canCancel: hasAiPermissions(identity, projectId, AI_WRITE_PERMISSIONS),
-      })),
-    };
+    return this.readRuntimeSnapshot(projectIds, refresh);
   }
 
   private async readRuntimeSnapshot(projectIds: string[] | undefined, refresh: boolean) {

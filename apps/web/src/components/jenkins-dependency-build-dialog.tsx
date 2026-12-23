@@ -34,6 +34,8 @@ export function JenkinsDependencyBuildButton({
   versionId,
   versionName,
   disabled,
+  canManage,
+  canTrigger,
   timeZone,
   onCompleted,
 }: {
@@ -41,6 +43,8 @@ export function JenkinsDependencyBuildButton({
   versionId: string;
   versionName: string;
   disabled: boolean;
+  canManage: boolean;
+  canTrigger: boolean;
   timeZone: string;
   onCompleted: () => void;
 }) {
@@ -48,13 +52,15 @@ export function JenkinsDependencyBuildButton({
   return (
     <>
       <Button icon={<Play size={15} />} disabled={disabled} onClick={() => setOpen(true)}>
-        Jenkins 构建依赖
+        {canTrigger ? "Jenkins 构建依赖" : "Jenkins 构建状态"}
       </Button>
       {open ? (
         <JenkinsDependencyBuildDialog
           projectId={projectId}
           versionId={versionId}
           versionName={versionName}
+          canManage={canManage}
+          canTrigger={canTrigger}
           timeZone={timeZone}
           onCompleted={onCompleted}
           onClose={() => setOpen(false)}
@@ -68,6 +74,8 @@ function JenkinsDependencyBuildDialog({
   projectId,
   versionId,
   versionName,
+  canManage,
+  canTrigger,
   timeZone,
   onCompleted,
   onClose,
@@ -75,6 +83,8 @@ function JenkinsDependencyBuildDialog({
   projectId: string;
   versionId: string;
   versionName: string;
+  canManage: boolean;
+  canTrigger: boolean;
   timeZone: string;
   onCompleted: () => void;
   onClose: () => void;
@@ -94,6 +104,7 @@ function JenkinsDependencyBuildDialog({
   const lifetime = useRef<AbortController | null>(null);
   const completionNotified = useRef<string | undefined>(undefined);
   const active = view?.build ? isJenkinsDependencyBuildActive(view.build.status) : false;
+  const configured = Boolean(view?.configuration || view?.configured);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -101,8 +112,10 @@ function JenkinsDependencyBuildDialog({
     void requestView(base, controller.signal)
       .then((next) => {
         setView(next);
-        fillConfiguration(form, next);
-        if (!next.configuration) setTab("configuration");
+        if (canManage) {
+          fillConfiguration(form, next);
+          if (!next.configuration) setTab("configuration");
+        }
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) setError(errorText(cause));
@@ -111,10 +124,11 @@ function JenkinsDependencyBuildDialog({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [base, form]);
+  }, [base, canManage, form]);
 
   useEffect(() => {
     if (
+      !canTrigger ||
       !view?.build ||
       view.build.status !== "succeeded" ||
       completionNotified.current === view.build.id
@@ -122,11 +136,12 @@ function JenkinsDependencyBuildDialog({
       return;
     completionNotified.current = view.build.id;
     onCompleted();
-  }, [view?.build, onCompleted]);
+  }, [canTrigger, view?.build, onCompleted]);
 
   useEffect(() => {
     if (
       loading ||
+      !canTrigger ||
       busy ||
       pollFailed ||
       tab !== "build" ||
@@ -153,7 +168,7 @@ function JenkinsDependencyBuildDialog({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [base, view, loading, busy, pollFailed, tab]);
+  }, [base, view, loading, busy, canTrigger, pollFailed, tab]);
 
   async function run(operation: () => Promise<void>) {
     if (busy) return;
@@ -181,7 +196,7 @@ function JenkinsDependencyBuildDialog({
     setView(next);
     setPollFailed(false);
     setAcknowledged(false);
-    if (!dirty) fillConfiguration(form, next);
+    if (canManage && !dirty) fillConfiguration(form, next);
   }
   async function save(values: SaveJenkinsDependencyConfiguration) {
     const parsed = saveJenkinsDependencyConfigurationSchema.safeParse({
@@ -213,8 +228,8 @@ function JenkinsDependencyBuildDialog({
   return (
     <ActionDialog
       open
-      title="Jenkins 构建依赖"
-      description={`当前版本：${versionName} · 参数化构建与依赖更新`}
+      title={canTrigger ? "Jenkins 构建依赖" : "Jenkins 构建状态"}
+      description={`当前版本 ${versionName}`}
       className="!w-[min(820px,calc(100vw-64px))]"
       onClose={onClose}
       closeDisabled={busy}
@@ -256,28 +271,30 @@ function JenkinsDependencyBuildDialog({
             >
               刷新状态
             </Button>
-            <Button
-              type="primary"
-              icon={<Play size={14} />}
-              loading={busy}
-              disabled={loading || !view?.configuration || active || dirty}
-              onClick={() =>
-                void run(async () => {
-                  if (!view) return;
-                  const next = jenkinsDependencyViewSchema.parse(
-                    await action("/trigger", {
-                      requestId: createClientIdempotencyKey(),
-                      expectedRevision: view.revision,
-                      expectedBuildRevision: view.buildRevision,
-                    }),
-                  );
-                  setView(next);
-                  setPollFailed(false);
-                })
-              }
-            >
-              触发构建
-            </Button>
+            {canTrigger ? (
+              <Button
+                type="primary"
+                icon={<Play size={14} />}
+                loading={busy}
+                disabled={loading || !configured || active || dirty}
+                onClick={() =>
+                  void run(async () => {
+                    if (!view) return;
+                    const next = jenkinsDependencyViewSchema.parse(
+                      await action("/trigger", {
+                        requestId: createClientIdempotencyKey(),
+                        expectedRevision: view.revision,
+                        expectedBuildRevision: view.buildRevision,
+                      }),
+                    );
+                    setView(next);
+                    setPollFailed(false);
+                  })
+                }
+              >
+                触发构建
+              </Button>
+            ) : null}
           </>
         )
       }
@@ -335,28 +352,34 @@ function JenkinsDependencyBuildDialog({
                               {view.configuration.jobUrl}{" "}
                               <ExternalLink size={12} className="inline" />
                             </Typography.Link>
+                          ) : configured ? (
+                            "已配置"
                           ) : (
                             "尚未配置"
                           ),
                         },
-                        {
-                          key: "parameters",
-                          label: "构建参数",
-                          children: (
-                            <Flex wrap gap="small">
-                              {view.configuration?.parameters.length
-                                ? view.configuration.parameters.map((parameter) => (
-                                    <Tag
-                                      className="!m-0 max-w-full whitespace-normal break-all"
-                                      key={parameter.name}
-                                    >
-                                      {parameter.name} = {parameter.value || "（空字符串）"}
-                                    </Tag>
-                                  ))
-                                : "使用 Jenkins 默认参数"}
-                            </Flex>
-                          ),
-                        },
+                        ...(canManage
+                          ? [
+                              {
+                                key: "parameters",
+                                label: "构建参数",
+                                children: (
+                                  <Flex wrap gap="small">
+                                    {view.configuration?.parameters.length
+                                      ? view.configuration.parameters.map((parameter) => (
+                                          <Tag
+                                            className="!m-0 max-w-full whitespace-normal break-all"
+                                            key={parameter.name}
+                                          >
+                                            {parameter.name} = {parameter.value || "（空字符串）"}
+                                          </Tag>
+                                        ))
+                                      : "使用 Jenkins 默认参数"}
+                                  </Flex>
+                                ),
+                              },
+                            ]
+                          : []),
                       ]}
                     />
                     {view.build ? (
@@ -367,7 +390,7 @@ function JenkinsDependencyBuildDialog({
                         description="此版本尚未从平台触发构建"
                       />
                     )}
-                    {view.build?.status === "unknown" ? (
+                    {canManage && view.build?.status === "unknown" ? (
                       <div className="grid gap-3 rounded-lg border border-border p-4">
                         <Checkbox
                           checked={acknowledged}
@@ -405,21 +428,25 @@ function JenkinsDependencyBuildDialog({
                   </div>
                 ),
               },
-              {
-                key: "configuration",
-                label: "流水线配置",
-                forceRender: true,
-                children: (
-                  <JenkinsDependencyConfigurationForm
-                    form={form}
-                    active={active}
-                    busy={busy}
-                    apiTokenConfigured={view.configuration?.apiTokenConfigured ?? false}
-                    onSave={(values) => void save(values)}
-                    onChange={() => setDirty(true)}
-                  />
-                ),
-              },
+              ...(canManage
+                ? [
+                    {
+                      key: "configuration",
+                      label: "流水线配置",
+                      forceRender: true,
+                      children: (
+                        <JenkinsDependencyConfigurationForm
+                          form={form}
+                          active={active}
+                          busy={busy}
+                          apiTokenConfigured={view.configuration?.apiTokenConfigured ?? false}
+                          onSave={(values) => void save(values)}
+                          onChange={() => setDirty(true)}
+                        />
+                      ),
+                    },
+                  ]
+                : []),
             ]}
           />
         )}

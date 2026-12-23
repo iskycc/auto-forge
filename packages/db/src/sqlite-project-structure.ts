@@ -10,6 +10,8 @@ import type {
   CreateTestStageRecord,
   DeleteRuntimeAssetMetadataResult,
   ProjectStructureRepository,
+  VersionRuntimeAssetReplacement,
+  VersionRuntimeTarget,
 } from "@autoforge/application";
 import {
   DomainError,
@@ -23,6 +25,14 @@ import {
   VERSION_COPY_RESERVED,
 } from "./version-copy-target";
 import { runtimeAssetUsagePage, runtimeAssetUsageQuery } from "./runtime-asset-usage-query";
+import {
+  assertVersionRuntimeReplacement,
+  listEditableRuntimeVersionIdsQuery,
+  mapVersionRuntimeEditors,
+  readVersionRuntimeEditorsQuery,
+  saveVersionRuntimeEditorsQuery,
+  type VersionRuntimeEditorsRow,
+} from "./version-runtime-editors";
 
 type VersionRow = {
   id: string;
@@ -87,6 +97,27 @@ type VersionRuntimeRow = {
 
 export class SqliteProjectStructureRepository implements ProjectStructureRepository {
   constructor(private readonly handle: SqliteDatabaseHandle) {}
+
+  async readVersionRuntimeEditors(target: VersionRuntimeTarget) {
+    return mapVersionRuntimeEditors(
+      this.handle.db.get<VersionRuntimeEditorsRow>(readVersionRuntimeEditorsQuery(target)),
+    );
+  }
+
+  async listEditableRuntimeVersionIds(projectId: string, userId: string) {
+    return this.handle.db
+      .all<{ id: string }>(listEditableRuntimeVersionIdsQuery("sqlite", projectId, userId))
+      .map(({ id }) => id);
+  }
+
+  async saveVersionRuntimeEditors(
+    input: Parameters<ProjectStructureRepository["saveVersionRuntimeEditors"]>[0],
+  ) {
+    const result = await retrySqliteLockContention(() =>
+      this.handle.db.get<{ revision: number }>(saveVersionRuntimeEditorsQuery(input)),
+    );
+    return result?.revision ?? null;
+  }
 
   async listRuntimeAssetUsagesPage(
     input: Parameters<ProjectStructureRepository["listRuntimeAssetUsagesPage"]>[0],
@@ -277,14 +308,19 @@ export class SqliteProjectStructureRepository implements ProjectStructureReposit
   async replaceVersionRuntimeAsset(
     projectVersionId: string,
     record: CreateProjectRuntimeAssetRecord,
+    replacement?: VersionRuntimeAssetReplacement,
   ) {
     return retrySqliteLockContention(() => {
       try {
         return runSqliteWriteTransaction(this.handle, () => {
           this.requireVersionInProject(projectVersionId, record.projectId);
           const version = this.handle.client
-            .prepare("SELECT * FROM project_versions WHERE id = ? AND project_id = ?")
-            .get(projectVersionId, record.projectId) as VersionRow | undefined;
+            .prepare(
+              `SELECT v.*,p.archived AS project_archived FROM project_versions v
+              JOIN projects p ON p.id=v.project_id WHERE v.id=? AND v.project_id=?`,
+            )
+            .get(projectVersionId, record.projectId) as
+            (VersionRow & { runtime_editors_json: string; project_archived: number }) | undefined;
           if (!version) {
             throw new DomainError(
               "PROJECT_VERSION_NOT_FOUND",
@@ -293,18 +329,17 @@ export class SqliteProjectStructureRepository implements ProjectStructureReposit
           }
           const previous = this.versionRuntimeRow(projectVersionId);
           if (version.status === "archived")
-            throw new DomainError(
-              "PROJECT_VERSION_ARCHIVED",
-              "已归档的项目版本不能接收新的依赖压缩包。",
-            );
+            throw new DomainError("PROJECT_VERSION_ARCHIVED", "已归档的项目版本不能更新执行资源。");
+          assertVersionRuntimeReplacement(version, previous?.revision ?? 0, replacement);
+          const assetColumn = record.kind === "jdk" ? "jdk_asset_id" : "jar_bundle_asset_id";
           this.insertRuntimeAsset(record);
           this.handle.client
             .prepare(
               `INSERT INTO project_version_runtime_assets
-               (project_version_id, project_id, jar_bundle_asset_id, revision, updated_by, updated_at)
+               (project_version_id, project_id, ${assetColumn}, revision, updated_by, updated_at)
                VALUES (?, ?, ?, 1, ?, ?)
                ON CONFLICT(project_version_id) DO UPDATE SET
-                 jar_bundle_asset_id = excluded.jar_bundle_asset_id,
+                 ${assetColumn} = excluded.${assetColumn},
                  inherited_from_project_version_id = NULL,
                  revision = project_version_runtime_assets.revision + 1,
                  updated_by = excluded.updated_by,
@@ -317,11 +352,9 @@ export class SqliteProjectStructureRepository implements ProjectStructureReposit
               record.createdBy ?? null,
               record.createdAt,
             );
-          if (previous && previous.jar_bundle_asset_id !== record.id) {
-            if (previous.jar_bundle_asset_id) {
-              this.deleteAssetMetadataIfUnreferenced(previous.jar_bundle_asset_id);
-            }
-          }
+          const previousAssetId = previous?.[assetColumn];
+          if (!replacement && previousAssetId && previousAssetId !== record.id)
+            this.deleteAssetMetadataIfUnreferenced(previousAssetId);
           return { version: mapVersion(version), asset: this.requiredAsset(record.id) };
         });
       } catch (error) {

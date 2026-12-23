@@ -63,6 +63,7 @@ const actionsByCategory = {
     "test_stage.create": "创建测试阶段",
     "project_version.jenkins_configure": "配置版本依赖构建流水线",
     "project_version.runtime_update": "修改项目版本运行配置",
+    "project_version.runtime_editors_update": "修改版本执行资源白名单",
     "project_version.runtime_delete": "删除项目版本运行配置",
     "project_version.runtime_inherit": "继承项目版本运行配置",
     "project_runtime_asset.upload": "上传项目运行资源",

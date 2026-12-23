@@ -1,13 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AiAgentToolCall } from "@autoforge/contracts";
+import { aiAgentTools, readAiAgentToolCall, type AiAgentToolCall } from "@autoforge/contracts";
 import type { AuthenticatedIdentity } from "@autoforge/domain";
 import { authorizedAiAgentReply } from "../src/ai-agent-access";
-import { inspectAiAgentExecutionStatus } from "../src/ai-agent-execution-status";
+import { aiAgentTextTokens } from "../src/ai-agent-conversations";
+import { inspectAiAgentExecutionStatus as inspectExecution } from "../src/ai-agent-execution-status";
 import type {
   AiAgentBatch,
   AiAgentExecutionProgress,
   AiAgentRepository,
 } from "../src/ai-agent-ports";
+import { aiAgentInstructions } from "../src/ai-agent-tools";
 
 const now = "2026-12-22T01:20:00.000Z";
 const startedAt = "2026-12-22T01:00:00.000Z";
@@ -30,6 +32,7 @@ const actor: AuthenticatedIdentity = {
 };
 const batch: AiAgentBatch = {
   id: "batch",
+  suiteId: "suite",
   sequenceNumber: 123,
   name: "支付回归",
   projectId: "project",
@@ -37,6 +40,7 @@ const batch: AiAgentBatch = {
   versionName: "2.3.1",
   status: "running",
   createdAt: "2026-12-22T00:00:00.000Z",
+  startedAt,
   pauseRequestedAt: null,
   terminationRequestedAt: null,
 };
@@ -64,11 +68,14 @@ const query: Extract<AiAgentToolCall, { name: "inspect_execution_status" }>["arg
   runnerSlots: false,
   runner: null,
   detail: "estimate",
+  inspection: null,
 };
 
 function fixture() {
   const requests = {
     batches: vi.fn<AiAgentRepository["batches"]>().mockResolvedValue([batch]),
+    tasks: vi.fn<AiAgentRepository["tasks"]>().mockResolvedValue([]),
+    runnerTargets: vi.fn<AiAgentRepository["runnerTargets"]>().mockResolvedValue([]),
     executionProgress: vi.fn<AiAgentRepository["executionProgress"]>().mockResolvedValue(progress),
     executionTimingHistory: vi.fn<AiAgentRepository["executionTimingHistory"]>().mockResolvedValue([
       { startedAt: "2026-12-21T01:00:00.000Z", endedAt: "2026-12-21T01:20:00.000Z" },
@@ -84,12 +91,53 @@ function fixture() {
   };
   return {
     requests,
+    batches: { getMetadata: vi.fn(), readExceptionRecords: vi.fn() },
+    suites: { getSummary: vi.fn() },
+    concurrencyDiagnostics: { read: vi.fn() },
+    initiatorName: vi.fn(),
+    runners: { get: vi.fn() },
+    runnerProcesses: { readScoped: vi.fn() },
+    metricsMaximumAgeSeconds: () => 45,
     clock: { now: () => new Date(now) },
     batchUrl: (id: string) => `https://autoforge.test/executions/${id}`,
+    taskUrl: (id: string) => `https://autoforge.test/tasks/${id}`,
+    workspaceUrl: (path: string) => `https://autoforge.test${path}`,
   };
 }
 
+async function inspectAiAgentExecutionStatus(
+  dependencies: ReturnType<typeof fixture>,
+  requester: AuthenticatedIdentity,
+  selection: typeof query,
+) {
+  return (await inspectExecution(dependencies, requester, selection, "UTC")).result!;
+}
+
 describe("AI assistant execution status queries", () => {
+  it("leaves room for an ordinary query at the smallest configured context size", () => {
+    const fixedTokens =
+      aiAgentTextTokens(JSON.stringify(aiAgentTools)) +
+      aiAgentTextTokens(aiAgentInstructions) +
+      512;
+    expect(fixedTokens).toBeLessThan(8192 - 256);
+  });
+  it("accepts a TestNG class path at the execution contract's maximum length", () => {
+    const args = {
+      project: null,
+      version: null,
+      stage: null,
+      className: `com.example.${"A".repeat(1012)}`,
+      caseId: null,
+      caseKind: null,
+      limit: null,
+    };
+    const name = "read_case_history";
+    expect(
+      readAiAgentToolCall({
+        tool_calls: [{ function: { name, arguments: JSON.stringify(args) } }],
+      }),
+    ).toEqual({ name, args });
+  });
   it("combines independently scoped in-flight batches, named runner capacity and actual elapsed time", async () => {
     const dependencies = fixture();
     const result = await inspectAiAgentExecutionStatus(dependencies, actor, {
@@ -107,7 +155,10 @@ describe("AI assistant execution status queries", () => {
     expect(dependencies.requests.runnerCapacity).toHaveBeenCalledWith(
       expect.objectContaining({ runner: "runner-1", offlineBefore: "2026-12-22T01:19:15.000Z" }),
     );
-    expect(result).toMatchObject({ projectIds: ["project", "project"], requiresRunnerRead: true });
+    expect(result).toMatchObject({
+      access: [{ projectId: "project", permission: "run.read" }],
+      requiresRunnerRead: true,
+    });
     expect(result.content).toContain("已执行时长 20 分钟");
     expect(result.content).toContain("第 2 轮，已结算 40/100，通过 39（39%）");
     expect(result.content).toContain("预计还需约 30 分钟");

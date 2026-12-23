@@ -24,7 +24,11 @@ import {
   type AiAgentRepository,
   type AiAnalysisRepository,
 } from "@autoforge/application";
-import { aiAgentResourceUrl, createAiAgentRuntime } from "../../server/ai-agent-runtime";
+import {
+  aiAgentResourceUrl,
+  aiAgentWorkspaceUrl,
+  createAiAgentRuntime,
+} from "../../server/ai-agent-runtime";
 import { notifyPlatformServicesReady, wakeAiWorker } from "./work-runtime";
 import { httpTrafficSnapshot } from "./runtime-metrics";
 import { ArchivedAttemptLogStore, SqliteLogArchiveRepository } from "@autoforge/db/sqlite";
@@ -98,6 +102,8 @@ import {
   LogDatabaseCapacityFailover,
   runWithTransientRecovery,
   PlatformOperationsService,
+  VersionRuntimeAccessService,
+  readExecutionInitiatorName,
   ProjectStructureService,
   ProjectVersionCopyRequests,
   authorizeVersionCopyActor,
@@ -882,31 +888,6 @@ async function createPlatformServices() {
     dispatcher,
   );
   const runScheduling = new CoalescingSchedulingPort(runBatches, dispatcher);
-  const conversationCache = config.mode === "lite" ? new MemoryCache(64) : cache;
-  const aiAgent = createAiAgentRuntime(
-    {
-      requests: aiAgentRepository,
-      cache: conversationCache,
-      models: aiRepository,
-      identities,
-      batches,
-      scheduling: runBatches,
-      control: new RunBatchControlService(executions, runScheduling, clock, ids),
-      clock,
-      ids,
-      cipher: secretCipher,
-      timeZone: () => configurationStore.read().web.timeZone,
-      canWork: () => runtimePriority().backgroundAllowed() && aiAgentDatabaseAvailable(),
-      batchUrl: (id) =>
-        aiAgentResourceUrl("run-batches", id, configurationStore.read().web.publicBaseUrl),
-      taskUrl: (id) =>
-        aiAgentResourceUrl("case-suites", id, configurationStore.read().web.publicBaseUrl),
-    },
-    workerLogger,
-    config.mode === "lite"
-      ? { requestConcurrency: aiAgentRequestLanes(diagnosticResources.cpuCapacity, 4) }
-      : { requestConcurrency: 1, workerHeadStartMs: 1_000 },
-  );
   // Legacy opaque log URLs remain readable; new URLs use persisted business-ID grants.
   const attemptLogShares = new AttemptLogShareService(
     attemptLogSharesRepository,
@@ -967,6 +948,50 @@ async function createPlatformServices() {
     deletedRunnerContacts,
   );
   const runnerCaseProcesses = new RunnerCaseProcessService(cache, runners);
+  const concurrencyDiagnostics = new ConcurrencyDiagnosticsService(batches, clock, () => {
+    const scheduler = configurationStore.readScheduler();
+    return {
+      thresholds: scheduler,
+      metricsMaximumAgeSeconds: scheduler.metricsMaximumAgeSeconds,
+      projectMaximumConcurrency: scheduler.projectMaximumConcurrency,
+    };
+  });
+  const publicBaseUrl = () => configurationStore.read().web.publicBaseUrl;
+  const conversationCache = config.mode === "lite" ? new MemoryCache(64) : cache;
+  const aiAgent = createAiAgentRuntime(
+    {
+      requests: aiAgentRepository,
+      cache: conversationCache,
+      models: aiRepository,
+      identities,
+      batches,
+      scheduling: runBatches,
+      control: new RunBatchControlService(executions, runScheduling, clock, ids),
+      catalog,
+      suites,
+      runners,
+      runnerProcesses: runnerCaseProcesses,
+      concurrencyDiagnostics,
+      initiatorName: (actor, batch) =>
+        readExecutionInitiatorName(operationsRepository, actor, batch),
+      snapshots: readModels,
+      jobQueue,
+      aiAnalysis,
+      metricsMaximumAgeSeconds: () => configurationStore.readScheduler().metricsMaximumAgeSeconds,
+      clock,
+      ids,
+      cipher: secretCipher,
+      timeZone: () => configurationStore.read().web.timeZone,
+      canWork: () => runtimePriority().backgroundAllowed() && aiAgentDatabaseAvailable(),
+      batchUrl: (id) => aiAgentResourceUrl("run-batches", id, publicBaseUrl()),
+      taskUrl: (id) => aiAgentResourceUrl("case-suites", id, publicBaseUrl()),
+      workspaceUrl: (path) => aiAgentWorkspaceUrl(path, publicBaseUrl()),
+    },
+    workerLogger,
+    config.mode === "lite"
+      ? { requestConcurrency: aiAgentRequestLanes(diagnosticResources.cpuCapacity, 4) }
+      : { requestConcurrency: 1, workerHeadStartMs: 1_000 },
+  );
   const platformOperations = new PlatformOperationsService(
     operationsRepository,
     clock,
@@ -1432,6 +1457,7 @@ async function createPlatformServices() {
     ddtDebug,
     ddtChanges,
     projectStructures,
+    versionRuntimeAccess: new VersionRuntimeAccessService(projectStructuresRepository, identities),
     versionCopies,
     storageInventory,
     readStorageInventory: createStorageInventoryReader({
@@ -1443,7 +1469,8 @@ async function createPlatformServices() {
     executionCaseEntries: (
       batchId: string,
       keys: readonly import("@autoforge/application").ExecutionCasePageKey[],
-    ) => batches.readCasePageEntries(batchId, keys),
+      includeEnvironmentIp: boolean,
+    ) => batches.readCasePageEntries(batchId, keys, { includeEnvironmentIp }),
     singleCaseExecutionEntries: (batchIds: readonly string[]) =>
       batches.readSingleCaseExecutionEntries(batchIds),
     executionBatchPage: (input: import("@autoforge/application").RunBatchMetadataQuery) =>
@@ -1452,19 +1479,7 @@ async function createPlatformServices() {
       readExecutionOverview(batches, readModels, batchId, projectIds),
     executionExceptions: (input: Parameters<typeof readExecutionExceptions>[1]) =>
       readExecutionExceptions(batches, input),
-    concurrencyDiagnostics: new ConcurrencyDiagnosticsService(batches, clock, () => {
-      const scheduler = configurationStore.readScheduler();
-      return {
-        thresholds: {
-          maximumCpuUtilizationPercent: scheduler.maximumCpuUtilizationPercent,
-          maximumMemoryUtilizationPercent: scheduler.maximumMemoryUtilizationPercent,
-          memoryAdmissionMode: scheduler.memoryAdmissionMode,
-          maximumLoadPerCpu: scheduler.maximumLoadPerCpu,
-        },
-        metricsMaximumAgeSeconds: scheduler.metricsMaximumAgeSeconds,
-        projectMaximumConcurrency: scheduler.projectMaximumConcurrency,
-      };
-    }),
+    concurrencyDiagnostics,
     executionExceptionExport: (input: Parameters<typeof prepareExecutionExceptionExport>[1]) =>
       prepareExecutionExceptionExport(batches, input),
     runners,

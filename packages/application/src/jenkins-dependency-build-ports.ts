@@ -21,6 +21,7 @@ export interface JenkinsDependencyRepository {
   }): Promise<boolean>;
   claim(input: {
     versionId: string;
+    delegatedUserId?: string;
     expectedRevision: number;
     expectedBuildRevision: number;
     build: JenkinsDependencyBuild;

@@ -138,7 +138,7 @@ export function GlobalProjectSwitcher({
                   }),
               }
             : {})}
-          {...(canRead && version
+          {...(!settling && version
             ? {
                 settingsLink: {
                   href: "/settings/projects?section=execution",

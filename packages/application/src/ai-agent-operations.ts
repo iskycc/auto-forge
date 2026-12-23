@@ -25,6 +25,16 @@ import type {
   AiAgentWork,
 } from "./ai-agent-ports";
 import { inspectAiAgentExecutionStatus } from "./ai-agent-execution-status";
+import type { AiAgentBatchReads } from "./ai-agent-batch-details";
+import {
+  planAiAgentComparison,
+  readAiAgentComparison,
+  type AiAgentComparisonReads,
+} from "./ai-agent-batch-comparison";
+import { readAiAgentCaseHistory, type AiAgentCaseReads } from "./ai-agent-case-history";
+import { aiAgentQueryReply } from "./ai-agent-query-result";
+import type { AiAgentRunnerReads } from "./ai-agent-runner-queries";
+import { readAiAgentSystemStatus, type AiAgentSystemReads } from "./ai-agent-system-status";
 import {
   firstAiAgentReportTime,
   formatAiAgentReportTime,
@@ -54,25 +64,30 @@ const statusLabels: Record<RunBatchStatus, string> = {
 
 export class AiAgentOperations {
   constructor(
-    private readonly dependencies: {
-      requests: Pick<
-        AiAgentRepository,
-        | "projects"
-        | "tasks"
-        | "batches"
-        | "executionProgress"
-        | "executionTimingHistory"
-        | "runnerCapacity"
-      >;
-      batches: Pick<RunBatchRepository, "getMetadata" | "getSummary">;
-      scheduling: Pick<RunBatchSchedulingService, "create">;
-      control: Pick<RunBatchControlService, "changeBatchScheduling" | "terminateBatch">;
-      identities: Pick<IdentityAccessRepository, "appendAudit">;
-      clock: Clock;
-      ids: IdGenerator;
-      batchUrl(id: string): string;
-      taskUrl(id: string): string;
-    },
+    private readonly dependencies: AiAgentBatchReads &
+      AiAgentComparisonReads &
+      AiAgentCaseReads &
+      AiAgentRunnerReads &
+      AiAgentSystemReads & {
+        requests: Pick<
+          AiAgentRepository,
+          | "projects"
+          | "tasks"
+          | "batches"
+          | "executionProgress"
+          | "executionTimingHistory"
+          | "runnerCapacity"
+        >;
+        batches: Pick<RunBatchRepository, "getMetadata" | "getSummary">;
+        scheduling: Pick<RunBatchSchedulingService, "create">;
+        control: Pick<RunBatchControlService, "changeBatchScheduling" | "terminateBatch">;
+        identities: Pick<IdentityAccessRepository, "appendAudit">;
+        clock: Clock;
+        ids: IdGenerator;
+        batchUrl(id: string): string;
+        taskUrl(id: string): string;
+        timeZone(): string;
+      },
   ) {}
 
   async plan(
@@ -87,13 +102,24 @@ export class AiAgentOperations {
         return this.listTasks(actor, call.args);
       case "list_executions":
         return this.listExecutions(actor, call.args);
-      case "inspect_execution_status": {
-        const { content, projectIds, requiresRunnerRead } = await inspectAiAgentExecutionStatus(
+      case "inspect_execution_status":
+        return inspectAiAgentExecutionStatus(this.dependencies, actor, call.args, timeZone);
+      case "read_case_history":
+        return aiAgentQueryReply([
+          await readAiAgentCaseHistory(this.dependencies, actor, call.args, timeZone),
+        ]);
+      case "compare_executions":
+        return planAiAgentComparison(this.dependencies, actor, call.args);
+      case "read_system_status": {
+        const sections = await readAiAgentSystemStatus(
           this.dependencies,
           actor,
           call.args,
+          timeZone,
         );
-        return aiAgentReply(content, projectIds, "run.read", { requiresRunnerRead });
+        return aiAgentQueryReply(
+          sections.length ? sections : [{ text: "请选择要查看的平台队列或 AI 初析进度。" }],
+        );
       }
       case "start_task":
         return this.planStart(actor, call.args);
@@ -109,7 +135,7 @@ export class AiAgentOperations {
             missing_report_time: "请指定汇报的时间或间隔，例如明早七点半或每隔三十分钟。",
             multiple_actions: "请将这些操作分别发送，每条请求执行一项操作。",
             unsupported:
-              "助手支持查询项目、在途任务、执行机槽位、批次进展和耗时，发起、暂停、继续和停止执行，以及定时汇报批次进展。",
+              "助手支持查项目、任务并发、批次、用例执行历史、节点资源、异常对比与运行概况，也可发起、暂停、继续、停止和定时汇报执行。",
           }[call.args.reason],
         );
     }
@@ -136,6 +162,8 @@ export class AiAgentOperations {
     requireProject(actor, permission, action.projectId);
     if (action.action === "schedule_report") return this.scheduleReport(action);
     if (action.action === "report_progress") return this.reportProgress(work, action);
+    if (action.action === "compare_batches")
+      return readAiAgentComparison(this.dependencies, actor, action, this.dependencies.timeZone());
     if (action.action === "start") return this.start(work, actor, action);
     const batch = await this.dependencies.batches.getMetadata(action.targetId, [action.projectId]);
     if (!batch) throw new DomainError("RUN_BATCH_NOT_FOUND", "指定的执行批次不存在。");
@@ -538,7 +566,12 @@ function requiredAction(work: AiAgentWork) {
 }
 
 function actionPermission(action: AiAgentAction): AgentPermission {
-  if (action.action === "schedule_report" || action.action === "report_progress") return "run.read";
+  if (
+    action.action === "schedule_report" ||
+    action.action === "report_progress" ||
+    action.action === "compare_batches"
+  )
+    return "run.read";
   return action.action === "start" ? "run.create" : "run.cancel";
 }
 
@@ -633,14 +666,12 @@ export function aiAgentReply(
   content: string,
   projectIds: readonly string[] = [],
   permission: AgentPermission = "project.read",
-  { requiresRunnerRead }: Pick<AiAgentResult, "requiresRunnerRead"> = {},
 ): AiAgentTransition {
   return {
     phase: "callback",
     result: {
       content: content.slice(0, 8000),
       access: [...new Set(projectIds)].map((projectId) => ({ projectId, permission })),
-      ...(requiresRunnerRead ? { requiresRunnerRead } : {}),
     },
     errorSummary: null,
   };

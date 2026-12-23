@@ -1,5 +1,6 @@
 import {
   runnerCaseProcessSnapshotSchema,
+  runnerCaseProcessesViewSchema,
   type RunnerCaseProcessSnapshot,
   type RunnerCaseProcessesView,
 } from "@autoforge/contracts";
@@ -10,6 +11,9 @@ const TELEMETRY_TTL_MS = 45_000;
 const namespace = "runner-case-processes";
 const tenant = "platform";
 const version = 1;
+type ScopedProcesses = Omit<RunnerCaseProcessesView, "processes"> & {
+  processes: Array<RunnerCaseProcessesView["processes"][number] & { projectId: string | null }>;
+};
 
 /** The Agent owns the running average. The platform keeps only its latest live report. */
 export class RunnerCaseProcessService {
@@ -33,6 +37,13 @@ export class RunnerCaseProcessService {
     runner: Runner,
     visibleProjectIds: readonly string[] | undefined,
   ): Promise<RunnerCaseProcessesView> {
+    return runnerCaseProcessesViewSchema.parse(await this.readScoped(runner, visibleProjectIds));
+  }
+
+  async readScoped(
+    runner: Runner,
+    visibleProjectIds: readonly string[] | undefined,
+  ): Promise<ScopedProcesses> {
     if (runner.purgedAt) throw new DomainError("RUNNER_NOT_FOUND", "指定的执行机不存在。");
     if (
       runner.state === "offline" ||
@@ -56,7 +67,7 @@ export class RunnerCaseProcessService {
       processes: contexts.flatMap(({ projectId, ...context }) => {
         const report = reportByAttempt.get(context.attemptId);
         return report && (!visibleProjectIds || (projectId !== null && visible.has(projectId)))
-          ? [{ ...report, ...context }]
+          ? [{ ...report, ...context, projectId }]
           : [];
       }),
     };

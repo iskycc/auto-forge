@@ -5,6 +5,8 @@ import type {
   CreateTestStageRecord,
   DeleteRuntimeAssetMetadataResult,
   ProjectStructureRepository,
+  VersionRuntimeAssetReplacement,
+  VersionRuntimeTarget,
 } from "@autoforge/application";
 import {
   DomainError,
@@ -21,6 +23,14 @@ import {
   VERSION_COPY_RESERVED,
 } from "./version-copy-target";
 import { runtimeAssetUsagePage, runtimeAssetUsageQuery } from "./runtime-asset-usage-query";
+import {
+  assertVersionRuntimeReplacement,
+  listEditableRuntimeVersionIdsQuery,
+  mapVersionRuntimeEditors,
+  readVersionRuntimeEditorsQuery,
+  saveVersionRuntimeEditorsQuery,
+  type VersionRuntimeEditorsRow,
+} from "./version-runtime-editors";
 
 type VersionRow = QueryResultRow & {
   id: string;
@@ -81,6 +91,32 @@ type VersionRuntimeRow = QueryResultRow & {
 
 export class PostgresProjectStructureRepository implements ProjectStructureRepository {
   constructor(private readonly handle: PostgresDatabaseHandle) {}
+
+  async readVersionRuntimeEditors(target: VersionRuntimeTarget) {
+    await this.handle.ready;
+    const result = await this.handle.db.execute<VersionRuntimeEditorsRow>(
+      readVersionRuntimeEditorsQuery(target),
+    );
+    return mapVersionRuntimeEditors(result.rows[0]);
+  }
+
+  async listEditableRuntimeVersionIds(projectId: string, userId: string) {
+    await this.handle.ready;
+    const result = await this.handle.db.execute<{ id: string }>(
+      listEditableRuntimeVersionIdsQuery("postgres", projectId, userId),
+    );
+    return result.rows.map(({ id }) => id);
+  }
+
+  async saveVersionRuntimeEditors(
+    input: Parameters<ProjectStructureRepository["saveVersionRuntimeEditors"]>[0],
+  ) {
+    await this.handle.ready;
+    const result = await retryPostgresWrite(() =>
+      this.handle.db.execute<{ revision: number }>(saveVersionRuntimeEditorsQuery(input)),
+    );
+    return result.rows[0]?.revision ?? null;
+  }
 
   async listRuntimeAssetUsagesPage(
     input: Parameters<ProjectStructureRepository["listRuntimeAssetUsagesPage"]>[0],
@@ -252,13 +288,17 @@ export class PostgresProjectStructureRepository implements ProjectStructureRepos
   async replaceVersionRuntimeAsset(
     projectVersionId: string,
     record: CreateProjectRuntimeAssetRecord,
+    replacement?: VersionRuntimeAssetReplacement,
   ) {
     await this.handle.ready;
     try {
       return await this.transaction(async (client) => {
         await requireVersionInProject(client, projectVersionId, record.projectId);
-        const versions = await client.query<VersionRow>(
-          "SELECT * FROM project_versions WHERE id = $1 AND project_id = $2 FOR UPDATE",
+        const versions = await client.query<
+          VersionRow & { runtime_editors_json: string; project_archived: boolean }
+        >(
+          `SELECT v.*,p.archived AS project_archived FROM project_versions v
+           JOIN projects p ON p.id=v.project_id WHERE v.id=$1 AND v.project_id=$2`,
           [projectVersionId, record.projectId],
         );
         const version = versions.rows[0];
@@ -269,14 +309,14 @@ export class PostgresProjectStructureRepository implements ProjectStructureRepos
           );
         }
         if (version.status === "archived")
-          throw new DomainError(
-            "PROJECT_VERSION_ARCHIVED",
-            "已归档的项目版本不能接收新的依赖压缩包。",
-          );
+          throw new DomainError("PROJECT_VERSION_ARCHIVED", "已归档的项目版本不能更新执行资源。");
         const previous = await client.query<VersionRuntimeRow>(
           "SELECT * FROM project_version_runtime_assets WHERE project_version_id = $1 FOR UPDATE",
           [projectVersionId],
         );
+        const previousBinding = previous.rows[0];
+        assertVersionRuntimeReplacement(version, previousBinding?.revision ?? 0, replacement);
+        const assetColumn = record.kind === "jdk" ? "jdk_asset_id" : "jar_bundle_asset_id";
         const inserted = await client.query<AssetRow>(
           `INSERT INTO project_runtime_assets
            (id, project_id, kind, source_type, file_name, url, object_key, sha256, size_bytes,
@@ -299,10 +339,10 @@ export class PostgresProjectStructureRepository implements ProjectStructureRepos
         );
         await client.query(
           `INSERT INTO project_version_runtime_assets
-           (project_version_id, project_id, jar_bundle_asset_id, revision, updated_by, updated_at)
+           (project_version_id, project_id, ${assetColumn}, revision, updated_by, updated_at)
            VALUES ($1, $2, $3, 1, $4, $5)
            ON CONFLICT (project_version_id) DO UPDATE SET
-             jar_bundle_asset_id = EXCLUDED.jar_bundle_asset_id,
+             ${assetColumn} = EXCLUDED.${assetColumn},
              inherited_from_project_version_id = NULL,
              revision = project_version_runtime_assets.revision + 1,
              updated_by = EXCLUDED.updated_by,
@@ -315,8 +355,8 @@ export class PostgresProjectStructureRepository implements ProjectStructureRepos
             record.createdAt,
           ],
         );
-        const previousAssetId = previous.rows[0]?.jar_bundle_asset_id;
-        if (previousAssetId && previousAssetId !== record.id) {
+        const previousAssetId = previousBinding?.[assetColumn];
+        if (!replacement && previousAssetId && previousAssetId !== record.id) {
           await deleteAssetMetadataIfUnreferenced(client, previousAssetId);
         }
         return {

@@ -152,6 +152,35 @@ for (const dialect of ["sqlite", "postgresql"] as const) {
   describe.skipIf(dialect === "postgresql" && !postgresUrl)(
     `${dialect} execution exception causes`,
     () => {
+      it("groups all matching timeouts by runner even with a one-row evidence window", async () => {
+        const fixture = await createFixture(dialect);
+        try {
+          await addRun(fixture, "retry", "TESTNG_SUCCEEDED", "succeeded");
+          await addAttempt(fixture, "retry", 1, "EXECUTION_TIMEOUT", "timed_out");
+          await addRun(fixture, "second", "QUEUE_TIMEOUT");
+          await addRun(fixture, "other-round", "QUEUE_TIMEOUT", "failed", 2);
+          await addRun(fixture, "not-timeout", "PROCESS_START_FAILED");
+          const page = await readExecutionExceptions(fixture.batches, {
+            batchId: "batch",
+            limit: 1,
+            round: 1,
+            timeoutsOnly: true,
+            groupByRunner: true,
+          });
+          expect(page.items).toHaveLength(1);
+          expect(page.nextCursor).toBeTruthy();
+          expect(page.runnerBreakdown).toEqual({
+            total: 2,
+            groups: expect.arrayContaining([
+              { name: null, count: 1 },
+              { name: "Runner", count: 1 },
+            ]),
+          });
+        } finally {
+          await fixture.close();
+        }
+      });
+
       it("keeps final TestNG failures separate from abnormal completions in the progress counters", async () => {
         const fixture = await createFixture(dialect);
         try {

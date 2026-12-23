@@ -176,6 +176,19 @@ export type CreateTestStageRecord = {
 
 export type CreateProjectRuntimeAssetRecord = ProjectRuntimeAsset;
 
+export type VersionRuntimeTarget = { projectId: string; versionId: string };
+
+export type VersionRuntimeEditors = {
+  status: ProjectVersion["status"];
+  revision: number;
+  userIds: string[];
+};
+
+export type VersionRuntimeAssetReplacement = {
+  expectedRevision: number;
+  delegatedUserId?: string;
+};
+
 export type DeleteRuntimeAssetMetadataResult =
   | { status: "deleted"; asset: ProjectRuntimeAsset }
   | { status: "referenced"; reference: RuntimeAssetUsage }
@@ -183,6 +196,11 @@ export type DeleteRuntimeAssetMetadataResult =
 
 export interface ProjectStructureRepository {
   list(projectId: string): Promise<ProjectStructure>;
+  readVersionRuntimeEditors(target: VersionRuntimeTarget): Promise<VersionRuntimeEditors | null>;
+  listEditableRuntimeVersionIds(projectId: string, userId: string): Promise<string[]>;
+  saveVersionRuntimeEditors(
+    target: VersionRuntimeTarget & { expectedRevision: number; userIds: string[] },
+  ): Promise<number | null>;
   listRuntimeAssetUsagesPage(input: RuntimeAssetUsageQuery): Promise<RuntimeAssetUsagePage>;
   listRuntimeAssetsPage(input: {
     sourceType?: ProjectRuntimeAsset["sourceType"];
@@ -198,6 +216,7 @@ export interface ProjectStructureRepository {
   replaceVersionRuntimeAsset(
     projectVersionId: string,
     record: CreateProjectRuntimeAssetRecord,
+    replacement?: VersionRuntimeAssetReplacement,
   ): Promise<ProjectVersionDependency>;
   updateAdapterConfiguration(input: {
     projectId: string;
@@ -2220,10 +2239,11 @@ export type RunBatchCasePageQuery = {
   direction: "asc" | "desc";
   offset: number;
   limit: number;
+  includeEnvironmentIp?: boolean;
 };
 
 export type RunBatchCasePage = {
-  items: Array<{ run: ExecutionRun; attempt?: RunAttempt; round: number }>;
+  items: Array<{ run: ExecutionRun; attempt?: RunAttempt; round: number; environmentIp?: string }>;
   total: number;
 };
 
@@ -2346,6 +2366,9 @@ export interface RunBatchRepository {
   readExceptionRecords(input: {
     batchId: string;
     scope?: "all" | "terminal";
+    round?: number;
+    timeoutsOnly?: boolean;
+    groupByRunner?: boolean;
     after?: ExecutionExceptionCursor;
     limit: number;
     /** 导出后续页复用首屏判定，避免每页重新扫描整个批次；默认读取终态计数。 */
@@ -2353,10 +2376,12 @@ export interface RunBatchRepository {
   }): Promise<{
     items: ExecutionException[];
     completions: Array<{ status: ExecutionRun["status"]; abnormal: boolean; count: number }>;
+    runnerBreakdown?: import("@autoforge/contracts").ExecutionExceptionPage["runnerBreakdown"];
   }>;
   readCasePageEntries(
     batchId: string,
     keys: readonly ExecutionCasePageKey[],
+    options?: Pick<RunBatchCasePageQuery, "includeEnvironmentIp">,
   ): Promise<RunBatchCasePage["items"]>;
   listMetadataPage(
     input: RunBatchMetadataQuery,

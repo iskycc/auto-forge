@@ -12,7 +12,7 @@ export function aiAgentPolicyText(dialect: Dialect, batch: "b" | "h" | "s", fiel
     : `(${batch}.policy_json::jsonb ->> '${field}')`;
 }
 
-function eventTime(batch: "b" | "h", edge: "start" | "end") {
+export function aiAgentBatchEventTime(batch: "b" | "h", edge: "start" | "end") {
   const start = edge === "start";
   return `(SELECT e.recorded_at FROM run_batch_status_events e
     WHERE e.batch_id=${batch}.id AND e.to_status=${start ? "'running'" : `${batch}.status`}
@@ -29,8 +29,8 @@ export async function readAiAgentExecutionProgress(
   const [row] = await query({
     text: `SELECT b.status,b.pause_requested_at,b.cancel_requested_at,b.queue_resumed_at,b.current_round,b.total_runs,
         ${aiAgentPolicyText(dialect, "b", "unlimitedRetries")} IN ('1','true') AS unlimited_retries,
-        ${eventTime("b", "start")} AS started_at,
-        CASE WHEN b.status IN ('succeeded','failed','cancelled') THEN ${eventTime("b", "end")} END AS ended_at,
+        ${aiAgentBatchEventTime("b", "start")} AS started_at,
+        CASE WHEN b.status IN ('succeeded','failed','cancelled') THEN ${aiAgentBatchEventTime("b", "end")} END AS ended_at,
         (SELECT COUNT(*) FROM execution_runs r WHERE r.batch_id=b.id AND r.status='queued') AS queued,
         (SELECT COUNT(*) FROM execution_runs r WHERE r.batch_id=b.id AND r.status='assigned') AS assigned,
         (SELECT COUNT(*) FROM execution_runs r WHERE r.batch_id=b.id AND r.status='running') AS running,
@@ -76,8 +76,8 @@ export async function readAiAgentExecutionTimingHistory(
       WHERE h.status='succeeded' AND h.cancel_requested_at IS NULL AND h.id<>t.id
       ORDER BY h.created_at DESC,h.id DESC LIMIT 24
     ), timings AS (
-      SELECT h.id,h.created_at,h.queue_resumed_at,${eventTime("h", "start")} AS started_at,
-        ${eventTime("h", "end")} AS ended_at
+      SELECT h.id,h.created_at,h.queue_resumed_at,${aiAgentBatchEventTime("h", "start")} AS started_at,
+        ${aiAgentBatchEventTime("h", "end")} AS ended_at
       FROM recent h CROSS JOIN target t
       WHERE h.suite_version=t.suite_version AND h.batch_kind=t.batch_kind AND h.total_runs=t.total_runs
         AND h.retry_limit=t.retry_limit AND h.retry_mode=t.retry_mode AND h.execution_timeout_ms=t.execution_timeout_ms

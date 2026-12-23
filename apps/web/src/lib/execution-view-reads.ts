@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { executionExceptionCursorSchema } from "@autoforge/contracts";
 import { DomainError } from "@autoforge/domain";
 import type { RunBatchRepository } from "@autoforge/application";
 
@@ -140,6 +141,7 @@ const readSchema = z.discriminatedUnion("method", [
             direction: z.enum(["asc", "desc"]),
             offset: z.number().int().nonnegative(),
             limit: z.number().int().min(1).max(500),
+            includeEnvironmentIp: z.boolean().optional(),
           })
           .strict(),
       ]),
@@ -161,6 +163,7 @@ const readSchema = z.discriminatedUnion("method", [
               .strict(),
           )
           .max(500),
+        z.strictObject({ includeEnvironmentIp: z.boolean() }).optional(),
       ]),
     })
     .strict(),
@@ -172,7 +175,10 @@ const readSchema = z.discriminatedUnion("method", [
           .object({
             batchId: identifier,
             scope: z.enum(["all", "terminal"]).optional(),
-            after: z.object({ occurredAt: z.iso.datetime(), id: identifier }).strict().optional(),
+            round: z.int32().positive().optional(),
+            timeoutsOnly: z.boolean().optional(),
+            groupByRunner: z.boolean().optional(),
+            after: executionExceptionCursorSchema.optional(),
             limit: z.number().int().min(1).max(101),
             includeCompletions: z.boolean().optional(),
           })

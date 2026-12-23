@@ -29,6 +29,7 @@ import type {
   JarObjectStorePort,
   ProjectStructureRepository,
   CreateProjectRuntimeAssetRecord,
+  VersionRuntimeAssetReplacement,
 } from "./ports";
 
 const RUNTIME_ASSET_CLEANUP_PAGE_SIZE = 20;
@@ -54,6 +55,10 @@ export class ProjectStructureService {
 
   list(projectId: string) {
     return this.structures.list(projectId);
+  }
+
+  getVersionRuntimeConfiguration(projectId: string, versionId: string) {
+    return this.structures.getAdapterConfiguration(projectId, versionId);
   }
 
   listRuntimeAssetsPage(input: { sourceType?: "upload" | "url"; afterId?: string; limit: number }) {
@@ -142,6 +147,16 @@ export class ProjectStructureService {
 
   createUploadedAsset(input: UploadedRuntimeAssetInput) {
     return this.persistUploadedAsset(input, (record) => this.structures.createRuntimeAsset(record));
+  }
+
+  replaceUploadedVersionRuntimeAsset(
+    versionId: string,
+    input: UploadedRuntimeAssetInput,
+    replacement: VersionRuntimeAssetReplacement,
+  ) {
+    return this.persistUploadedAsset(input, (record) =>
+      this.structures.replaceVersionRuntimeAsset(versionId, record, replacement),
+    );
   }
 
   private async dependencyVersion(projectId: string, name: string): Promise<ProjectVersion> {

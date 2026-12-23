@@ -1,5 +1,6 @@
 import type { JenkinsDependencyRepository, JenkinsDependencyRecord } from "@autoforge/application";
 import { jenkinsDependencyBuildSchema } from "@autoforge/contracts";
+import { versionRuntimeEditorSourceSql } from "./version-runtime-editors";
 
 type Row = {
   project_id: string;
@@ -15,14 +16,19 @@ export type JenkinsDependencyQuery = <R extends Record<string, unknown>>(
 ) => Promise<R[]>;
 const unreservedVersion =
   "NOT EXISTS (SELECT 1 FROM project_version_copies c WHERE c.target_version_id=v.id AND c.status NOT IN ('completed','cancelled'))";
-const activeVersion = `EXISTS (SELECT 1 FROM project_versions v JOIN projects p ON p.id=v.project_id
- WHERE v.id=version_jenkins_dependencies.version_id AND v.project_id=version_jenkins_dependencies.project_id AND v.status='active' AND p.archived=FALSE AND ${unreservedVersion})`;
+function activeVersion(extra = "") {
+  return `EXISTS (SELECT 1 FROM project_versions v JOIN projects p ON p.id=v.project_id
+    WHERE v.id=version_jenkins_dependencies.version_id AND v.project_id=version_jenkins_dependencies.project_id AND v.status='active' AND p.archived=FALSE AND ${unreservedVersion} ${extra})`;
+}
 const inactiveBuild =
   "(build_status IS NULL OR build_status IN ('succeeded','failed','cancelled','closed'))";
 
 /** Only short, conditional statements are used; no connection remains checked out during Jenkins I/O. */
 export class JenkinsDependencySqlRepository implements JenkinsDependencyRepository {
-  constructor(private readonly query: JenkinsDependencyQuery) {}
+  constructor(
+    private readonly query: JenkinsDependencyQuery,
+    private readonly dialect: "sqlite" | "postgres",
+  ) {}
   async versionStatus(projectId: string, versionId: string) {
     const rows = await this.query<{ status: "active" | "archived" }>(
       `SELECT CASE WHEN p.archived=TRUE THEN 'archived' ELSE v.status END AS status FROM project_versions v JOIN projects p ON p.id=v.project_id WHERE v.project_id=? AND v.id=? AND ${unreservedVersion}`,
@@ -60,7 +66,7 @@ export class JenkinsDependencySqlRepository implements JenkinsDependencyReposito
             [...values, input.versionId, input.projectId],
           )
         : await this.query(
-            `UPDATE version_jenkins_dependencies SET connection_ciphertext=?,updated_at=?,revision=revision+1 WHERE version_id=? AND project_id=? AND revision=? AND ${inactiveBuild} AND ${activeVersion} RETURNING version_id`,
+            `UPDATE version_jenkins_dependencies SET connection_ciphertext=?,updated_at=?,revision=revision+1 WHERE version_id=? AND project_id=? AND revision=? AND ${inactiveBuild} AND ${activeVersion()} RETURNING version_id`,
             [
               input.connectionCiphertext,
               input.updatedAt,
@@ -72,14 +78,20 @@ export class JenkinsDependencySqlRepository implements JenkinsDependencyReposito
     return rows.length === 1;
   }
   async claim(input: Parameters<JenkinsDependencyRepository["claim"]>[0]) {
+    const delegatedUserId = input.delegatedUserId;
+    // The shared version lock arbitrates a delegated claim with concurrent roster changes.
+    const delegation = delegatedUserId
+      ? `AND EXISTS (SELECT 1 FROM ${versionRuntimeEditorSourceSql(this.dialect)} AS editor WHERE editor.value=?)${this.dialect === "postgres" ? " FOR SHARE OF v" : ""}`
+      : "";
     const rows = await this.query(
-      `UPDATE version_jenkins_dependencies SET build_status=?,build_json=?,build_revision=build_revision+1 WHERE version_id=? AND revision=? AND build_revision=? AND ${inactiveBuild} AND ${activeVersion} RETURNING version_id`,
+      `UPDATE version_jenkins_dependencies SET build_status=?,build_json=?,build_revision=build_revision+1 WHERE version_id=? AND revision=? AND build_revision=? AND ${inactiveBuild} AND ${activeVersion(delegation)} RETURNING version_id`,
       [
         input.build.status,
         JSON.stringify(input.build),
         input.versionId,
         input.expectedRevision,
         input.expectedBuildRevision,
+        ...(delegatedUserId ? [delegatedUserId] : []),
       ],
     );
     return rows.length === 1;

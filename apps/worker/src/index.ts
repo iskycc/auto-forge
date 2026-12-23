@@ -7,7 +7,11 @@ import { detectRuntimeResources } from "@autoforge/platform-config/runtime-resou
 import { BackgroundWorkerPool } from "../../web/server/worker-pool";
 import { ReadModelWorkerHost } from "../../web/server/read-model-worker-host";
 import { AiAnalysisWorkerHost } from "../../web/server/ai-analysis-worker-host";
-import { aiAgentResourceUrl, createAiAgentRuntime } from "../../web/server/ai-agent-runtime";
+import {
+  aiAgentResourceUrl,
+  aiAgentWorkspaceUrl,
+  createAiAgentRuntime,
+} from "../../web/server/ai-agent-runtime";
 import { aiAgentRequestLanes, backgroundResourcePlan } from "../../web/src/lib/worker-sizing";
 import { runtimePriority } from "../../web/src/lib/runtime-priority";
 import { createWorkerConversationCache } from "../../web/src/lib/worker-conversation-cache";
@@ -15,12 +19,17 @@ import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 
 import {
+  AiAnalysisService,
+  ConcurrencyDiagnosticsService,
   JobWorker,
   LogDatabaseCapacityFailover,
   PlatformOperationsService,
+  readExecutionInitiatorName,
   RuntimeNotificationService,
+  ReadModelSnapshotService,
   RunBatchControlService,
   RunBatchSchedulingService,
+  RunnerCaseProcessService,
   StorageMonitoringService,
   WebhookNotificationService,
   type WorkerLogger,
@@ -43,6 +52,7 @@ import {
   PostgresCaseCatalogRepository,
   PostgresCaseSuiteRepository,
   PostgresProjectStructureRepository,
+  PostgresReadModelSnapshotRepository,
   PostgresRunBatchRepository,
   PostgresRunnerGroupRepository,
   PostgresRunnerRepository,
@@ -144,9 +154,11 @@ const batchRepository = new PostgresRunBatchRepository(
   database,
   config.caseExecutionTimeoutSeconds,
 );
+const suiteRepository = new PostgresCaseSuiteRepository(database);
+const catalog = new PostgresCaseCatalogRepository(database);
 const batches = new RunBatchSchedulingService(
   batchRepository,
-  new PostgresCaseSuiteRepository(database),
+  suiteRepository,
   runnerRepository,
   clock,
   ids,
@@ -157,7 +169,7 @@ const batches = new RunBatchSchedulingService(
     maximumLoadPerCpu: config.scheduling.maximumLoadPerCpu,
   },
   config.scheduling.metricsMaximumAgeSeconds,
-  { catalog: new PostgresCaseCatalogRepository(database), objectStore },
+  { catalog, objectStore },
   config.scheduling.projectMaximumConcurrency,
   config.scheduling.priorityAgingIntervalMinutes,
   new PostgresProjectStructureRepository(database),
@@ -185,12 +197,26 @@ if (config.logServer)
   await logRegistry.initializeDaily(config.logServer, ids.next(), clock.now().toISOString());
 const attemptLogs = new PostgresRoutedAttemptLogStore(logRegistry, nodeLogs ?? localAttemptLogs);
 const identities = new PostgresIdentityAccessRepository(database);
+const platformOperationsRepository = new PostgresPlatformOperationsRepository(
+  database,
+  attemptLogs,
+);
 const conversationCache = createWorkerConversationCache(config.redisUrl);
+const aiAnalysisRepository = new PostgresAiAnalysisRepository(database);
+const aiAgentCipher = new AesGcmSecretCipher(config.masterKey);
+const concurrencyDiagnostics = new ConcurrencyDiagnosticsService(batchRepository, clock, () => {
+  const scheduler = config.readSchedulingConfiguration();
+  return {
+    thresholds: scheduler,
+    metricsMaximumAgeSeconds: scheduler.metricsMaximumAgeSeconds,
+    projectMaximumConcurrency: scheduler.projectMaximumConcurrency,
+  };
+});
 const aiAgent = createAiAgentRuntime(
   {
     requests: new PostgresAiAgentRepository(database),
     cache: conversationCache.cache,
-    models: new PostgresAiAnalysisRepository(database),
+    models: aiAnalysisRepository,
     identities,
     batches: batchRepository,
     scheduling: batches,
@@ -200,13 +226,39 @@ const aiAgent = createAiAgentRuntime(
       clock,
       ids,
     ),
+    catalog,
+    suites: suiteRepository,
+    runners: runnerRepository,
+    runnerProcesses: new RunnerCaseProcessService(conversationCache.cache, runnerRepository),
+    concurrencyDiagnostics,
+    initiatorName: (actor, batch) =>
+      readExecutionInitiatorName(platformOperationsRepository, actor, batch),
+    snapshots: new ReadModelSnapshotService(
+      new PostgresReadModelSnapshotRepository(database),
+      clock,
+    ),
+    jobQueue: queue,
+    aiAnalysis: new AiAnalysisService(
+      aiAnalysisRepository,
+      batchRepository,
+      aiAgentCipher,
+      clock,
+      ids,
+      conversationCache.cache,
+      (error) =>
+        logger.info("AI progress cache unavailable", {
+          errorName: error instanceof Error ? error.name : "UnknownError",
+        }),
+    ),
+    metricsMaximumAgeSeconds: () => config.readSchedulingConfiguration().metricsMaximumAgeSeconds,
     clock,
     ids,
-    cipher: new AesGcmSecretCipher(config.masterKey),
+    cipher: aiAgentCipher,
     timeZone: config.readTimeZone,
     canWork: canRefresh,
     batchUrl: (id) => aiAgentResourceUrl("run-batches", id, config.readPublicBaseUrl()),
     taskUrl: (id) => aiAgentResourceUrl("case-suites", id, config.readPublicBaseUrl()),
+    workspaceUrl: (path) => aiAgentWorkspaceUrl(path, config.readPublicBaseUrl()),
   },
   logger,
   {
@@ -215,10 +267,6 @@ const aiAgent = createAiAgentRuntime(
       Math.max(1, Math.min(8, config.databasePoolMax - 1)),
     ),
   },
-);
-const platformOperationsRepository = new PostgresPlatformOperationsRepository(
-  database,
-  attemptLogs,
 );
 const guardedLogWriter = new ArchivedAttemptLogStore(
   attemptLogs,

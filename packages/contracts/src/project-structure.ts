@@ -67,6 +67,52 @@ export const runtimeAssetUploadMetadataSchema = z.object({
   archiveFormat: archiveFormatSchema,
 });
 
+export const versionRuntimeUploadQuerySchema = runtimeAssetUploadMetadataSchema.extend({
+  expectedRevision: z
+    .string()
+    .regex(/^\d{1,10}$/u)
+    .transform(Number)
+    .pipe(z.int32().nonnegative()),
+});
+
+export const VERSION_RUNTIME_EDITOR_LIMIT = 100;
+const versionRuntimeEditorIdsSchema = z
+  .array(identifierSchema)
+  .max(VERSION_RUNTIME_EDITOR_LIMIT)
+  .refine((ids) => new Set(ids).size === ids.length, "白名单中不能重复选择同一账号。");
+
+export const storedVersionRuntimeEditorsSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  userIds: versionRuntimeEditorIdsSchema,
+});
+
+export const updateVersionRuntimeEditorsSchema = z.strictObject({
+  expectedRevision: z.int32().nonnegative(),
+  userIds: versionRuntimeEditorIdsSchema,
+});
+
+const versionRuntimeEditorAccountSchema = z.object({
+  id: identifierSchema,
+  username: z.string(),
+  displayName: z.string(),
+  status: z.enum(["active", "disabled"]),
+});
+
+export const versionRuntimeEditorsViewSchema = z.object({
+  revision: z.int32().nonnegative(),
+  items: z.array(versionRuntimeEditorAccountSchema).max(VERSION_RUNTIME_EDITOR_LIMIT),
+});
+
+export const versionRuntimeEditorSearchQuerySchema = z.object({
+  query: z.string().trim().min(1).max(120).optional(),
+});
+
+export const versionRuntimeEditorSearchResultSchema = z.object({
+  items: z.array(versionRuntimeEditorAccountSchema).max(20),
+});
+
+export type VersionRuntimeEditorAccount = z.infer<typeof versionRuntimeEditorAccountSchema>;
+
 export const jenkinsDependencyPublicationInputSchema = z.object({
   projectId: identifierSchema,
   version: nameSchema,

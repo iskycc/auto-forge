@@ -15,17 +15,30 @@ import type {
   AiAgentRepository,
 } from "./ai-agent-ports";
 import type { Clock } from "./ports";
+import {
+  readAiAgentBatchConcurrency,
+  readAiAgentBatchExceptions,
+  readAiAgentBatchIdentity,
+  readAiAgentTaskConfiguration,
+  type AiAgentBatchReads,
+} from "./ai-agent-batch-details";
+import {
+  aiAgentQueryAccess,
+  aiAgentQueryReply,
+  aiAgentShortText,
+  type AiAgentQuerySection,
+} from "./ai-agent-query-result";
+import { inspectAiAgentRunner, type AiAgentRunnerReads } from "./ai-agent-runner-queries";
 
 type Query = Extract<AiAgentToolCall, { name: "inspect_execution_status" }>["args"];
-type Dependencies = {
-  requests: Pick<
-    AiAgentRepository,
-    "batches" | "executionProgress" | "executionTimingHistory" | "runnerCapacity"
-  >;
-  clock: Clock;
-  batchUrl(id: string): string;
-};
-type Section = { text: string; projectIds?: string[]; requiresRunnerRead?: true };
+type Dependencies = AiAgentBatchReads &
+  AiAgentRunnerReads & {
+    requests: Pick<
+      AiAgentRepository,
+      "batches" | "executionProgress" | "executionTimingHistory" | "runnerCapacity"
+    >;
+    clock: Clock;
+  };
 type BatchScope = Pick<
   Parameters<AiAgentRepository["batches"]>[0],
   "projectIds" | "project" | "version" | "task"
@@ -53,10 +66,12 @@ const runnerLabels: Record<RunnerState, string> = {
 };
 
 export async function inspectAiAgentExecutionStatus(
-  { requests, clock, batchUrl }: Dependencies,
+  dependencies: Dependencies,
   actor: AuthenticatedIdentity,
   query: Query,
+  timeZone: string,
 ) {
+  const { requests, clock } = dependencies;
   const now = clock.now();
   const projectIds = projectIdsForPermission(actor, "run.read");
   const canReadRunners = hasPermissionInAnyScope(actor, "runner.read");
@@ -66,32 +81,41 @@ export async function inspectAiAgentExecutionStatus(
     version: query.version,
     task: query.task,
   };
-  const [detail, activeBatches, runnerSlots] = await Promise.all([
-    query.detail ? inspectBatch(requests, batchUrl, scope, query.batch, query.detail, now) : null,
+  const inspection = query.inspection;
+  const needsBatch =
+    query.detail ||
+    inspection?.batchInfo ||
+    inspection?.concurrency ||
+    inspection?.exceptions ||
+    (inspection?.configuration && query.batch);
+  const [batch, task, activeBatches, runnerSlots, runnerDetails] = await Promise.all([
+    needsBatch ? inspectBatch(dependencies, actor, scope, query, now, timeZone) : [],
+    inspection?.configuration && !query.batch
+      ? readAiAgentTaskConfiguration(dependencies, actor, query)
+      : null,
     query.activeBatches
       ? listActiveBatches(requests, { ...query.activeBatches, projectIds }, now)
       : null,
     query.runnerSlots ? readRunnerSlots(requests, canReadRunners, query.runner, now) : null,
+    inspection?.node
+      ? inspectAiAgentRunner(dependencies, actor, query.runner, inspection.node, now, timeZone)
+      : null,
   ]);
-  const sections = [detail, activeBatches, runnerSlots].filter(
-    (section): section is Section => section !== null,
+  const sections = [...batch, task, activeBatches, runnerSlots, runnerDetails].filter(
+    (section): section is AiAgentQuerySection => section !== null,
   );
-  return {
-    content:
-      sections.map(({ text }) => text).join("\n\n") ||
-      "请说明要查询在途任务、执行机槽位，还是指定任务的执行耗时。",
-    projectIds: sections.flatMap((section) => section.projectIds ?? []),
-    requiresRunnerRead: sections.some((section) => section.requiresRunnerRead)
-      ? (true as const)
-      : undefined,
-  };
+  return aiAgentQueryReply(
+    sections.length
+      ? sections
+      : [{ text: "请说明要查询任务配置、批次进度、调度异常还是执行节点。" }],
+  );
 }
 
 async function listActiveBatches(
   requests: Dependencies["requests"],
   scope: BatchScope,
   now: Date,
-): Promise<Section> {
+): Promise<AiAgentQuerySection> {
   if (scope.projectIds?.length === 0) return { text: "在途任务需要“查看执行”权限。" };
   const matches = await requests.batches({
     ...scope,
@@ -111,21 +135,23 @@ async function listActiveBatches(
         ? ["还有其他在途批次，可按项目、版本或任务名缩小范围。"]
         : []),
     ].join("\n"),
-    projectIds: shown.map((batch) => batch.projectId),
+    access: shown.flatMap((batch) => aiAgentQueryAccess(batch.projectId, "run.read")),
   };
 }
 
 async function inspectBatch(
-  requests: Dependencies["requests"],
-  batchUrl: Dependencies["batchUrl"],
+  dependencies: Dependencies,
+  actor: AuthenticatedIdentity,
   scope: BatchScope,
-  reference: string | null,
-  detail: NonNullable<Query["detail"]>,
+  query: Query,
   now: Date,
-): Promise<Section> {
-  if (scope.projectIds?.length === 0) return { text: "批次进度需要“查看执行”权限。" };
+  timeZone: string,
+): Promise<AiAgentQuerySection[]> {
+  const { requests, batchUrl } = dependencies;
+  const { batch: reference, detail, inspection } = query;
+  if (scope.projectIds?.length === 0) return [{ text: "批次进度需要“查看执行”权限。" }];
   if (!scope.task && !reference)
-    return { text: "请提供要查看的任务名和版本号，或批次编号（例如 #123）。" };
+    return [{ text: "请提供要查看的任务名和版本号，或批次编号（例如 #123）。" }];
 
   const selection = {
     ...scope,
@@ -136,23 +162,72 @@ async function inspectBatch(
   const active = reference
     ? []
     : await requests.batches({ ...selection, activeOnly: true, inFlightAt: now.toISOString() });
+  const wantsCurrent = Boolean(inspection?.batchInfo && !reference && !active.length);
+  const matchingTasks = wantsCurrent
+    ? await requests.tasks({ ...scope, query: scope.task, exact: true, limit: 2 })
+    : [];
+  const currentTask = matchingTasks.length === 1 ? matchingTasks[0] : undefined;
   const matches = active.length
     ? active
-    : await requests.batches({ ...selection, activeOnly: false });
+    : await requests.batches({
+        ...selection,
+        activeOnly: false,
+        ...(wantsCurrent ? { terminalOnly: true } : {}),
+        ...(currentTask ? { suiteId: currentTask.id, limit: 1 } : {}),
+      });
   const batch = matches[0];
-  if (!batch) return { text: "没有找到可查看的批次，请核对项目、版本、任务名或批次编号。" };
+  if (!batch)
+    return [
+      {
+        text: wantsCurrent
+          ? "当前没有可查看的在途批次，也没有找到已结束的批次。"
+          : "没有找到可查看的批次，请核对项目、版本、任务名或批次编号。",
+      },
+    ];
   if (matches.length > 1) {
     const shown = matches.slice(0, AI_AGENT_TARGET_CHOICE_LIMIT);
-    return {
-      text: [
-        "有多个可查看的匹配批次。请补充项目、版本或明确批次编号。",
-        ...shown.map(batchLabel),
-        ...(matches.length > shown.length ? ["还有其他匹配批次。"] : []),
-      ].join("\n"),
-      projectIds: shown.map((item) => item.projectId),
-    };
+    const summaries = inspection?.batchInfo
+      ? await Promise.all(
+          shown.map((item) => readAiAgentBatchIdentity(dependencies, actor, item, timeZone)),
+        )
+      : [];
+    return [
+      {
+        text: [
+          `${wantsCurrent ? "当前暂无在途批次。\n" : ""}有多个可查看的匹配批次。请补充项目、版本或明确批次编号。`,
+          ...shown.map((item, index) => summaries[index]?.text ?? batchLabel(item)),
+          ...(matches.length > shown.length ? ["还有其他匹配批次。"] : []),
+        ].join("\n"),
+        access: shown.flatMap((item) => aiAgentQueryAccess(item.projectId, "run.read")),
+      },
+    ];
   }
+  const sections = await Promise.all([
+    detail ? describeProgress(requests, batchUrl, batch, detail, now) : null,
+    inspection?.batchInfo ? readAiAgentBatchIdentity(dependencies, actor, batch, timeZone) : null,
+    inspection?.concurrency
+      ? readAiAgentBatchConcurrency(dependencies, actor, batch, timeZone)
+      : null,
+    inspection?.exceptions
+      ? readAiAgentBatchExceptions(dependencies, actor, batch, inspection.exceptions)
+      : null,
+    inspection?.configuration && reference
+      ? readAiAgentTaskConfiguration(dependencies, actor, query, batch)
+      : null,
+  ]);
+  return [
+    ...(wantsCurrent ? [{ text: "当前暂无在途批次，以下为最近匹配的已结束批次。" }] : []),
+    ...sections.filter((section): section is AiAgentQuerySection => section !== null),
+  ];
+}
 
+async function describeProgress(
+  requests: Dependencies["requests"],
+  batchUrl: Dependencies["batchUrl"],
+  batch: AiAgentBatch,
+  detail: NonNullable<Query["detail"]>,
+  now: Date,
+): Promise<AiAgentQuerySection> {
   const progress = await requests.executionProgress(batch.id, batch.projectId);
   if (!progress) return { text: "该批次当前不可查看，请核对批次编号后重试。" };
   const remaining = progress.queued + progress.assigned + progress.running;
@@ -180,7 +255,7 @@ async function inspectBatch(
       ...(estimate ? [estimate] : []),
       batchUrl(batch.id),
     ].join("\n"),
-    projectIds: [batch.projectId],
+    access: aiAgentQueryAccess(batch.projectId, "run.read"),
   };
 }
 
@@ -247,7 +322,7 @@ function formatDuration(ms: number, approximate = false) {
 }
 
 function batchName(batch: AiAgentBatch) {
-  return `${[batch.projectName, batch.versionName, batch.name].filter(Boolean).join(" / ")} · #${batch.sequenceNumber}`;
+  return `${aiAgentShortText([batch.projectName, batch.versionName, batch.name].filter(Boolean).join(" / "), 160)} · #${batch.sequenceNumber}`;
 }
 
 function batchLabel(batch: AiAgentBatch) {
@@ -267,7 +342,7 @@ async function readRunnerSlots(
   canRead: boolean,
   runner: string | null,
   now: Date,
-): Promise<Section> {
+): Promise<AiAgentQuerySection> {
   if (!canRead) return { text: "执行机槽位需要“查看执行节点”权限。" };
   const capacity = await requests.runnerCapacity({
     runner,

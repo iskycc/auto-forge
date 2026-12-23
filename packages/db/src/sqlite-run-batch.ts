@@ -1,8 +1,10 @@
 import { discoverableExecutionWorkSql, recoverableRoundTailSql } from "./round-dispatch-probe";
 import {
   attemptRerunEnvironmentQuery,
+  executionCaseEnvironmentIpsQuery,
   mapAttemptRerunEnvironment,
   type AttemptRerunEnvironmentRow,
+  type ExecutionCaseEnvironmentIpRow,
 } from "./attempt-rerun-environment";
 import { advanceSqliteSchedulingRound } from "./sqlite-round-dispatch";
 import {
@@ -62,6 +64,7 @@ import {
   mapExecutionExceptionRecords,
   type ExceptionRecordRow,
   type ExceptionCompletionRow,
+  type ExceptionRunnerCountRow,
 } from "./execution-exceptions-query";
 import { summarizeRunBatchCounters } from "@autoforge/domain";
 import type {
@@ -266,6 +269,9 @@ export class SqliteRunBatchRepository
       input.includeCompletions === false
         ? []
         : this.handle.db.all<ExceptionCompletionRow>(queries.completions),
+      queries.runnerCounts
+        ? this.handle.db.all<ExceptionRunnerCountRow>(queries.runnerCounts)
+        : undefined,
     );
   }
 
@@ -1230,6 +1236,7 @@ export class SqliteRunBatchRepository
           round: key.round,
           ...(key.attemptId ? { attemptId: key.attemptId } : {}),
         })),
+        input,
       ),
       total: keys[0]?.total ?? 0,
     };
@@ -1238,6 +1245,7 @@ export class SqliteRunBatchRepository
   async readCasePageEntries(
     batchId: string,
     keys: readonly import("@autoforge/application").ExecutionCasePageKey[],
+    { includeEnvironmentIp }: Pick<RunBatchCasePageQuery, "includeEnvironmentIp"> = {},
   ) {
     if (!keys.length) return [];
     if (keys.length > 500) throw new Error("Execution case page exceeds 500 rows.");
@@ -1266,12 +1274,28 @@ export class SqliteRunBatchRepository
             .all();
     const runsById = new Map(runRows.map((row) => [row.id, toExecutionRun(row)]));
     const attemptsById = new Map(attemptRows.map((row) => [row.id, toRunAttempt(row)]));
+    const addresses =
+      includeEnvironmentIp && attemptIds.length
+        ? this.handle.db.all<ExecutionCaseEnvironmentIpRow>(
+            executionCaseEnvironmentIpsQuery("sqlite", batchId, attemptIds),
+          )
+        : [];
+    const addressesByAttempt = new Map(
+      addresses.map(({ attemptId, environmentIp }) => [attemptId, environmentIp]),
+    );
     return keys.flatMap((key) => {
       const run = runsById.get(key.runId);
       if (!run) return [];
       const attempt = key.attemptId ? attemptsById.get(key.attemptId) : undefined;
+      const environmentIp =
+        attempt?.executionRunId === run.id ? addressesByAttempt.get(attempt.id) : undefined;
       return [
-        { run, ...(attempt?.executionRunId === run.id ? { attempt } : {}), round: key.round },
+        {
+          run,
+          ...(attempt?.executionRunId === run.id ? { attempt } : {}),
+          round: key.round,
+          ...(environmentIp ? { environmentIp } : {}),
+        },
       ];
     });
   }

@@ -11,6 +11,7 @@ import {
 } from "@/lib/auth";
 import { apiErrorResponse, readJsonBody } from "@/lib/api-response";
 import { getPlatformServices } from "@/lib/services";
+import { versionJenkinsBuildView } from "@/lib/version-runtime-view";
 
 type Context = { params: Promise<{ projectId: string; versionId: string }> };
 export async function GET(request: Request, context: Context) {
@@ -18,16 +19,23 @@ export async function GET(request: Request, context: Context) {
   try {
     const identity = await authenticateRequest(request);
     const { projectId, versionId } = await context.params;
-    authorizedProjectScope(identity, "project.manage", projectId);
     const services = await getPlatformServices();
+    const access = await services.versionRuntimeAccess.permissions(identity, {
+      projectId,
+      versionId,
+    });
     const view = await services.jenkinsDependencyBuilds.read(
       projectId,
       versionId,
-      new URL(request.url).searchParams.get("refresh") === "1",
+      (access.canManage || access.writable) &&
+        new URL(request.url).searchParams.get("refresh") === "1",
     );
-    return NextResponse.json(jenkinsDependencyViewSchema.parse(view), {
-      headers: { "cache-control": "private, no-store" },
-    });
+    return NextResponse.json(
+      jenkinsDependencyViewSchema.parse(versionJenkinsBuildView(view, access.canManage)),
+      {
+        headers: { "cache-control": "private, no-store" },
+      },
+    );
   } catch (error) {
     return apiErrorResponse(error, currentRequestId);
   }

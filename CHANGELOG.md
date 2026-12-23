@@ -4,6 +4,25 @@ All user-visible changes are recorded here. AutoForge follows semantic versionin
 also list database migrations, persisted-configuration changes, compatibility changes, offline assets,
 and known limitations.
 
+## 1.25.15 - 2026-12-23
+
+### Added
+
+- 顶栏版本下拉的「执行资源配置」向可访问项目的用户提供只读入口。项目管理员可维护版本级白名单，授权用户上传此版本的 JDK 或用例依赖包，以及触发已配置的 Jenkins 构建。
+- 工作台和公开执行详情的用例明细单独显示「执行环境 IP」，按每次派发记录取值。总结显示最终结果对应的地址，缺少记录时显示「—」。Excel 导出沿用原有列。
+- 异步助手增加任务与批次并发、轮次异常、节点资源与用例进程、用例执行历史、批次对比，以及系统队列和 AI 初析进度查询。查询沿用请求账号的权限，站内文档提供指令示例和操作说明。
+
+### Migration and compatibility
+
+- SQLite 和 PostgreSQL 均应用 `0120_version_runtime_editors.sql`。已有版本的白名单默认为空。Full 的 Web 与 Worker 同步升级，以便读取新的助手查询结果。
+- Runner 协议沿用现有版本。离线发布包含 amd64、arm64 后端镜像、Compose 部署包及签名发布元数据。
+
+### Verification
+
+- Lite 与 Full 的定向 Playwright 验证覆盖白名单授权与撤销、版本隔离、Jenkins 触发、逐用例 IP、Excel 导出及助手查询和权限。已审查 1024 × 768 与 1536 × 960 截图。定向集成测试、类型检查、Web 和 Worker 生产构建通过。
+- 额外回归中，两个旧导出迁移夹具失败及 PostgreSQL 十万行压测超时均在原提交复现。另有一项旧导航断言仍预期 URL 省略项目与版本参数。
+- 本次采用快速发布，Release 保留双架构镜像启动、SBOM、签名和资产完整性校验。完整标准 CI、Release checks 和发布后验收未运行。
+
 ## 1.25.14 - 2026-12-22
 
 ### Added

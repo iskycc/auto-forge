@@ -40,6 +40,7 @@ export async function resolveAiAgentActor(
 export function canReadAiAgentResult(result: AiAgentResult, actor: AuthenticatedIdentity) {
   return (
     (!result.requiresRunnerRead || hasPermissionInAnyScope(actor, "runner.read")) &&
+    (!result.requiresSettingsRead || hasPermission(actor, "settings.read")) &&
     result.access.every(({ projectId, permission }) => hasPermission(actor, permission, projectId))
   );
 }
@@ -48,9 +49,10 @@ export function authorizedAiAgentReply(result: AiAgentResult, actor: Authenticat
   return actor && canReadAiAgentResult(result, actor)
     ? result
     : {
-        content: result.requiresRunnerRead
-          ? "该请求的代理授权或查看权限已变更，请核对账号权限后重新提交。"
-          : aiAgentAuthorizationRevoked,
+        content:
+          result.requiresRunnerRead || result.requiresSettingsRead
+            ? "该请求的代理授权或查看权限已变更，请核对账号权限后重新提交。"
+            : aiAgentAuthorizationRevoked,
         access: [],
       };
 }

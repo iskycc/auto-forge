@@ -156,6 +156,13 @@ export const aiAgentActionSchema = z.discriminatedUnion("action", [
     firstAt: z.iso.datetime(),
   }),
   z.strictObject({ ...actionTarget, ...reportTiming, action: z.literal("report_progress") }),
+  z.strictObject({
+    ...actionTarget,
+    action: z.literal("compare_batches"),
+    baselineId: aiAgentIdSchema,
+    baselineProjectId: aiAgentIdSchema,
+    requestedAt: z.iso.datetime(),
+  }),
 ]);
 
 export const aiAgentResultSchema = z
@@ -168,14 +175,19 @@ export const aiAgentResultSchema = z
           permission: z.enum([
             "project.read",
             "case_suite.read",
+            "case.read",
             "run.read",
             "run.create",
             "run.cancel",
+            "log.read",
+            "runner.read",
+            "analysis.ai.read",
           ]),
         }),
       )
       .max(50),
     requiresRunnerRead: z.literal(true).optional(),
+    requiresSettingsRead: z.literal(true).optional(),
     choices: z.array(aiAgentActionSchema).min(2).max(AI_AGENT_TARGET_CHOICE_LIMIT).optional(),
   })
   .strict();

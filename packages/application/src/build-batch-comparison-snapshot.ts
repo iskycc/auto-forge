@@ -3,6 +3,7 @@ import {
   batchComparisonManifestSchema,
   batchComparisonPartSchema,
   type ReadModelQuery,
+  type BatchComparisonManifest,
 } from "@autoforge/contracts";
 import { DomainError, type RunBatch } from "@autoforge/domain";
 import type { RunBatchRepository } from "./ports";
@@ -33,6 +34,11 @@ export async function buildBatchComparisonSnapshot(
   let commonCaseCount = 0;
   let partCount = 0;
   const changes = { outcome: 0, version: 0, slower: 0, faster: 0 };
+  const regressions: NonNullable<BatchComparisonManifest["regressions"]> = {
+    failed: 0,
+    timedOut: 0,
+    examples: [],
+  };
   for (let offset = 0; offset < ids.length; offset += CHUNK_SIZE) {
     const part = ids.slice(offset, offset + CHUNK_SIZE).map((caseDefinitionId) => {
       const baseline = leftCases.get(caseDefinitionId);
@@ -45,6 +51,21 @@ export async function buildBatchComparisonSnapshot(
         if (baseline.version !== candidate.version) changes.version += 1;
         if ((durationDeltaMs ?? 0) > 0) changes.slower += 1;
         if ((durationDeltaMs ?? 0) < 0) changes.faster += 1;
+        if (
+          baseline.outcome === "succeeded" &&
+          (candidate.outcome === "failed" || candidate.outcome === "timed_out")
+        ) {
+          if (candidate.outcome === "failed") regressions.failed += 1;
+          else regressions.timedOut += 1;
+          if (regressions.examples.length < 10)
+            regressions.examples.push({
+              name: (candidate.className && candidate.displayName !== candidate.className
+                ? `${candidate.displayName} · ${candidate.className}`
+                : candidate.displayName
+              ).slice(0, 240),
+              outcome: candidate.outcome,
+            });
+        }
       }
       return comparison;
     });
@@ -59,6 +80,7 @@ export async function buildBatchComparisonSnapshot(
     comparableScope: leftCases.size === rightCases.size && commonCaseCount === leftCases.size,
     partCount,
     changes,
+    ...(query.snapshotVersion === 3 ? { regressions } : {}),
   });
 
   async function readCases(batchId: string, projectId: string) {

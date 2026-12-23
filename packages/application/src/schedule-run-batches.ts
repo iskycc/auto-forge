@@ -916,6 +916,7 @@ export class RunBatchSchedulingService {
       direction: input.direction,
       offset: (page - 1) * pageSize,
       limit: pageSize,
+      ...(input.includeEnvironmentIp ? { includeEnvironmentIp: true } : {}),
     });
     if (!result) throw new DomainError("RUN_BATCH_NOT_FOUND", "指定的执行批次不存在。");
     return result;

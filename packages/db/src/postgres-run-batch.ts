@@ -1,7 +1,9 @@
 import {
   attemptRerunEnvironmentQuery,
+  executionCaseEnvironmentIpsQuery,
   mapAttemptRerunEnvironment,
   type AttemptRerunEnvironmentRow,
+  type ExecutionCaseEnvironmentIpRow,
 } from "./attempt-rerun-environment";
 import { discoverableExecutionWorkSql, recoverableRoundTailSql } from "./round-dispatch-probe";
 import { advancePostgresSchedulingRound } from "./postgres-round-dispatch";
@@ -63,6 +65,7 @@ import {
   mapExecutionExceptionRecords,
   type ExceptionRecordRow,
   type ExceptionCompletionRow,
+  type ExceptionRunnerCountRow,
 } from "./execution-exceptions-query";
 import {
   runPostgresTransaction,
@@ -277,13 +280,16 @@ export class PostgresRunBatchRepository
       (timestamp) =>
         sql`to_char(${timestamp}::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
     );
-    const [records, completions] = await Promise.all([
+    const [records, completions, runnerCounts] = await Promise.all([
       this.handle.db.execute<ExceptionRecordRow>(queries.records),
       input.includeCompletions === false
         ? Promise.resolve({ rows: [] })
         : this.handle.db.execute<ExceptionCompletionRow>(queries.completions),
+      queries.runnerCounts
+        ? this.handle.db.execute<ExceptionRunnerCountRow>(queries.runnerCounts)
+        : undefined,
     ]);
-    return mapExecutionExceptionRecords(records.rows, completions.rows);
+    return mapExecutionExceptionRecords(records.rows, completions.rows, runnerCounts?.rows);
   }
 
   constructor(
@@ -1283,6 +1289,7 @@ export class PostgresRunBatchRepository
           round: Number(key.round),
           ...(key.attemptId ? { attemptId: key.attemptId } : {}),
         })),
+        input,
       ),
       total: Number(result.rows[0]?.total ?? 0),
     };
@@ -1291,13 +1298,14 @@ export class PostgresRunBatchRepository
   async readCasePageEntries(
     batchId: string,
     keys: readonly import("@autoforge/application").ExecutionCasePageKey[],
+    { includeEnvironmentIp }: Pick<RunBatchCasePageQuery, "includeEnvironmentIp"> = {},
   ) {
     await this.ready();
     if (!keys.length) return [];
     if (keys.length > 500) throw new Error("Execution case page exceeds 500 rows.");
     const runIds = [...new Set(keys.map((row) => row.runId))];
     const attemptIds = keys.flatMap((row) => (row.attemptId ? [row.attemptId] : []));
-    const [runRows, attemptRows] = await Promise.all([
+    const [runRows, attemptRows, addresses] = await Promise.all([
       this.handle.db
         .select({
           ...getTableColumns(pgExecutionRuns),
@@ -1313,18 +1321,29 @@ export class PostgresRunBatchRepository
       attemptIds.length === 0
         ? Promise.resolve([])
         : this.handle.db.select().from(pgRunAttempts).where(inArray(pgRunAttempts.id, attemptIds)),
+      includeEnvironmentIp && attemptIds.length
+        ? this.handle.db.execute<ExecutionCaseEnvironmentIpRow>(
+            executionCaseEnvironmentIpsQuery("postgres", batchId, attemptIds),
+          )
+        : undefined,
     ]);
     const runsById = new Map(runRows.map((row) => [row.id, toExecutionRun(row)]));
     const attemptsById = new Map(attemptRows.map((row) => [row.id, toRunAttempt(row)]));
+    const addressesByAttempt = new Map(
+      addresses?.rows.map(({ attemptId, environmentIp }) => [attemptId, environmentIp]),
+    );
     return keys.flatMap((key) => {
       const run = runsById.get(key.runId);
       if (!run) return [];
       const attempt = key.attemptId ? attemptsById.get(key.attemptId) : undefined;
+      const environmentIp =
+        attempt?.executionRunId === run.id ? addressesByAttempt.get(attempt.id) : undefined;
       return [
         {
           run,
           ...(attempt?.executionRunId === run.id ? { attempt } : {}),
           round: Number(key.round),
+          ...(environmentIp ? { environmentIp } : {}),
         },
       ];
     });

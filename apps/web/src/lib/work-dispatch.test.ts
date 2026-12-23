@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type {
   ExecutionControlRepository,
+  RunBatchRepository,
   RunBatchSchedulingPort,
   RunBatchSchedulingService,
 } from "@autoforge/application";
@@ -15,6 +16,7 @@ import {
   workerBackedDdtReads,
   workerBackedRunnerResourceReads,
 } from "./work-dispatch";
+import { readExecutionView } from "./execution-view-reads";
 import type { WorkDispatcher } from "./work-runtime";
 
 describe("scheduling coalescing", () => {
@@ -104,6 +106,22 @@ describe("execution control work dispatch", () => {
     await expect(operation(input)).resolves.toEqual({ id: "isolated" });
     expect(readExecutionView).toHaveBeenCalledWith({ method, args: [input] });
     expect(Reflect.get(local, method)).not.toHaveBeenCalled();
+  });
+  it("preserves the assistant's round, timeout and runner filters across the diagnostic process boundary", async () => {
+    const records = { items: [], completions: [], runnerBreakdown: { total: 0, groups: [] } };
+    const readExceptionRecords = vi.fn().mockResolvedValue(records);
+    const batches = { readExceptionRecords } as unknown as RunBatchRepository;
+    const input = {
+      batchId: "batch",
+      limit: 11,
+      round: 2,
+      timeoutsOnly: true,
+      groupByRunner: true,
+    };
+    await expect(
+      readExecutionView(batches, { method: "readExceptionRecords", args: [input] }),
+    ).resolves.toEqual(records);
+    expect(readExceptionRecords).toHaveBeenCalledWith(input);
   });
   it("isolates diagnostic reads while retaining local writes, method binding and fallback", async () => {
     const localBatches = {

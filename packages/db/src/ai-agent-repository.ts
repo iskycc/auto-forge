@@ -3,6 +3,7 @@ import {
   hasNewAiAgentReply,
   normalizeProjectStructureName,
   type AiAgentBatch,
+  type AiAgentCase,
   type AiAgentDeferredReport,
   type AiAgentHttpReply,
   type AiAgentRepository,
@@ -21,6 +22,7 @@ import {
 import type { RunBatchStatus } from "@autoforge/domain";
 import type { AiSql, AiSqlBatch, AiSqlStatement } from "./ai-analysis-repository";
 import {
+  aiAgentBatchEventTime,
   aiAgentPolicyText,
   readAiAgentExecutionProgress,
   readAiAgentExecutionTimingHistory,
@@ -402,8 +404,17 @@ export class SqlAiAgentRepository implements AiAgentRepository {
       );
     }
     if (input.activeOnly) filter.add("b.status IN ('queued','scheduled','dispatching','running')");
+    if (input.terminalOnly) filter.add("b.status IN ('succeeded','failed','cancelled')");
     if (input.inFlightAt) filter.add("b.scheduled_for<=?", input.inFlightAt);
     if (input.tasksOnly) filter.add("b.suite_id NOT LIKE 'single:%'");
+    if (input.suiteId) filter.add("b.suite_id=?", input.suiteId);
+    if (input.before)
+      filter.add(
+        "b.created_at<? OR (b.created_at=? AND b.id<?)",
+        input.before.createdAt,
+        input.before.createdAt,
+        input.before.id,
+      );
     if (input.reference) {
       const sequence = /^#?0*([1-9][0-9]{0,9})$/u.exec(input.reference.normalize("NFKC"));
       if (sequence && Number(sequence[1]) <= 2_147_483_647)
@@ -412,24 +423,92 @@ export class SqlAiAgentRepository implements AiAgentRepository {
     }
     const rows = await this.query(
       sql(
-        `SELECT b.id,b.suite_name AS name,b.sequence_number,b.status,b.created_at,b.pause_requested_at,b.cancel_requested_at,
+        `WITH matches AS (
+        SELECT b.id,b.suite_id,b.suite_name AS name,b.sequence_number,b.status,b.created_at,b.pause_requested_at,b.cancel_requested_at,
       p.id AS project_id,p.name AS project_name,v.name AS version_name FROM run_batches b
       JOIN projects p ON p.id=b.project_id
       LEFT JOIN project_versions v ON v.id=${this.versionId("b")} AND v.project_id=p.id
       ${input.task ? "LEFT JOIN case_suites s ON s.id=b.suite_id AND s.project_id=b.project_id" : ""}
-      ${filter.where} ORDER BY b.created_at DESC,b.id DESC LIMIT ?`,
+      ${filter.where} ORDER BY b.created_at DESC,b.id DESC LIMIT ?
+      ) SELECT b.*,${aiAgentBatchEventTime("b", "start")} AS started_at FROM matches b
+      ORDER BY b.created_at DESC,b.id DESC`,
         ...filter.values,
         input.limit,
       ),
     );
     return rows.map((row) => ({
       ...mapTarget(row),
+      suiteId: String(row.suite_id),
       sequenceNumber: Number(row.sequence_number),
       status: row.status as RunBatchStatus,
       createdAt: String(row.created_at),
+      startedAt: nullableText(row.started_at),
       pauseRequestedAt: nullableText(row.pause_requested_at),
       terminationRequestedAt: nullableText(row.cancel_requested_at),
     }));
+  }
+
+  async cases(input: Parameters<AiAgentRepository["cases"]>[0]): Promise<AiAgentCase[]> {
+    if (input.projectIds?.length === 0) return [];
+    const filter = new Filters("NOT p.archived");
+    filter.scopedTarget(input);
+    if (input.stage)
+      filter.add(
+        "t.id=? OR t.normalized_name=?",
+        input.stage,
+        normalizeProjectStructureName(input.stage),
+      );
+    const ddt = "caseId" in input.target;
+    if ("caseId" in input.target) {
+      filter.add("c.case_id_normalized=?", input.target.caseId.trim().toLocaleLowerCase("en-US"));
+      if (input.target.caseKind) filter.add("c.case_kind=?", input.target.caseKind);
+    } else {
+      filter.add("c.class_name=?", input.target.className);
+      filter.add("NOT c.archived");
+    }
+    const rows = await this.query(
+      sql(
+        `SELECT c.id,${ddt ? "c.case_id" : "c.display_name"} AS name,
+          ${ddt ? "c.case_id" : "c.class_name"} AS identifier,
+          ${ddt ? "c.case_kind" : "'testng'"} AS kind,p.id AS project_id,p.name AS project_name,
+          v.id AS project_version_id,v.name AS version_name,t.id AS test_stage_id,t.name AS stage_name
+        FROM projects p
+        JOIN project_versions v ON v.project_id=p.id
+        JOIN test_stages t ON t.project_id=p.id AND t.project_version_id=v.id
+        ${ddt && this.dialect === "sqlite" ? "CROSS JOIN" : "JOIN"} ${ddt ? "ddt_cases" : "case_definitions"} c
+          ON c.project_id=p.id AND c.project_version_id=v.id AND c.test_stage_id=t.id
+        ${filter.where} ORDER BY p.name,v.name,t.name,c.id LIMIT ?`,
+        ...filter.values,
+        input.limit,
+      ),
+    );
+    return rows.map((row) => ({
+      ...mapTarget(row),
+      projectVersionId: String(row.project_version_id),
+      testStageId: String(row.test_stage_id),
+      stageName: nullableText(row.stage_name),
+      identifier: String(row.identifier),
+      kind: row.kind as AiAgentCase["kind"],
+    }));
+  }
+
+  async runnerTargets(reference: string, limit: number) {
+    const normalized = reference.toLocaleLowerCase("en-US");
+    const rows = await this.query(
+      sql(
+        `SELECT id,name FROM runners WHERE purged_at IS NULL AND deregistered_at IS NULL
+         AND (id=? OR name=? OR LOWER(name) LIKE ? ESCAPE '!')
+       ORDER BY CASE WHEN id=? OR name=? OR LOWER(name)=? THEN 0 ELSE 1 END,name,id LIMIT ?`,
+        reference,
+        reference,
+        keyword(reference),
+        reference,
+        reference,
+        normalized,
+        limit,
+      ),
+    );
+    return rows.map((row) => ({ id: String(row.id), name: String(row.name) }));
   }
 
   executionProgress(batchId: string, projectId: string) {

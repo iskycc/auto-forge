@@ -15,6 +15,6 @@ export class PostgresJenkinsDependencyRepository extends JenkinsDependencySqlRep
       const sql = statement.replaceAll("?", () => `$${++position}`);
       return (await retryPostgresWrite(() => handle.pool.query<R>(sql, values))).rows;
     };
-    super(query);
+    super(query, "postgres");
   }
 }

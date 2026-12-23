@@ -1542,6 +1542,7 @@ function RoundCasesTable({
   const casePageUrl = useMemo(() => {
     const parameters = new URLSearchParams({
       cached: "1",
+      environmentIp: "1",
       scope: String(round),
       sort: sortSpec.key,
       direction: sortSpec.direction,
@@ -1720,7 +1721,8 @@ function RoundCasesTable({
                 />
               ) : null}
               <col style={{ width: columnLayout.statusWidth }} />
-              <col style={{ width: `${columnWidths.runner}ch` }} />
+              <col style={{ width: columnLayout.runnerWidth }} />
+              <col style={{ width: `${executionCaseColumnWidthsRem.environmentIp}rem` }} />
               <col
                 className="case-column-duration"
                 style={{ width: `${executionCaseColumnWidthsRem.duration}rem` }}
@@ -1753,6 +1755,7 @@ function RoundCasesTable({
                   active={sortSpec}
                   onToggle={() => toggleSort("runner")}
                 />
+                <TableHead>执行环境 IP</TableHead>
                 <SortableCaseTh
                   label="耗时"
                   sortKey="duration"
@@ -2046,6 +2049,15 @@ function RoundCaseRow({
           )}
         </TableCell>
         <TableCell>
+          {row.environmentIp ? (
+            <span className="block min-w-0 truncate font-mono text-xs" title={row.environmentIp}>
+              {row.environmentIp}
+            </span>
+          ) : (
+            "—"
+          )}
+        </TableCell>
+        <TableCell>
           {attempt?.durationMs === undefined ? "—" : formatAttemptDuration(attempt.durationMs)}
         </TableCell>
         <TableCell>
@@ -2155,6 +2167,7 @@ function RoundCaseRow({
                 ? `${runnerDisplayName(runnerId, runnerDirectory)}（${runnerId}）`
                 : "",
             },
+            { label: "执行环境 IP", value: row.environmentIp ?? "" },
           ]}
         />
       ) : null}

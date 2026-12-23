@@ -7,7 +7,10 @@ import { aggregateBatchStatus, DomainError } from "@autoforge/domain";
 import type { RunBatchMetadata, RunBatchRepository } from "./ports";
 
 type ExceptionRepository = Pick<RunBatchRepository, "getMetadata" | "readExceptionRecords">;
-type ExceptionPageInput = { cursor?: string; limit?: number; scope?: "all" | "terminal" };
+type ExceptionPageInput = Pick<
+  Parameters<RunBatchRepository["readExceptionRecords"]>[0],
+  "scope" | "round" | "timeoutsOnly" | "groupByRunner"
+> & { cursor?: string; limit?: number };
 type ExceptionAudit = Pick<
   ExecutionExceptionPage,
   "status" | "expectedStatus" | "consistent" | "abnormalRuns"
@@ -16,13 +19,7 @@ type ExceptionAudit = Pick<
 /** Read persisted evidence independently of background charts and their refresh state. */
 export async function readExecutionExceptions(
   batches: ExceptionRepository,
-  input: {
-    batchId: string;
-    projectIds?: readonly string[];
-    cursor?: string;
-    limit?: number;
-    scope?: "all" | "terminal";
-  },
+  input: ExceptionPageInput & { batchId: string; projectIds?: readonly string[] },
 ): Promise<ExecutionExceptionPage> {
   const batch = await accessibleBatchMetadata(batches, input);
   return readExceptionPage(batches, batch, input);
@@ -71,16 +68,25 @@ async function accessibleBatchMetadata(
 async function readExceptionPage(
   batches: ExceptionRepository,
   batch: RunBatchMetadata,
-  input: ExceptionPageInput,
+  {
+    cursor,
+    limit: requestedLimit = 50,
+    scope,
+    round,
+    timeoutsOnly,
+    groupByRunner,
+  }: ExceptionPageInput,
   initialAudit?: ExceptionAudit,
 ): Promise<ExecutionExceptionPage> {
-  const requestedLimit = input.limit ?? 50;
   const limit = Number.isInteger(requestedLimit) ? Math.min(100, Math.max(1, requestedLimit)) : 50;
-  const after = input.cursor ? parseCursor(input.cursor) : undefined;
+  const after = cursor ? parseCursor(cursor) : undefined;
   const records = await batches.readExceptionRecords({
     batchId: batch.id,
     limit: limit + 1,
-    ...(input.scope ? { scope: input.scope } : {}),
+    ...(scope ? { scope } : {}),
+    ...(round === undefined ? {} : { round }),
+    ...(timeoutsOnly ? { timeoutsOnly } : {}),
+    ...(groupByRunner ? { groupByRunner } : {}),
     ...(after ? { after } : {}),
     ...(initialAudit ? { includeCompletions: false } : {}),
   });
@@ -100,6 +106,7 @@ async function readExceptionPage(
     expectedStatus: audit.expectedStatus,
     consistent: audit.consistent,
     abnormalRuns: audit.abnormalRuns,
+    ...(records.runnerBreakdown ? { runnerBreakdown: records.runnerBreakdown } : {}),
     items,
     ...(records.items.length > limit && last
       ? {

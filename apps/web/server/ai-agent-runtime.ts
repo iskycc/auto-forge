@@ -86,7 +86,10 @@ export function aiAgentResourceUrl(
   id: string,
   publicBaseUrl: string | undefined,
 ) {
-  const path = `/${resource}/${encodeURIComponent(id)}`;
+  return aiAgentWorkspaceUrl(`/${resource}/${encodeURIComponent(id)}`, publicBaseUrl);
+}
+
+export function aiAgentWorkspaceUrl(path: string, publicBaseUrl: string | undefined) {
   return publicBaseUrl ? new URL(path, publicBaseUrl).toString() : path;
 }
 

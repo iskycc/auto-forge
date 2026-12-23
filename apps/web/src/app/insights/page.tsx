@@ -171,7 +171,7 @@ export default async function InsightsPage({
     typeof parameters.leftBatchId === "string" && typeof parameters.rightBatchId === "string"
       ? await services.readModels.read({
           kind: "batch_comparison",
-          snapshotVersion: 2,
+          snapshotVersion: 3,
           projectId: caseProjectId,
           projectVersionId: hierarchy.projectVersionId,
           leftBatchId: parameters.leftBatchId,

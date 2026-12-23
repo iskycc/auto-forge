@@ -31,12 +31,15 @@ import { useConfirm, useToast } from "@/components/ui-feedback";
 import { ProjectVersionCopyButton } from "./project-version-copy-dialog";
 import { JenkinsDependencyBuildButton } from "./jenkins-dependency-build-dialog";
 import { JenkinsDependencyGuideButton } from "./jenkins-dependency-guide";
+import { VersionRuntimeEditorsButton } from "./version-runtime-editors-dialog";
 
 export function ProjectStructureManager({
   projectId,
   initialStructure,
   initialVersionId,
   canManage,
+  resourcesOnly = false,
+  delegatedRuntimeVersionIds = [],
   canCopy = false,
   baseUrl,
   timeZone,
@@ -45,6 +48,8 @@ export function ProjectStructureManager({
   initialStructure: ProjectStructure;
   initialVersionId?: string;
   canManage: boolean;
+  resourcesOnly?: boolean;
+  delegatedRuntimeVersionIds?: readonly string[];
   canCopy?: boolean;
   baseUrl: string | undefined;
   timeZone: string;
@@ -70,6 +75,11 @@ export function ProjectStructureManager({
     structure.versions.find(({ id }) => id === initialVersionId)?.id ??
     structure.versions[0]?.id ??
     "";
+  const selectedVersion = structure.versions.find((version) => version.id === selectedVersionId);
+  const activeVersion = selectedVersion?.status === "active";
+  const canManageResources = canManage && activeVersion;
+  const canUpload =
+    activeVersion && (canManage || delegatedRuntimeVersionIds.includes(selectedVersionId));
 
   useEffect(() => {
     const list = versionListRef.current;
@@ -84,9 +94,12 @@ export function ProjectStructureManager({
   }, [selectedVersionId, versionQuery]);
 
   async function refresh(success: string): Promise<void> {
-    const response = await fetch(`/api/v1/projects/${projectId}/structure`, {
-      cache: "no-store",
-    });
+    const response = await fetch(
+      `/api/v1/projects/${projectId}/structure${resourcesOnly ? "?section=execution" : ""}`,
+      {
+        cache: "no-store",
+      },
+    );
     const errorMessage = await readApiErrorMessage(response, "刷新项目结构失败。");
     if (errorMessage) throw new Error(errorMessage);
     const nextStructure = (await response.json()) as ProjectStructure;
@@ -172,6 +185,7 @@ export function ProjectStructureManager({
 
   function uploadAsset(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
+    if (!canUpload) return;
     const form = event.currentTarget;
     const values = new FormData(form);
     const kind = String(values.get("kind"));
@@ -196,7 +210,7 @@ export function ProjectStructureManager({
       });
       try {
         const response = await uploadWithProgress({
-          url: `/api/v1/projects/${projectId}/runtime-assets/upload?${new URLSearchParams({ kind, archiveFormat })}`,
+          url: `/api/v1/projects/${projectId}/versions/${encodeURIComponent(selectedVersionId)}/runtime-assets/upload?${new URLSearchParams({ kind, archiveFormat, expectedRevision: String(configuration.revision) })}`,
           method: "POST",
           headers: {
             "content-type": archiveFormat === "zip" ? "application/zip" : "application/gzip",
@@ -211,20 +225,13 @@ export function ProjectStructureManager({
             }),
           onUploadComplete: () =>
             setRuntimeUploadProgress({
-              label: "上传完成，正在校验压缩包",
+              label: "上传完成，正在校验并启用压缩包",
               detail: `${assetLabel} · ${uploadDetail}`,
               percent: 100,
             }),
         });
         const apiError = await readApiError(response, "上传运行时资源失败。");
         if (apiError) throw apiError;
-        const asset = (await response.json()) as ProjectRuntimeAsset;
-        setRuntimeUploadProgress({
-          label: "压缩包已保存，正在启用当前版本",
-          detail: `${assetLabel} · ${uploadDetail}`,
-          percent: 100,
-        });
-        await saveConfiguration(selectedVersionId, withAsset(configuration, asset));
         form.reset();
         await refresh("运行时资源已上传并设为当前配置。");
         setRuntimeUploadProgress({
@@ -302,7 +309,6 @@ export function ProjectStructureManager({
     });
   }
 
-  const selectedVersion = structure.versions.find((version) => version.id === selectedVersionId);
   const matchingVersions = structure.versions.filter((version) =>
     version.name.toLocaleLowerCase().includes(versionQuery.trim().toLocaleLowerCase()),
   );
@@ -417,149 +423,151 @@ export function ProjectStructureManager({
             projectStructureManagerStyles["project-version-detail"],
           )}
         >
-          <Card
-            as="section"
-            className={cn(
-              "content-card settings-section",
-              uiPatterns["content-card"],
-              uiPatterns["settings-section"],
-              "grid gap-4 p-4",
-            )}
-          >
-            <div
+          {!resourcesOnly ? (
+            <Card
+              as="section"
               className={cn(
-                "section-heading",
-                uiPatterns["section-heading"],
-                "mb-0 [&_h2]:[overflow-wrap:anywhere]",
+                "content-card settings-section",
+                uiPatterns["content-card"],
+                uiPatterns["settings-section"],
+                "grid gap-4 p-4",
               )}
             >
-              <div>
-                <p className={cn("eyebrow", uiPatterns["eyebrow"])}>版本配置</p>
-                <h2 title={selectedVersion?.name}>{selectedVersion?.name ?? "版本与测试阶段"}</h2>
-                <p>当前配置版本 · {selectedVersion?.stages.length ?? 0} 个测试阶段</p>
-              </div>
-              <div className={cn("button-row", uiPatterns["button-row"])}>
-                {canManage ? (
-                  <>
-                    {canCopy && selectedVersion ? (
-                      <ProjectVersionCopyButton
-                        projectId={projectId}
-                        versionId={selectedVersion.id}
-                        versionName={selectedVersion.name}
-                        onCompleted={() => void run(() => refresh("版本复制完成。"))}
-                      />
-                    ) : null}
-                    <Button
-                      onClick={() => (setError(""), setInheritDialogOpen(true))}
-                      type="button"
-                    >
-                      <Link2 size={15} /> 继承用例
-                    </Button>
-                  </>
-                ) : (
-                  <FolderTree size={22} aria-hidden="true" />
-                )}
-              </div>
-            </div>
-            <ActionDialog
-              protectUnsavedChanges
-              onClose={() => !pending && setInheritDialogOpen(false)}
-              open={inheritDialogOpen}
-              title="从其他版本继承用例"
-            >
-              <form
+              <div
                 className={cn(
-                  "settings-grid-form action-dialog-form",
-                  uiPatterns["settings-grid-form"],
-                  projectStructureManagerStyles["action-dialog-form"],
+                  "section-heading",
+                  uiPatterns["section-heading"],
+                  "mb-0 [&_h2]:[overflow-wrap:anywhere]",
                 )}
-                onSubmit={inheritCases}
               >
-                {error ? (
-                  <Notice
-                    tone="error"
-                    className={cn(
-                      "auth-error settings-wide-field",
-                      uiPatterns["auth-error"],
-                      uiPatterns["settings-wide-field"],
-                    )}
-                    role="alert"
-                  >
-                    {error}
-                  </Notice>
-                ) : null}
-                <label>
-                  来源版本 / 测试阶段
-                  <Select
-                    name="sourceTestStageId"
-                    required
-                    disabled={!canManage || pending || !selectedVersionId}
-                  >
-                    {structure.versions.flatMap((version) =>
-                      version.stages.map((stage) => (
-                        <option key={stage.id} value={stage.id}>
-                          {version.name} / {stage.name}
-                        </option>
-                      )),
-                    )}
-                  </Select>
-                </label>
-                <label>
-                  目标版本 / 测试阶段
-                  <Select
-                    name="targetTestStageId"
-                    required
-                    disabled={!canManage || pending || !selectedVersionId}
-                  >
-                    {structure.versions.flatMap((version) =>
-                      version.stages.map((stage) => (
-                        <option key={stage.id} value={stage.id}>
-                          {version.name} / {stage.name}
-                        </option>
-                      )),
-                    )}
-                  </Select>
-                </label>
-                <p className={cn("settings-note", uiPatterns["settings-note"])}>
-                  继承会创建独立的目标用例定义，并共享不可变 JAR
-                  来源；目标阶段已有的同类名用例会安全跳过。
-                </p>
-                <Button
-                  className={cn("primary-button", uiPatterns["primary-button"])}
-                  disabled={pending || !canManage || structure.versions.length < 2}
-                  type="submit"
+                <div>
+                  <p className={cn("eyebrow", uiPatterns["eyebrow"])}>版本配置</p>
+                  <h2 title={selectedVersion?.name}>{selectedVersion?.name ?? "版本与测试阶段"}</h2>
+                  <p>当前配置版本 · {selectedVersion?.stages.length ?? 0} 个测试阶段</p>
+                </div>
+                <div className={cn("button-row", uiPatterns["button-row"])}>
+                  {canManage ? (
+                    <>
+                      {canCopy && selectedVersion ? (
+                        <ProjectVersionCopyButton
+                          projectId={projectId}
+                          versionId={selectedVersion.id}
+                          versionName={selectedVersion.name}
+                          onCompleted={() => void run(() => refresh("版本复制完成。"))}
+                        />
+                      ) : null}
+                      <Button
+                        onClick={() => (setError(""), setInheritDialogOpen(true))}
+                        type="button"
+                      >
+                        <Link2 size={15} /> 继承用例
+                      </Button>
+                    </>
+                  ) : (
+                    <FolderTree size={22} aria-hidden="true" />
+                  )}
+                </div>
+              </div>
+              <ActionDialog
+                protectUnsavedChanges
+                onClose={() => !pending && setInheritDialogOpen(false)}
+                open={inheritDialogOpen}
+                title="从其他版本继承用例"
+              >
+                <form
+                  className={cn(
+                    "settings-grid-form action-dialog-form",
+                    uiPatterns["settings-grid-form"],
+                    projectStructureManagerStyles["action-dialog-form"],
+                  )}
+                  onSubmit={inheritCases}
                 >
-                  开始继承
-                </Button>
-              </form>
-            </ActionDialog>
-            <div
-              className={cn(
-                "project-stage-list",
-                projectStructureManagerStyles["project-stage-list"],
-              )}
-              aria-label="当前版本测试阶段"
-            >
-              {selectedVersion?.stages.length ? (
-                selectedVersion.stages.map((stage) => (
-                  <div
-                    className={cn(
-                      "project-stage-row",
-                      projectStructureManagerStyles["project-stage-row"],
-                    )}
-                    key={stage.id}
+                  {error ? (
+                    <Notice
+                      tone="error"
+                      className={cn(
+                        "auth-error settings-wide-field",
+                        uiPatterns["auth-error"],
+                        uiPatterns["settings-wide-field"],
+                      )}
+                      role="alert"
+                    >
+                      {error}
+                    </Notice>
+                  ) : null}
+                  <label>
+                    来源版本 / 测试阶段
+                    <Select
+                      name="sourceTestStageId"
+                      required
+                      disabled={!canManage || pending || !selectedVersionId}
+                    >
+                      {structure.versions.flatMap((version) =>
+                        version.stages.map((stage) => (
+                          <option key={stage.id} value={stage.id}>
+                            {version.name} / {stage.name}
+                          </option>
+                        )),
+                      )}
+                    </Select>
+                  </label>
+                  <label>
+                    目标版本 / 测试阶段
+                    <Select
+                      name="targetTestStageId"
+                      required
+                      disabled={!canManage || pending || !selectedVersionId}
+                    >
+                      {structure.versions.flatMap((version) =>
+                        version.stages.map((stage) => (
+                          <option key={stage.id} value={stage.id}>
+                            {version.name} / {stage.name}
+                          </option>
+                        )),
+                      )}
+                    </Select>
+                  </label>
+                  <p className={cn("settings-note", uiPatterns["settings-note"])}>
+                    继承会创建独立的目标用例定义，并共享不可变 JAR
+                    来源；目标阶段已有的同类名用例会安全跳过。
+                  </p>
+                  <Button
+                    className={cn("primary-button", uiPatterns["primary-button"])}
+                    disabled={pending || !canManage || structure.versions.length < 2}
+                    type="submit"
                   >
-                    <strong title={stage.name}>{stage.name}</strong>
-                    <span>{stage.description || "暂无阶段说明"}</span>
-                  </div>
-                ))
-              ) : (
-                <EmptyState className={cn("inline-empty", uiPatterns["inline-empty"])}>
-                  当前版本尚无测试阶段。
-                </EmptyState>
-              )}
-            </div>
-          </Card>
+                    开始继承
+                  </Button>
+                </form>
+              </ActionDialog>
+              <div
+                className={cn(
+                  "project-stage-list",
+                  projectStructureManagerStyles["project-stage-list"],
+                )}
+                aria-label="当前版本测试阶段"
+              >
+                {selectedVersion?.stages.length ? (
+                  selectedVersion.stages.map((stage) => (
+                    <div
+                      className={cn(
+                        "project-stage-row",
+                        projectStructureManagerStyles["project-stage-row"],
+                      )}
+                      key={stage.id}
+                    >
+                      <strong title={stage.name}>{stage.name}</strong>
+                      <span>{stage.description || "暂无阶段说明"}</span>
+                    </div>
+                  ))
+                ) : (
+                  <EmptyState className={cn("inline-empty", uiPatterns["inline-empty"])}>
+                    当前版本尚无测试阶段。
+                  </EmptyState>
+                )}
+              </div>
+            </Card>
+          ) : null}
 
           <Card
             as="section"
@@ -580,18 +588,34 @@ export function ProjectStructureManager({
             >
               <div>
                 <p className={cn("eyebrow", uiPatterns["eyebrow"])}>运行时资源</p>
-                <h2>JDK 与依赖 JAR 压缩包</h2>
-                <p>资源仅应用于当前配置版本，支持上传、内网链接或从其他版本继承。</p>
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <h2>JDK 与依赖 JAR 压缩包</h2>
+                  {selectedVersion && !canUpload ? <Tag>只读</Tag> : null}
+                </div>
+                <p>
+                  {selectedVersion
+                    ? `当前配置版本 ${selectedVersion.name}`
+                    : "选择一个版本查看执行资源。"}
+                </p>
               </div>
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                {canManage && selectedVersion ? (
+                {canManageResources && selectedVersion ? (
+                  <VersionRuntimeEditorsButton
+                    projectId={projectId}
+                    versionId={selectedVersion.id}
+                    versionName={selectedVersion.name}
+                  />
+                ) : null}
+                {selectedVersion ? (
                   <JenkinsDependencyBuildButton
                     key={selectedVersion.id}
                     projectId={projectId}
                     versionId={selectedVersion.id}
                     versionName={selectedVersion.name}
                     timeZone={timeZone}
-                    disabled={pending || selectedVersion.status === "archived"}
+                    disabled={pending}
+                    canManage={canManageResources}
+                    canTrigger={canUpload}
                     onCompleted={() =>
                       void run(() => refresh("Jenkins 构建状态已更新，请核对依赖包更新时间。"))
                     }
@@ -609,14 +633,14 @@ export function ProjectStructureManager({
                 label="JDK"
                 timeZone={timeZone}
                 asset={configuration.jdkAsset}
-                disabled={pending || !canManage}
+                disabled={pending || !canManageResources}
                 onDelete={() => void deleteAsset("jdk")}
               />
               <RuntimeAssetSummary
                 label="依赖包"
                 timeZone={timeZone}
                 asset={configuration.jarBundleAsset}
-                disabled={pending || !canManage}
+                disabled={pending || !canManageResources}
                 onDelete={() => void deleteAsset("jar-bundle")}
               />
             </div>
@@ -625,7 +649,7 @@ export function ProjectStructureManager({
                 资源继承自 {versionName(structure, configuration.inheritedFromProjectVersionId)}
               </p>
             ) : null}
-            {runtimeSourceVersions.length ? (
+            {canManageResources && runtimeSourceVersions.length ? (
               <form
                 className={cn(
                   "project-runtime-inherit",
@@ -648,158 +672,152 @@ export function ProjectStructureManager({
                 </Button>
               </form>
             ) : null}
-            <div
-              className={cn(
-                "settings-paired-forms",
-                projectStructureManagerStyles["settings-paired-forms"],
-              )}
-            >
-              <Disclosure
-                header={<>上传本地压缩包</>}
+            {canUpload ? (
+              <div
                 className={cn(
-                  "management-disclosure",
-                  projectStructureManagerStyles["management-disclosure"],
+                  "settings-paired-forms",
+                  projectStructureManagerStyles["settings-paired-forms"],
+                  !canManageResources && "!grid-cols-1",
                 )}
               >
-                <form
+                <Disclosure
+                  header={<>上传本地压缩包</>}
                   className={cn(
-                    "settings-grid-form settings-subform project-structure-subform",
-                    uiPatterns["settings-grid-form"],
-                    "content-start gap-3",
+                    "management-disclosure",
+                    projectStructureManagerStyles["management-disclosure"],
                   )}
-                  onSubmit={uploadAsset}
                 >
-                  <label>
-                    资源类型
-                    <Select name="kind" disabled={!canManage || pending || !selectedVersionId}>
-                      <option value="jdk">JDK 压缩包</option>
-                      <option value="jar-bundle">依赖 JAR 压缩包</option>
-                    </Select>
-                  </label>
-                  <label>
-                    压缩格式
-                    <Select
-                      name="archiveFormat"
-                      disabled={!canManage || pending || !selectedVersionId}
-                    >
-                      <option value="tar.gz">tar.gz</option>
-                      <option value="zip">zip</option>
-                    </Select>
-                  </label>
-                  <label className="col-span-full">
-                    本地文件
-                    <FileInput
-                      name="file"
-                      accept=".zip,.tar.gz,.tgz"
-                      disabled={!canManage || pending || !selectedVersionId}
-                    />
-                  </label>
-                  <div className="col-span-full flex justify-end border-t border-border pt-3">
-                    <Button
-                      variant="primary"
-                      disabled={pending || !canManage || !selectedVersionId}
-                      type="submit"
-                    >
-                      上传并启用
-                    </Button>
-                  </div>
-                  {runtimeUploadProgress ? (
-                    <div
-                      className={cn(
-                        "project-runtime-upload-progress",
-                        projectStructureManagerStyles["project-runtime-upload-progress"],
-                      )}
-                    >
-                      <OperationProgress
-                        detail={runtimeUploadProgress.detail}
-                        label={runtimeUploadProgress.label}
-                        value={runtimeUploadProgress.percent}
-                      />
+                  <form
+                    className={cn(
+                      "settings-grid-form settings-subform project-structure-subform",
+                      uiPatterns["settings-grid-form"],
+                      "content-start gap-3",
+                    )}
+                    onSubmit={uploadAsset}
+                  >
+                    <label>
+                      资源类型
+                      <Select name="kind" disabled={pending}>
+                        <option value="jdk">JDK 压缩包</option>
+                        <option value="jar-bundle">依赖 JAR 压缩包</option>
+                      </Select>
+                    </label>
+                    <label>
+                      压缩格式
+                      <Select name="archiveFormat" disabled={pending}>
+                        <option value="tar.gz">tar.gz</option>
+                        <option value="zip">zip</option>
+                      </Select>
+                    </label>
+                    <label className="col-span-full">
+                      本地文件
+                      <FileInput name="file" accept=".zip,.tar.gz,.tgz" disabled={pending} />
+                    </label>
+                    <div className="col-span-full flex justify-end border-t border-border pt-3">
+                      <Button variant="primary" disabled={pending} type="submit">
+                        上传并启用
+                      </Button>
                     </div>
-                  ) : null}
-                </form>
-              </Disclosure>
-              <Disclosure
-                header={<>登记内网资源链接</>}
-                className={cn(
-                  "management-disclosure",
-                  projectStructureManagerStyles["management-disclosure"],
-                )}
-              >
-                <form
-                  className={cn(
-                    "settings-grid-form settings-subform project-structure-subform",
-                    uiPatterns["settings-grid-form"],
-                    "content-start gap-3",
-                  )}
-                  onSubmit={registerUrlAsset}
-                >
-                  <label>
-                    资源类型
-                    <Select name="kind" disabled={!canManage || pending || !selectedVersionId}>
-                      <option value="jdk">JDK 压缩包</option>
-                      <option value="jar-bundle">依赖 JAR 压缩包</option>
-                    </Select>
-                  </label>
-                  <label>
-                    压缩格式
-                    <Select
-                      name="archiveFormat"
-                      disabled={!canManage || pending || !selectedVersionId}
+                    {runtimeUploadProgress ? (
+                      <div
+                        className={cn(
+                          "project-runtime-upload-progress",
+                          projectStructureManagerStyles["project-runtime-upload-progress"],
+                        )}
+                      >
+                        <OperationProgress
+                          detail={runtimeUploadProgress.detail}
+                          label={runtimeUploadProgress.label}
+                          value={runtimeUploadProgress.percent}
+                        />
+                      </div>
+                    ) : null}
+                  </form>
+                </Disclosure>
+                {canManageResources ? (
+                  <Disclosure
+                    header={<>登记内网资源链接</>}
+                    className={cn(
+                      "management-disclosure",
+                      projectStructureManagerStyles["management-disclosure"],
+                    )}
+                  >
+                    <form
+                      className={cn(
+                        "settings-grid-form settings-subform project-structure-subform",
+                        uiPatterns["settings-grid-form"],
+                        "content-start gap-3",
+                      )}
+                      onSubmit={registerUrlAsset}
                     >
-                      <option value="tar.gz">tar.gz</option>
-                      <option value="zip">zip</option>
-                    </Select>
-                  </label>
-                  <label className="col-span-full">
-                    HTTP(S) 链接
-                    <Input
-                      name="url"
-                      type="url"
-                      required
-                      disabled={!canManage || pending || !selectedVersionId}
-                    />
-                  </label>
-                  <label>
-                    文件名
-                    <Input
-                      name="fileName"
-                      required
-                      disabled={!canManage || pending || !selectedVersionId}
-                    />
-                  </label>
-                  <label>
-                    大小（字节）
-                    <Input
-                      name="sizeBytes"
-                      type="number"
-                      min={1}
-                      required
-                      disabled={!canManage || pending || !selectedVersionId}
-                    />
-                  </label>
-                  <label className="col-span-full">
-                    SHA-256
-                    <Input
-                      name="sha256"
-                      minLength={64}
-                      maxLength={64}
-                      required
-                      disabled={!canManage || pending || !selectedVersionId}
-                    />
-                  </label>
-                  <div className="col-span-full flex justify-end border-t border-border pt-3">
-                    <Button
-                      variant="primary"
-                      disabled={pending || !canManage || !selectedVersionId}
-                      type="submit"
-                    >
-                      登记链接并启用
-                    </Button>
-                  </div>
-                </form>
-              </Disclosure>
-            </div>
+                      <label>
+                        资源类型
+                        <Select name="kind" disabled={!canManage || pending || !selectedVersionId}>
+                          <option value="jdk">JDK 压缩包</option>
+                          <option value="jar-bundle">依赖 JAR 压缩包</option>
+                        </Select>
+                      </label>
+                      <label>
+                        压缩格式
+                        <Select
+                          name="archiveFormat"
+                          disabled={!canManage || pending || !selectedVersionId}
+                        >
+                          <option value="tar.gz">tar.gz</option>
+                          <option value="zip">zip</option>
+                        </Select>
+                      </label>
+                      <label className="col-span-full">
+                        HTTP(S) 链接
+                        <Input
+                          name="url"
+                          type="url"
+                          required
+                          disabled={!canManage || pending || !selectedVersionId}
+                        />
+                      </label>
+                      <label>
+                        文件名
+                        <Input
+                          name="fileName"
+                          required
+                          disabled={!canManage || pending || !selectedVersionId}
+                        />
+                      </label>
+                      <label>
+                        大小（字节）
+                        <Input
+                          name="sizeBytes"
+                          type="number"
+                          min={1}
+                          required
+                          disabled={!canManage || pending || !selectedVersionId}
+                        />
+                      </label>
+                      <label className="col-span-full">
+                        SHA-256
+                        <Input
+                          name="sha256"
+                          minLength={64}
+                          maxLength={64}
+                          required
+                          disabled={!canManage || pending || !selectedVersionId}
+                        />
+                      </label>
+                      <div className="col-span-full flex justify-end border-t border-border pt-3">
+                        <Button
+                          variant="primary"
+                          disabled={pending || !canManage || !selectedVersionId}
+                          type="submit"
+                        >
+                          登记链接并启用
+                        </Button>
+                      </div>
+                    </form>
+                  </Disclosure>
+                ) : null}
+              </div>
+            ) : null}
           </Card>
         </div>
       </div>

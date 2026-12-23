@@ -9,6 +9,6 @@ export class SqliteJenkinsDependencyRepository extends JenkinsDependencySqlRepos
       statement: string,
       values: Array<string | number | null>,
     ) => retrySqliteLockContention(() => handle.client.prepare(statement).all(...values) as R[]);
-    super(query);
+    super(query, "sqlite");
   }
 }

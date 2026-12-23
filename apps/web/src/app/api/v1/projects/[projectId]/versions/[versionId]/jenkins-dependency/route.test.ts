@@ -6,6 +6,7 @@ import { GET, PUT } from "./route";
 import { POST as trigger } from "./trigger/route";
 import { POST as inspect } from "./inspect/route";
 import { POST as acknowledge } from "./acknowledge/route";
+vi.mock("server-only", () => ({}));
 vi.mock("@/lib/auth", () => ({
   authenticateRequest: vi.fn(),
   authorizedProjectScope: vi.fn(),
@@ -39,6 +40,7 @@ const service = {
   inspect: vi.fn(),
   acknowledge: vi.fn(),
 };
+const versionRuntimeAccess = { permissions: vi.fn(), authorizeUpdate: vi.fn() };
 const audit = vi.fn();
 const request = (method: string, body?: unknown) =>
   new Request("http://localhost/api?refresh=1", {
@@ -56,6 +58,7 @@ describe("version Jenkins API boundary", () => {
     } as Awaited<ReturnType<typeof authenticateRequest>>);
     vi.mocked(getPlatformServices).mockResolvedValue({
       jenkinsDependencyBuilds: service,
+      versionRuntimeAccess,
       identityAccess: { recordAuthorizedOperation: audit },
     } as unknown as Awaited<ReturnType<typeof getPlatformServices>>);
     service.read.mockResolvedValue(view);
@@ -63,8 +66,10 @@ describe("version Jenkins API boundary", () => {
     service.trigger.mockResolvedValue(view);
     service.inspect.mockResolvedValue({ name: "deps", buildable: true });
     service.acknowledge.mockResolvedValue(view);
+    versionRuntimeAccess.permissions.mockResolvedValue({ canManage: true, writable: true });
+    versionRuntimeAccess.authorizeUpdate.mockResolvedValue({});
   });
-  it("protects reads and writes with scoped management permission and never returns the API token", async () => {
+  it("requires scoped management permission to configure Jenkins and never returns the API token", async () => {
     const saved = await PUT(request("PUT", connection), context);
     expect(saved.status).toBe(200);
     expect(JSON.stringify(await saved.json())).not.toContain("secret");
@@ -83,9 +88,9 @@ describe("version Jenkins API boundary", () => {
     expect(service.read).toHaveBeenCalledWith("project", "version", true);
   });
   it("denies unauthorized requests before touching configurations or Jenkins", async () => {
-    vi.mocked(authorizedProjectScope).mockImplementation(() => {
-      throw new DomainError("AUTH_FORBIDDEN", "没有管理项目权限");
-    });
+    const denied = new DomainError("AUTH_FORBIDDEN", "没有管理项目权限");
+    versionRuntimeAccess.permissions.mockRejectedValue(denied);
+    versionRuntimeAccess.authorizeUpdate.mockRejectedValue(denied);
     expect((await GET(request("GET"), context)).status).toBe(403);
     expect(
       (
@@ -115,8 +120,19 @@ describe("version Jenkins API boundary", () => {
     ).toBe(400);
     const body = { requestId: "request-1", expectedRevision: 1, expectedBuildRevision: 0 };
     expect((await trigger(request("POST", body), context)).status).toBe(200);
-    expect(service.trigger).toHaveBeenCalledWith("project", "version", body, "operator");
+    expect(service.trigger).toHaveBeenCalledWith("project", "version", body, "operator", undefined);
     expect((await inspect(request("POST"), context)).status).toBe(200);
     expect((await acknowledge(request("POST", { buildRevision: 3 }), context)).status).toBe(200);
+  });
+  it("returns a stored read-only view and lets a delegated user trigger without receiving Jenkins settings", async () => {
+    versionRuntimeAccess.permissions.mockResolvedValue({ canManage: false, writable: false });
+    const read = await GET(request("GET"), context);
+    expect(await read.json()).toEqual({ revision: 1, buildRevision: 0, configured: true });
+    expect(service.read).toHaveBeenCalledWith("project", "version", false);
+    versionRuntimeAccess.authorizeUpdate.mockResolvedValue({ delegatedUserId: "user" });
+    const body = { requestId: "request-2", expectedRevision: 1, expectedBuildRevision: 0 };
+    const result = await trigger(request("POST", body), context);
+    expect(await result.json()).toEqual({ revision: 1, buildRevision: 0, configured: true });
+    expect(service.trigger).toHaveBeenCalledWith("project", "version", body, "operator", "user");
   });
 });

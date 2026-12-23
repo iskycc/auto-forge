@@ -120,6 +120,7 @@ export class JenkinsDependencyBuildService {
     versionId: string,
     draft: TriggerJenkinsDependencyBuild,
     actorName: string,
+    delegatedUserId?: string,
   ) {
     await this.assertVersion(projectId, versionId, true);
     const input = triggerJenkinsDependencyBuildSchema.parse(draft);
@@ -137,6 +138,7 @@ export class JenkinsDependencyBuildService {
     if (
       !(await this.repository.claim({
         versionId,
+        ...(delegatedUserId ? { delegatedUserId } : {}),
         expectedRevision: input.expectedRevision,
         expectedBuildRevision: input.expectedBuildRevision,
         build,

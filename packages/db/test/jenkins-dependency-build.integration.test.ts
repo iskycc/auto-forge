@@ -10,6 +10,8 @@ import { createSqliteDatabase } from "../src/database";
 import { createPostgresDatabase } from "../src/postgres-database";
 import { SqliteJenkinsDependencyRepository } from "../src/sqlite-jenkins-dependency";
 import { PostgresJenkinsDependencyRepository } from "../src/postgres-jenkins-dependency";
+import { SqliteProjectStructureRepository } from "../src/sqlite-project-structure";
+import { PostgresProjectStructureRepository } from "../src/postgres-project-structure";
 
 for (const dialect of ["sqlite", "postgres"] as const)
   describe.skipIf(dialect === "postgres" && !process.env.AUTOFORGE_TEST_POSTGRES_URL)(
@@ -35,6 +37,9 @@ for (const dialect of ["sqlite", "postgres"] as const)
         const repository = sqlite
           ? new SqliteJenkinsDependencyRepository(sqlite)
           : new PostgresJenkinsDependencyRepository(postgres!);
+        const structures = sqlite
+          ? new SqliteProjectStructureRepository(sqlite)
+          : new PostgresProjectStructureRepository(postgres!);
         const execute = async (statement: string, values: string[] = []) => {
           if (sqlite) sqlite.client.prepare(statement).run(...values);
           else {
@@ -90,12 +95,77 @@ for (const dialect of ["sqlite", "postgres"] as const)
             triggeredBy: "operator",
             triggeredAt: "2026-11-06T10:00:00Z",
           };
+          const target = { projectId, versionId };
+          const delegatedUserId = "runtime-editor";
+          expect(await structures.readVersionRuntimeEditors(target)).toEqual({
+            status: "active",
+            revision: 0,
+            userIds: [],
+          });
+          const delegatedClaim = {
+            versionId,
+            delegatedUserId,
+            expectedRevision: 1,
+            expectedBuildRevision: 0,
+            build,
+          };
+          expect(await repository.claim(delegatedClaim)).toBe(false);
+          expect(
+            await structures.saveVersionRuntimeEditors({
+              ...target,
+              expectedRevision: 0,
+              userIds: [delegatedUserId],
+            }),
+          ).toBe(1);
+          expect(
+            await structures.listEditableRuntimeVersionIds(projectId, delegatedUserId),
+          ).toContain(versionId);
+          expect(
+            await structures.saveVersionRuntimeEditors({
+              ...target,
+              expectedRevision: 0,
+              userIds: [],
+            }),
+          ).toBeNull();
+          const replace = { expectedRevision: 0, delegatedUserId };
+          const asset = {
+            id: randomUUID(),
+            projectId,
+            kind: "jdk" as const,
+            sourceType: "upload" as const,
+            fileName: "runtime.zip",
+            objectKey: `${versionId}/runtime.zip`,
+            sha256: "a".repeat(64),
+            sizeBytes: 10,
+            archiveFormat: "zip" as const,
+            createdBy: delegatedUserId,
+            createdAt: config.updatedAt,
+          };
+          expect(
+            await structures.replaceVersionRuntimeAsset(versionId, asset, replace),
+          ).toMatchObject({ version: { id: versionId }, asset: { kind: "jdk" } });
+          const bundle = {
+            ...asset,
+            id: randomUUID(),
+            kind: "jar-bundle" as const,
+            objectKey: `${versionId}/dependencies.zip`,
+          };
+          await expect(
+            structures.replaceVersionRuntimeAsset(versionId, bundle, replace),
+          ).rejects.toMatchObject({ code: "PROJECT_VERSION_RUNTIME_REVISION_CONFLICT" });
+          await structures.replaceVersionRuntimeAsset(versionId, bundle, {
+            ...replace,
+            expectedRevision: 1,
+          });
+          expect(await structures.getAdapterConfiguration(projectId, versionId)).toMatchObject({
+            jdkAsset: { id: asset.id },
+            jarBundleAsset: { id: bundle.id },
+            revision: 2,
+          });
           const claims = await Promise.all(
             Array.from({ length: 5 }, (_, index) =>
               repository.claim({
-                versionId,
-                expectedRevision: 1,
-                expectedBuildRevision: 0,
+                ...delegatedClaim,
                 build: { ...build, id: `${build.id}-${index}` },
               }),
             ),
@@ -120,6 +190,30 @@ for (const dialect of ["sqlite", "postgres"] as const)
             true,
           );
           expect(await repository.save({ ...config, expectedRevision: 1 })).toBe(true);
+          expect(
+            await structures.saveVersionRuntimeEditors({
+              ...target,
+              expectedRevision: 1,
+              userIds: [],
+            }),
+          ).toBe(2);
+          expect(
+            await structures.listEditableRuntimeVersionIds(projectId, delegatedUserId),
+          ).not.toContain(versionId);
+          expect(
+            await repository.claim({
+              ...delegatedClaim,
+              expectedRevision: 2,
+              expectedBuildRevision: 3,
+            }),
+          ).toBe(false);
+          await expect(
+            structures.replaceVersionRuntimeAsset(
+              versionId,
+              { ...asset, id: randomUUID() },
+              { ...replace, expectedRevision: 2 },
+            ),
+          ).rejects.toMatchObject({ code: "AUTH_FORBIDDEN" });
           await execute("UPDATE project_versions SET status='archived' WHERE id=?", [versionId]);
           expect(await repository.versionStatus(projectId, versionId)).toBe("archived");
           expect(
@@ -133,6 +227,9 @@ for (const dialect of ["sqlite", "postgres"] as const)
         } finally {
           await execute("DELETE FROM version_jenkins_dependencies WHERE version_id=?", [versionId]);
           await execute("DELETE FROM project_versions WHERE id=?", [versionId]);
+          await execute("DELETE FROM project_runtime_assets WHERE object_key LIKE ?", [
+            `${versionId}/%`,
+          ]);
           sqlite?.close();
           await postgres?.close();
           await rm(directory, { recursive: true, force: true });

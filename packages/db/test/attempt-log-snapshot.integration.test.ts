@@ -198,6 +198,24 @@ for (const mode of ["sqlite", "postgres"] as const) {
             ],
           );
         }
+        const keys = [
+          { runId: "run-ddt", attemptId: "first-attempt", round: 1 },
+          { runId: "run-ddt", attemptId: "second-attempt", round: 2 },
+          { runId: "run-testng", round: 1 },
+        ];
+        const page = await fixture.batches.readCasePageEntries("batch", keys, {
+          includeEnvironmentIp: true,
+        });
+        expect(page.map(({ environmentIp }) => environmentIp)).toEqual([
+          "10.0.0.21",
+          "10.0.0.22",
+          undefined,
+        ]);
+        expect(
+          (await fixture.batches.readCasePageEntries("batch", keys)).every(
+            (row) => !("environmentIp" in row),
+          ),
+        ).toBe(true);
         for (const removeAssignment of [false, true]) {
           if (removeAssignment)
             await fixture.execute("DELETE FROM assignments WHERE attempt_id='first-attempt'");
@@ -217,6 +235,10 @@ for (const mode of ["sqlite", "postgres"] as const) {
             { adapterEnabled: true, environmentIp: "10.0.0.22" },
           );
         }
+        const legacy = await fixture.batches.readCasePageEntries("batch", [keys[0]!], {
+          includeEnvironmentIp: true,
+        });
+        expect(legacy[0]?.environmentIp).toBeUndefined();
         expect(await fixture.batches.readAttemptRerunEnvironment("missing")).toBeNull();
       } finally {
         await fixture.close();

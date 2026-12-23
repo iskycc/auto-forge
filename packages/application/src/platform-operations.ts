@@ -65,6 +65,21 @@ export type ApiTokenMaterial = {
   hash(token: string): string;
 };
 
+export async function readExecutionInitiatorName(
+  repository: Pick<PlatformOperationsRepository, "findBatchServiceAccountPublisher">,
+  actor: AuthenticatedIdentity,
+  batch: Pick<RunBatch, "id" | "projectId" | "requestedBy">,
+): Promise<string | undefined> {
+  requirePermission(actor, "run.read", batch.projectId);
+  const initiator = batch.requestedBy;
+  if (initiator?.source !== "local") return initiator?.username;
+  const serviceAccountId = executionServiceAccountId(initiator.username);
+  if (!serviceAccountId) return initiator.username;
+  // A local user can have the same format as a service alias. Verify the recorded publisher.
+  const publisher = await repository.findBatchServiceAccountPublisher(batch.id, serviceAccountId);
+  return publisher ? (publisher.name ?? "已删除的服务账号") : initiator.username;
+}
+
 export class PlatformOperationsService {
   constructor(
     private readonly repository: PlatformOperationsRepository,
@@ -95,22 +110,11 @@ export class PlatformOperationsService {
     return this.repository.listServiceAccounts();
   }
 
-  async readExecutionInitiatorName(
+  readExecutionInitiatorName(
     actor: AuthenticatedIdentity,
     batch: Pick<RunBatch, "id" | "projectId" | "requestedBy">,
   ): Promise<string | undefined> {
-    requirePermission(actor, "run.read", batch.projectId);
-    const initiator = batch.requestedBy;
-    if (initiator?.source !== "local") return initiator?.username;
-    const serviceAccountId = executionServiceAccountId(initiator.username);
-    if (!serviceAccountId) return initiator.username;
-    // Jenkins publishes with the authenticated ID. Check this evidence before
-    // treating a local username formatted like a service alias as a service account.
-    const publisher = await this.repository.findBatchServiceAccountPublisher(
-      batch.id,
-      serviceAccountId,
-    );
-    return publisher ? (publisher.name ?? "已删除的服务账号") : initiator.username;
+    return readExecutionInitiatorName(this.repository, actor, batch);
   }
 
   async listServiceAccountsPage(
