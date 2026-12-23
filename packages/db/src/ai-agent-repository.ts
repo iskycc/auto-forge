@@ -29,6 +29,7 @@ import {
   readAiAgentRunnerCapacity,
 } from "./ai-agent-execution-queries";
 import { aiAgentTurnReady } from "./ai-agent-turn-query";
+import { taskExecutionRecordBatchFilter } from "./execution-record-kind";
 
 const runnable = "phase IN ('queued','action','waiting','callback')";
 const due = `${runnable} AND available_at<=? AND (lease_expires_at IS NULL OR lease_expires_at<=?)`;
@@ -405,8 +406,8 @@ export class SqlAiAgentRepository implements AiAgentRepository {
     }
     if (input.activeOnly) filter.add("b.status IN ('queued','scheduled','dispatching','running')");
     if (input.terminalOnly) filter.add("b.status IN ('succeeded','failed','cancelled')");
-    if (input.inFlightAt) filter.add("b.scheduled_for<=?", input.inFlightAt);
-    if (input.tasksOnly) filter.add("b.suite_id NOT LIKE 'single:%'");
+    if (input.inFlightAt) filter.add("b.status='running' OR b.scheduled_for<=?", input.inFlightAt);
+    if (input.tasksOnly) filter.add(taskExecutionRecordBatchFilter);
     if (input.suiteId) filter.add("b.suite_id=?", input.suiteId);
     if (input.before)
       filter.add(
@@ -421,6 +422,9 @@ export class SqlAiAgentRepository implements AiAgentRepository {
         filter.add("b.sequence_number=?", Number(sequence[1]));
       else filter.add("b.id=?", input.reference);
     }
+    const order = input.inFlightAt
+      ? "CASE WHEN b.status='running' THEN 0 ELSE 1 END,b.created_at DESC,b.id DESC"
+      : "b.created_at DESC,b.id DESC";
     const rows = await this.query(
       sql(
         `WITH matches AS (
@@ -429,9 +433,9 @@ export class SqlAiAgentRepository implements AiAgentRepository {
       JOIN projects p ON p.id=b.project_id
       LEFT JOIN project_versions v ON v.id=${this.versionId("b")} AND v.project_id=p.id
       ${input.task ? "LEFT JOIN case_suites s ON s.id=b.suite_id AND s.project_id=b.project_id" : ""}
-      ${filter.where} ORDER BY b.created_at DESC,b.id DESC LIMIT ?
+      ${filter.where} ORDER BY ${order} LIMIT ?
       ) SELECT b.*,${aiAgentBatchEventTime("b", "start")} AS started_at FROM matches b
-      ORDER BY b.created_at DESC,b.id DESC`,
+      ORDER BY ${order}`,
         ...filter.values,
         input.limit,
       ),

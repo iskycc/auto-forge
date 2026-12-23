@@ -5,6 +5,7 @@ import { executionSpecSchema } from "./execution";
 
 const reference = z.string().trim().min(1).max(256);
 const scope = { project: reference.nullable(), version: reference.nullable() };
+const activeExecutionScope = z.strictObject({ ...scope, task: reference.nullable() });
 export const AI_AGENT_BATCH_INSPECTION_LIMIT = 5;
 const batchReferenceListSchema = z.array(reference).min(1).max(AI_AGENT_BATCH_INSPECTION_LIMIT);
 
@@ -15,7 +16,7 @@ const tools = {
   },
   list_tasks: {
     description:
-      "查询本人可查看的活动用例任务。project 填项目名，version 填平台显示的版本号，query 可填任务名片段。未指定项为 null。",
+      "查询本人可查看的用例任务配置清单。project 填项目名，version 填平台显示的版本号，query 可填任务名片段。未指定项为 null。",
     schema: z.strictObject({ ...scope, query: reference.nullable() }),
   },
   list_executions: {
@@ -23,13 +24,18 @@ const tools = {
       "按项目名、版本号、任务名查询执行结果，也可直接用页面显示的批次编号，例如 #123。task 填任务名，batch 填批次编号，未指定项为 null。",
     schema: z.strictObject({ ...scope, task: reference.nullable(), batch: reference.nullable() }),
   },
+  list_active_executions: {
+    description:
+      "列出现在正在跑或等待调度的任务批次，运行中的批次优先。按明确指定的项目、版本和任务名筛选，未指定项填 null。三个字段都为 null 时，列出本人可查看的所有在途任务。",
+    schema: activeExecutionScope,
+  },
   inspect_execution_status: {
     description: `组合查询在途任务、指定任务或批次、执行机。batch 填单个批次编号，或最多 ${AI_AGENT_BATCH_INSPECTION_LIMIT} 个编号的数组（例如 ["#782","#783"]），优先于 task。detail 查进度／时长或剩余时间。activeBatches 筛选在途列表。inspection 可查任务配置、批次 IP／拉起人／开始时间、生效并发、轮次异常及指定节点资源。`,
     schema: z.strictObject({
       ...scope,
       task: reference.nullable(),
       batch: z.union([reference, batchReferenceListSchema]).nullable(),
-      activeBatches: z.strictObject({ ...scope, task: reference.nullable() }).nullable(),
+      activeBatches: activeExecutionScope.nullable(),
       runnerSlots: z.boolean(),
       runner: reference.nullable(),
       detail: z.enum(["progress", "estimate"]).nullable(),

@@ -406,6 +406,24 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
       });
       if (action === "stop") {
         claim = await claimAiAgentAssignment(page, runner, run);
+        const activeQuery = "当前系统中还有哪些任务正在执行？";
+        calls.set(activeQuery, {
+          name: "list_tasks",
+          args: { project: null, version: null, query: "正在执行中" },
+        });
+        const running = (await result(await submit(viewer.username, activeQuery))).content;
+        expect(running).toContain("在途任务（本人可查看）");
+        expect(running).toContain(fixture.suiteName);
+        expect(running).toContain(`${batchReference} · 执行中`);
+        expect(running).toContain(`/run-batches/${run}`);
+        expect(modelMessages.has(activeQuery)).toBe(false);
+        const scopedActiveQuery = `查 ${versionName} 版本的${fixture.suiteName}是否在执行中`;
+        const scopedRunning = await ask(viewer.username, scopedActiveQuery, {
+          name: "list_active_executions",
+          args: { ...selection, task: fixture.suiteName },
+        });
+        expect(scopedRunning).toBe(running);
+        expect(modelMessages.has(scopedActiveQuery)).toBe(true);
         timingBatches = await seedAssistantExecutionTimings(run, runner.runnerId);
         const inspect =
           "现在还有什么任务在跑，执行机还剩多少槽位，刚才这个任务跑了多久，还要多久？";
@@ -1042,10 +1060,11 @@ test("async AI Agent guides open readable mapping, reporting and execution query
     await page.goto("/docs/platform-settings#async-ai-agent");
     await page.locator("#async-ai-agent").getByRole("link", { name: link, exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/docs/platform-settings#${anchor}$`, "u"));
-    if (anchor === "ai-agent-execution-status")
-      await expect(page.locator(`#${anchor}`).getByRole("table")).toContainText(
-        "批次 #782 和 #783",
-      );
+    if (anchor === "ai-agent-execution-status") {
+      const table = page.locator(`#${anchor}`).getByRole("table");
+      await expect(table).toContainText("批次 #782 和 #783");
+      await expect(table).toContainText("当前系统中还有哪些任务正在执行");
+    }
     const diagram = page.getByRole("img", { name });
     for (const width of [1024, 1536]) {
       await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });

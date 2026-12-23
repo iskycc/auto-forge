@@ -24,7 +24,10 @@ import type {
   AiAgentTransition,
   AiAgentWork,
 } from "./ai-agent-ports";
-import { inspectAiAgentExecutionStatus } from "./ai-agent-execution-status";
+import {
+  inspectAiAgentExecutionStatus,
+  listAiAgentActiveBatches,
+} from "./ai-agent-execution-status";
 import type { AiAgentBatchReads } from "./ai-agent-batch-details";
 import {
   planAiAgentComparison,
@@ -102,6 +105,14 @@ export class AiAgentOperations {
         return this.listTasks(actor, call.args);
       case "list_executions":
         return this.listExecutions(actor, call.args);
+      case "list_active_executions":
+        return aiAgentQueryReply([
+          await listAiAgentActiveBatches(
+            this.dependencies,
+            { ...call.args, projectIds: projectIdsForPermission(actor, "run.read") },
+            this.dependencies.clock.now(),
+          ),
+        ]);
       case "inspect_execution_status":
         return inspectAiAgentExecutionStatus(this.dependencies, actor, call.args, timeZone);
       case "read_case_history":

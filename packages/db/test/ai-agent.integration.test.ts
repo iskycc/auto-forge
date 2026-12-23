@@ -977,6 +977,77 @@ for (const dialect of ["sqlite", "postgresql"] as const) {
         }
       });
 
+      it("lists running task executions ahead of queued batches using the execution records classification", async () => {
+        const { repository, query, close } = await fixture(dialect);
+        const observedAt = "2026-12-21T00:05:00.000Z";
+        const future = "2026-12-21T00:25:00.000Z";
+        try {
+          for (const [id, suiteId, kind, status, createdAt, scheduledFor] of [
+            ["running-task", "suite", "standard", "running", since, future],
+            [
+              "running-derived-task",
+              "single:case-a",
+              "final_failure_rerun",
+              "running",
+              afterLease,
+              since,
+            ],
+            ["single-case", "single:case-a", "standard", "running", observedAt, since],
+            ["diagnostic-rerun", "suite", "case_log_rerun", "running", observedAt, since],
+            ["future-task", "suite", "standard", "scheduled", observedAt, future],
+            ["finished-task", "suite", "standard", "succeeded", observedAt, since],
+            ...Array.from(
+              { length: 12 },
+              (_, index) =>
+                [`queued-${index}`, "suite", "standard", "queued", observedAt, observedAt] as const,
+            ),
+          ] as const) {
+            await query(
+              `INSERT INTO run_batches(id,suite_id,suite_name,suite_version,batch_kind,status,retry_limit,
+                 total_runs,environment_json,project_id,created_at,updated_at,scheduled_for)
+                 VALUES (?,?,?,1,?,?,0,1,'[]',?,?,?,?)`,
+              [
+                id,
+                suiteId,
+                id,
+                kind,
+                status,
+                DEFAULT_PROJECT_ID,
+                createdAt,
+                createdAt,
+                scheduledFor,
+              ],
+            );
+          }
+          const filter = {
+            projectIds: [DEFAULT_PROJECT_ID],
+            project: null,
+            version: null,
+            task: null,
+            reference: null,
+            activeOnly: true,
+            inFlightAt: observedAt,
+            tasksOnly: true,
+            limit: 2,
+          };
+          expect((await repository.batches(filter)).map(({ id }) => id)).toEqual([
+            "running-derived-task",
+            "running-task",
+          ]);
+          const all = (await repository.batches({ ...filter, limit: 20 })).map(({ id }) => id);
+          expect(all).toHaveLength(14);
+          expect(all).not.toContain("future-task");
+          expect(all).not.toContain("single-case");
+          expect(all).not.toContain("diagnostic-rerun");
+          expect(all).not.toContain("finished-task");
+          expect(await repository.batches({ ...filter, projectIds: ["other-project"] })).toEqual(
+            [],
+          );
+        } finally {
+          await close();
+        }
+      });
+
       it("counts the greater of live slot usage and persisted reservations and excludes unavailable runners", async () => {
         const { repository, query, close } = await fixture(dialect);
         try {

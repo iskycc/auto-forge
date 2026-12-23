@@ -20,7 +20,7 @@ import {
 import { aiAgentTextTokens, type AiAgentConversations } from "./ai-agent-conversations";
 import { aiAgentReply, type AiAgentOperations } from "./ai-agent-operations";
 import { formatAiAgentReportTime } from "./ai-agent-report-time";
-import { aiAgentInstructions } from "./ai-agent-tools";
+import { aiAgentInstructions, readActiveExecutionQuestion } from "./ai-agent-tools";
 import {
   aiAgentAuthorizationRevoked,
   authorizedAiAgentReply,
@@ -143,10 +143,13 @@ export class AiAgentWorker {
   ): Promise<AiAgentTransition> {
     const { models, model, ids, clock, cipher, operations, conversations, timeZone } =
       this.dependencies;
+    const zone = timeZone();
+    const activeExecutionQuery = readActiveExecutionQuestion(work.content);
+    if (activeExecutionQuery) return operations.plan(requester, activeExecutionQuery, zone);
+
     const settings = await models.configuration();
     const configuration = settings.configuration;
     if (!configuration) return aiAgentReply("平台尚未配置助手使用的大模型，请联系管理员。");
-    const zone = timeZone();
     const instructions = `${aiAgentInstructions}\n本轮提交时间 ${formatAiAgentReportTime(new Date(work.createdAt), zone)}。`;
     const minimumTokens =
       currentToolTokens +

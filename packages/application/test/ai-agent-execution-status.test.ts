@@ -14,7 +14,7 @@ import type {
   AiAgentExecutionProgress,
   AiAgentRepository,
 } from "../src/ai-agent-ports";
-import { aiAgentInstructions } from "../src/ai-agent-tools";
+import { aiAgentInstructions, readActiveExecutionQuestion } from "../src/ai-agent-tools";
 
 const now = "2026-12-22T01:20:00.000Z";
 const startedAt = "2026-12-22T01:00:00.000Z";
@@ -135,6 +135,36 @@ describe("AI assistant execution status queries", () => {
       512;
     expect(fixedTokens).toBeLessThan(8192 - 256);
   });
+  it("provides a list operation that only needs optional target filters", () => {
+    const args = { project: null, version: null, task: null };
+    const name = "list_active_executions";
+    expect(
+      readAiAgentToolCall({
+        tool_calls: [{ function: { name, arguments: JSON.stringify(args) } }],
+      }),
+    ).toEqual({ name, args });
+  });
+  it.each([
+    "当前系统中还有哪些任务正在执行？",
+    "请帮我查询当前正在执行中的任务",
+    "查现在有哪些正在运行的任务",
+    "列出在途任务",
+  ])("routes %s directly to the active execution list", (content) => {
+    expect(readActiveExecutionQuestion(content)).toEqual({
+      name: "list_active_executions",
+      args: { project: null, version: null, task: null },
+    });
+  });
+
+  it.each([
+    "支付项目目前有哪些任务在跑？",
+    "查批次 #782 和 #783 的执行进展",
+    "查有哪些任务正在执行，再把正在跑的都停了",
+    "查现在有哪些任务在跑，顺便查剩余槽位",
+  ])("leaves the scope or additional instructions intact in %s", (content) => {
+    expect(readActiveExecutionQuestion(content)).toBeNull();
+  });
+
   it("accepts a TestNG class path at the execution contract's maximum length", () => {
     const args = {
       project: null,

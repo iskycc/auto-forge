@@ -94,7 +94,7 @@ export async function inspectAiAgentExecutionStatus(
       ? readAiAgentTaskConfiguration(dependencies, actor, query)
       : null,
     query.activeBatches
-      ? listActiveBatches(requests, { ...query.activeBatches, projectIds }, now)
+      ? listAiAgentActiveBatches(dependencies, { ...query.activeBatches, projectIds }, now)
       : null,
     query.runnerSlots ? readRunnerSlots(requests, canReadRunners, query.runner, now) : null,
     inspection?.node
@@ -111,8 +111,8 @@ export async function inspectAiAgentExecutionStatus(
   );
 }
 
-async function listActiveBatches(
-  requests: Dependencies["requests"],
+export async function listAiAgentActiveBatches(
+  { requests, batchUrl }: Pick<Dependencies, "requests" | "batchUrl">,
   scope: BatchScope,
   now: Date,
 ): Promise<AiAgentQuerySection> {
@@ -130,7 +130,7 @@ async function listActiveBatches(
   return {
     text: [
       "在途任务（本人可查看）",
-      ...shown.map(batchLabel),
+      ...shown.map((batch) => `${batchLabel(batch)}\n${batchUrl(batch.id)}`),
       ...(matches.length > displayLimit
         ? ["还有其他在途批次，可按项目、版本或任务名缩小范围。"]
         : []),
