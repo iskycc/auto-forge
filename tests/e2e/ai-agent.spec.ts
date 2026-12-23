@@ -433,6 +433,34 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
         expect(restricted).toContain(batchReference);
         expect(restricted).toContain("需要“查看执行节点”权限");
         expect(restricted).not.toContain(runner.name);
+        const previous = await browserJson<{ sequenceNumber: number }>(
+          page,
+          `/api/v1/run-batches/${timingBatches[0]}?view=summary`,
+        );
+        expect(previous.status).toBe(200);
+        const previousReference = `#${previous.body.sequenceNumber}`;
+        const combined = await ask(
+          viewer.username,
+          `查批次 ${batchReference} 和 ${previousReference} 的当前执行进展`,
+          {
+            name: "inspect_execution_status",
+            args: {
+              ...selection,
+              task: null,
+              batch: [batchReference, previousReference],
+              activeBatches: null,
+              runnerSlots: false,
+              runner: null,
+              detail: "progress",
+              inspection: null,
+            },
+          },
+        );
+        const [currentProgress, previousProgress] = combined.split("\n\n");
+        expect(currentProgress).toContain(batchReference);
+        expect(currentProgress).toContain("已执行时长");
+        expect(previousProgress).toContain(previousReference);
+        expect(previousProgress).toContain("执行总历时 10 分钟");
         await checkLiveAssistantQueries({
           page,
           fixture,
@@ -1014,6 +1042,10 @@ test("async AI Agent guides open readable mapping, reporting and execution query
     await page.goto("/docs/platform-settings#async-ai-agent");
     await page.locator("#async-ai-agent").getByRole("link", { name: link, exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/docs/platform-settings#${anchor}$`, "u"));
+    if (anchor === "ai-agent-execution-status")
+      await expect(page.locator(`#${anchor}`).getByRole("table")).toContainText(
+        "批次 #782 和 #783",
+      );
     const diagram = page.getByRole("img", { name });
     for (const width of [1024, 1536]) {
       await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });

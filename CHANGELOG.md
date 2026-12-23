@@ -4,6 +4,22 @@ All user-visible changes are recorded here. AutoForge follows semantic versionin
 also list database migrations, persisted-configuration changes, compatibility changes, offline assets,
 and known limitations.
 
+## 1.25.16 - 2026-12-23
+
+### Fixed
+
+- 异步助手支持在同一条消息中查询最多五个批次的执行进展，按编号顺序分别展示轮次、通过率、耗时和详情链接。每个批次独立校验查看权限，缺失或不可访问的批次单独提示。
+- 兼容模型将多个编号拼接成文本，或将相同范围和选项的只读查询拆成多次调用。站内文档新增多批次查询示例。
+
+### Migration and compatibility
+
+- Lite 和 Full 沿用现有数据库结构、配置和 Runner 协议。Full 的 Web 和 Worker 应同步升级。离线发布包含 amd64、arm64 后端镜像、Compose 部署包及签名元数据。
+
+### Verification
+
+- Lite 和 Full 各通过三项定向 Playwright 测试，覆盖同一消息查询运行中和已结束的批次，以及原有的权限、回调和对话。已复核 1024 × 768 和 1536 × 960 文档截图。定向测试、类型检查与 Web、Worker 生产构建通过。
+- 本次采用快速发布，保留双架构镜像启动、SBOM、签名和资产完整性校验。标准 CI、Release checks 和发布后完整验收按快速流程跳过。
+
 ## 1.25.15 - 2026-12-23
 
 ### Added

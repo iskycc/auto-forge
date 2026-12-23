@@ -5,6 +5,8 @@ import { executionSpecSchema } from "./execution";
 
 const reference = z.string().trim().min(1).max(256);
 const scope = { project: reference.nullable(), version: reference.nullable() };
+export const AI_AGENT_BATCH_INSPECTION_LIMIT = 5;
+const batchReferenceListSchema = z.array(reference).min(1).max(AI_AGENT_BATCH_INSPECTION_LIMIT);
 
 const tools = {
   list_projects: {
@@ -22,12 +24,11 @@ const tools = {
     schema: z.strictObject({ ...scope, task: reference.nullable(), batch: reference.nullable() }),
   },
   inspect_execution_status: {
-    description:
-      "组合查询在途任务、指定任务或批次、执行机。activeBatches 可筛选在途列表。detail 查进度／时长或剩余时间。inspection.configuration 查任务默认配置，batchInfo 查实际 IP／拉起人／开始时间，concurrency 查生效并发及调度原因，exceptions 查异常（可限轮次或仅超时），node 查指定 runner 的资源或用例进程。外层 batch 优先于 task。",
+    description: `组合查询在途任务、指定任务或批次、执行机。batch 填单个批次编号，或最多 ${AI_AGENT_BATCH_INSPECTION_LIMIT} 个编号的数组（例如 ["#782","#783"]），优先于 task。detail 查进度／时长或剩余时间。activeBatches 筛选在途列表。inspection 可查任务配置、批次 IP／拉起人／开始时间、生效并发、轮次异常及指定节点资源。`,
     schema: z.strictObject({
       ...scope,
       task: reference.nullable(),
-      batch: reference.nullable(),
+      batch: z.union([reference, batchReferenceListSchema]).nullable(),
       activeBatches: z.strictObject({ ...scope, task: reference.nullable() }).nullable(),
       runnerSlots: z.boolean(),
       runner: reference.nullable(),
@@ -134,19 +135,56 @@ export const aiAgentTools = (Object.keys(tools) as ToolName[]).map((name) => {
   return { type: "function", function: { name, description, parameters, strict: true } } as const;
 });
 
+type ModelToolCall = { function: { name: string; arguments: string } };
+
 export function readAiAgentToolCall(reply: {
-  tool_calls?: Array<{ function: { name: string; arguments: string } }>;
+  tool_calls?: ModelToolCall[];
 }): AiAgentToolCall | null {
-  const [call] = reply.tool_calls ?? [];
-  const name = call?.function.name;
-  if (reply.tool_calls?.length !== 1 || !name || !Object.hasOwn(tools, name)) return null;
+  const calls = reply.tool_calls ?? [];
+  if (!calls.length || calls.length > AI_AGENT_BATCH_INSPECTION_LIMIT) return null;
+  if (calls.length === 1) return parseToolCall(calls[0]!);
+
+  // Some compatible providers return one call per batch despite the single-call instruction.
+  const [first, ...remaining] = calls.map(parseToolCall);
+  if (first?.name !== "inspect_execution_status" || !first.args.batch) return null;
+  const { batch, ...query } = first.args;
+  const queryKey = JSON.stringify(query);
+  const references = new Set(Array.isArray(batch) ? batch : [batch]);
+  for (const call of remaining) {
+    if (call?.name !== first.name || !call.args.batch) return null;
+    const { batch, ...query } = call.args;
+    if (JSON.stringify(query) !== queryKey) return null;
+    for (const reference of Array.isArray(batch) ? batch : [batch]) references.add(reference);
+  }
+  const combined = batchReferenceListSchema.safeParse([...references]);
+  return combined.success ? { name: first.name, args: { ...query, batch: combined.data } } : null;
+}
+
+function parseToolCall({
+  function: { name, arguments: args },
+}: ModelToolCall): AiAgentToolCall | null {
+  if (!Object.hasOwn(tools, name)) return null;
   const tool = name as ToolName;
   let value: unknown;
   try {
-    value = JSON.parse(call.function.arguments);
+    value = JSON.parse(args);
   } catch {
     return null;
   }
-  const parsed = tools[tool].schema.safeParse(value);
+  const parsed = tools[tool].schema.safeParse(
+    tool === "inspect_execution_status" ? splitJoinedBatchNumbers(value) : value,
+  );
   return parsed.success ? ({ name: tool, args: parsed.data } as AiAgentToolCall) : null;
+}
+
+function splitJoinedBatchNumbers(args: unknown): unknown {
+  if (!args || typeof args !== "object" || !("batch" in args) || typeof args.batch !== "string")
+    return args;
+  const references = args.batch
+    .normalize("NFKC")
+    .trim()
+    .split(/\s*(?:和|与|以及|及|、|,)\s*/u);
+  return references.length > 1 && references.every((value) => /^#?[0-9]+$/u.test(value))
+    ? { ...args, batch: references }
+    : args;
 }

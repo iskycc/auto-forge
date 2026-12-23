@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { aiAgentTools, readAiAgentToolCall, type AiAgentToolCall } from "@autoforge/contracts";
+import {
+  AI_AGENT_BATCH_INSPECTION_LIMIT,
+  aiAgentTools,
+  readAiAgentToolCall,
+  type AiAgentToolCall,
+} from "@autoforge/contracts";
 import type { AuthenticatedIdentity } from "@autoforge/domain";
 import { authorizedAiAgentReply } from "../src/ai-agent-access";
 import { aiAgentTextTokens } from "../src/ai-agent-conversations";
@@ -71,6 +76,15 @@ const query: Extract<AiAgentToolCall, { name: "inspect_execution_status" }>["arg
   inspection: null,
 };
 
+function statusToolCall(batch: string | string[]) {
+  return {
+    function: {
+      name: "inspect_execution_status",
+      arguments: JSON.stringify({ ...query, detail: "progress", batch }),
+    },
+  };
+}
+
 function fixture() {
   const requests = {
     batches: vi.fn<AiAgentRepository["batches"]>().mockResolvedValue([batch]),
@@ -138,6 +152,98 @@ describe("AI assistant execution status queries", () => {
       }),
     ).toEqual({ name, args });
   });
+
+  it.each([
+    ["an array", [statusToolCall(["782", "#783"])]],
+    ["two separate calls", [statusToolCall("782"), statusToolCall("#783")]],
+    ["a joined numeric reference", [statusToolCall("782和#783")]],
+  ] as const)("reads two requested batches from %s", (_format, calls) => {
+    expect(readAiAgentToolCall({ tool_calls: [...calls] })).toEqual({
+      name: "inspect_execution_status",
+      args: { ...query, detail: "progress", batch: ["782", "#783"] },
+    });
+  });
+
+  it("rejects a multi-batch reply that also attempts to change execution", () => {
+    const control = {
+      function: {
+        name: "control_execution",
+        arguments: JSON.stringify({
+          project: null,
+          version: null,
+          task: null,
+          batch: "#783",
+          action: "stop",
+          reason: null,
+        }),
+      },
+    };
+    expect(readAiAgentToolCall({ tool_calls: [statusToolCall("782"), control] })).toBeNull();
+  });
+
+  it("bounds the number of batches in both array and separate model calls", () => {
+    const references = Array.from({ length: AI_AGENT_BATCH_INSPECTION_LIMIT + 1 }, (_, i) =>
+      String(782 + i),
+    );
+    expect(readAiAgentToolCall({ tool_calls: [statusToolCall(references)] })).toBeNull();
+    expect(readAiAgentToolCall({ tool_calls: references.map(statusToolCall) })).toBeNull();
+  });
+
+  it("returns individual progress in the requested order and identifies an unavailable batch", async () => {
+    const dependencies = fixture();
+    const live = { ...batch, sequenceNumber: 782 };
+    const previous = {
+      ...batch,
+      id: "previous-batch",
+      projectId: "another-project",
+      sequenceNumber: 783,
+    };
+    const viewer = {
+      ...actor,
+      projectPermissions: { ...actor.projectPermissions, "another-project": ["run.read" as const] },
+    };
+    dependencies.requests.batches
+      .mockResolvedValueOnce([live])
+      .mockResolvedValueOnce([previous])
+      .mockResolvedValueOnce([]);
+    dependencies.requests.executionProgress.mockResolvedValueOnce(progress).mockResolvedValueOnce({
+      ...progress,
+      status: "succeeded",
+      endedAt: now,
+      queued: 0,
+      assigned: 0,
+      running: 0,
+      passed: 100,
+    });
+
+    const result = await inspectAiAgentExecutionStatus(dependencies, viewer, {
+      ...query,
+      detail: "progress",
+      batch: ["782", "#783", "#784", "782"],
+    });
+
+    expect(dependencies.requests.batches.mock.calls.map(([request]) => request.reference)).toEqual([
+      "782",
+      "#783",
+      "#784",
+    ]);
+    for (const [request] of dependencies.requests.batches.mock.calls) {
+      expect(request.projectIds).toEqual(expect.arrayContaining(["project", "another-project"]));
+      expect(request.activeOnly).toBe(false);
+    }
+    expect(result.content).toContain("#782");
+    expect(result.content).toContain("第 2 轮，已结算 40/100，通过 39（39%）");
+    expect(result.content).toContain("#783");
+    expect(result.content).toContain("第 2 轮，已结算 100/100，通过 100（100%）");
+    expect(result.content).toContain("批次 #784 没有可查看的执行记录");
+    expect(result.content.indexOf("#782")).toBeLessThan(result.content.indexOf("#783"));
+    expect(result.access).toEqual([
+      { projectId: "project", permission: "run.read" },
+      { projectId: "another-project", permission: "run.read" },
+    ]);
+    expect(authorizedAiAgentReply(result, actor).content).toContain("权限已变更");
+  });
+
   it("combines independently scoped in-flight batches, named runner capacity and actual elapsed time", async () => {
     const dependencies = fixture();
     const result = await inspectAiAgentExecutionStatus(dependencies, actor, {

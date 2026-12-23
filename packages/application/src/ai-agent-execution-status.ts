@@ -89,7 +89,7 @@ export async function inspectAiAgentExecutionStatus(
     inspection?.exceptions ||
     (inspection?.configuration && query.batch);
   const [batch, task, activeBatches, runnerSlots, runnerDetails] = await Promise.all([
-    needsBatch ? inspectBatch(dependencies, actor, scope, query, now, timeZone) : [],
+    needsBatch ? inspectBatches(dependencies, actor, scope, query, now, timeZone) : [],
     inspection?.configuration && !query.batch
       ? readAiAgentTaskConfiguration(dependencies, actor, query)
       : null,
@@ -139,7 +139,7 @@ async function listActiveBatches(
   };
 }
 
-async function inspectBatch(
+async function inspectBatches(
   dependencies: Dependencies,
   actor: AuthenticatedIdentity,
   scope: BatchScope,
@@ -147,9 +147,27 @@ async function inspectBatch(
   now: Date,
   timeZone: string,
 ): Promise<AiAgentQuerySection[]> {
+  if (scope.projectIds?.length === 0) return [{ text: "批次进度需要“查看执行”权限。" }];
+  const references = Array.isArray(query.batch) ? [...new Set(query.batch)] : [query.batch];
+  const sections: AiAgentQuerySection[] = [];
+  for (const batch of references) {
+    sections.push(
+      ...(await inspectBatch(dependencies, actor, scope, { ...query, batch }, now, timeZone)),
+    );
+  }
+  return sections;
+}
+
+async function inspectBatch(
+  dependencies: Dependencies,
+  actor: AuthenticatedIdentity,
+  scope: BatchScope,
+  query: Query & { batch: string | null },
+  now: Date,
+  timeZone: string,
+): Promise<AiAgentQuerySection[]> {
   const { requests, batchUrl } = dependencies;
   const { batch: reference, detail, inspection } = query;
-  if (scope.projectIds?.length === 0) return [{ text: "批次进度需要“查看执行”权限。" }];
   if (!scope.task && !reference)
     return [{ text: "请提供要查看的任务名和版本号，或批次编号（例如 #123）。" }];
 
@@ -179,9 +197,11 @@ async function inspectBatch(
   if (!batch)
     return [
       {
-        text: wantsCurrent
-          ? "当前没有可查看的在途批次，也没有找到已结束的批次。"
-          : "没有找到可查看的批次，请核对项目、版本、任务名或批次编号。",
+        text: reference
+          ? `批次 ${reference} 没有可查看的执行记录，请核对编号或项目、版本范围。`
+          : wantsCurrent
+            ? "当前没有可查看的在途批次，也没有找到已结束的批次。"
+            : "没有找到可查看的批次，请核对项目、版本、任务名或批次编号。",
       },
     ];
   if (matches.length > 1) {
