@@ -1,4 +1,4 @@
-import type { AiAgentResult } from "@autoforge/contracts";
+import { AI_AGENT_REPLY_CONTENT_LIMIT, type AiAgentResult } from "@autoforge/contracts";
 import type { AiAgentTransition } from "./ai-agent-ports";
 
 type Access = AiAgentResult["access"];
@@ -27,7 +27,7 @@ export function aiAgentQueryReply(sections: readonly AiAgentQuerySection[]): AiA
       content: sections
         .map(({ text }) => text)
         .join("\n\n")
-        .slice(0, 8000),
+        .slice(0, AI_AGENT_REPLY_CONTENT_LIMIT),
       access: [...access.values()],
       ...(sections.some((section) => section.requiresRunnerRead)
         ? { requiresRunnerRead: true }
@@ -43,4 +43,8 @@ export function aiAgentQueryReply(sections: readonly AiAgentQuerySection[]): AiA
 export function aiAgentShortText(text: string, limit = 160) {
   const line = text.replace(/\s+/gu, " ").trim();
   return line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
+}
+
+export function aiAgentBatchPassRate(passed: number, total: number) {
+  return total > 0 ? Math.floor((passed * 100) / total) : 0;
 }

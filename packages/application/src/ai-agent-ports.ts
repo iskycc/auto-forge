@@ -85,6 +85,14 @@ export type AiAgentBatch = AiAgentTarget & {
   terminationRequestedAt: string | null;
 };
 
+export type AiAgentTaskExecution = AiAgentBatch & {
+  currentRound: number;
+  total: number;
+  passed: number;
+  assigned: number;
+  running: number;
+};
+
 export type AiAgentCase = AiAgentTarget & {
   projectVersionId: string;
   testStageId: string;
@@ -185,6 +193,13 @@ export interface AiAgentRepository {
       before?: Pick<AiAgentBatch, "createdAt" | "id">;
     },
   ): Promise<AiAgentBatch[]>;
+  taskExecutions(
+    input: AiAgentScope & {
+      task: string | null;
+      state: "running" | "recent" | "completed";
+      before?: Pick<AiAgentBatch, "createdAt" | "id">;
+    },
+  ): Promise<AiAgentTaskExecution[]>;
   cases(
     input: AiAgentScope & {
       stage: string | null;

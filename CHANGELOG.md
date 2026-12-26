@@ -4,6 +4,28 @@ All user-visible changes are recorded here. AutoForge follows semantic versionin
 also list database migrations, persisted-configuration changes, compatibility changes, offline assets,
 and known limitations.
 
+## 1.25.18 - 2026-12-26
+
+### Added
+
+- 异步助手可查询正在运行的任务，或按用户指定的条数跨项目和版本查询最近执行的任务。回复包含批次编号、批次 ID、状态、轮次、通过率和详情链接，按请求账号的查看权限过滤。
+- Wiki 增加平台使用介绍课件，涵盖执行槽位自动调度、执行资源一键更新、失败用例重跑和公开链接执行。
+
+### Fixed
+
+- 导出失败用例全量日志时，ZIP 保留中文类路径和 DDT CaseID。修正 ZIP 条目元数据，使部分原先按旧代码页转换文件名的解压器正确识别 UTF-8。
+
+### Migration and compatibility
+
+- Lite 和 Full 使用现有数据库结构、配置和 Runner 协议。Full 的 Web 和 Worker 应同步升级。此前下载的日志 ZIP 可在升级后重新导出。
+- 离线发布包含 amd64、arm64 后端镜像、Compose 部署包和签名发布元数据。
+
+### Verification
+
+- SQLite、PostgreSQL 定向测试及 Lite、Full 的助手端到端验证通过，覆盖跨版本查询、数量、权限和通过率。已检查 1024 × 768 和 1536 × 960 文档截图。
+- 使用 Info-ZIP 和 Python 校验中文文件名及日志正文，Lite 完成 2,000 条日志的下载测试，Full 完成从 PostgreSQL 日志库导出验证。格式、ESLint、类型检查和 Web、Worker 生产构建通过。
+- 本次采用快速发布，Release 执行双架构构建、镜像启动、SBOM、签名和资产完整性检查。标准 CI、Release checks 和发布后完整验收按快速流程跳过。
+
 ## 1.25.17 - 2026-12-23
 
 ### Fixed

@@ -26,8 +26,22 @@ const tools = {
   },
   list_active_executions: {
     description:
-      "列出现在正在跑或等待调度的任务批次，运行中的批次优先。按明确指定的项目、版本和任务名筛选，未指定项填 null。三个字段都为 null 时，列出本人可查看的所有在途任务。",
+      "查询在途任务，包括运行中和已到计划时间的待调度批次。按明确指定的项目、版本、任务名筛选，未指定项填 null。只查正在运行的任务用 list_running_executions。",
     schema: activeExecutionScope,
+  },
+  list_running_executions: {
+    description:
+      "查询当前正在运行的任务，返回批次 ID、通过率及进度。未指定项目、版本、任务名时填 null，跨所有可查看的项目和版本。",
+    schema: activeExecutionScope,
+  },
+  list_recent_task_executions: {
+    description:
+      "查询所有可查看版本最近执行的 N 个任务批次及通过率。limit 照填用户指定的数量，未指定填 null（默认 10）。明确要求只查已结束时 completedOnly 为 true。继续查看更早记录时 beforeBatch 填上一页最后的批次编号或 ID。未指定的范围、beforeBatch 填 null。",
+    schema: activeExecutionScope.extend({
+      limit: z.int().positive().nullable(),
+      completedOnly: z.boolean(),
+      beforeBatch: reference.nullable(),
+    }),
   },
   inspect_execution_status: {
     description: `组合查询在途任务、指定任务或批次、执行机。batch 填单个批次编号，或最多 ${AI_AGENT_BATCH_INSPECTION_LIMIT} 个编号的数组（例如 ["#782","#783"]），优先于 task。detail 查进度／时长或剩余时间。activeBatches 筛选在途列表。inspection 可查任务配置、批次 IP／拉起人／开始时间、生效并发、轮次异常及指定节点资源。`,

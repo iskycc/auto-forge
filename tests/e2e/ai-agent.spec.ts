@@ -412,19 +412,54 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
           args: { project: null, version: null, query: "正在执行中" },
         });
         const running = (await result(await submit(viewer.username, activeQuery))).content;
-        expect(running).toContain("在途任务（本人可查看）");
+        expect(running).toContain("正在运行的任务（本人可查看）");
         expect(running).toContain(fixture.suiteName);
         expect(running).toContain(`${batchReference} · 执行中`);
+        expect(running).toContain(`批次 ID ${run}`);
+        expect(running).toContain("通过率 0%");
         expect(running).toContain(`/run-batches/${run}`);
         expect(modelMessages.has(activeQuery)).toBe(false);
         const scopedActiveQuery = `查 ${versionName} 版本的${fixture.suiteName}是否在执行中`;
         const scopedRunning = await ask(viewer.username, scopedActiveQuery, {
-          name: "list_active_executions",
+          name: "list_running_executions",
           args: { ...selection, task: fixture.suiteName },
         });
         expect(scopedRunning).toBe(running);
         expect(modelMessages.has(scopedActiveQuery)).toBe(true);
-        timingBatches = await seedAssistantExecutionTimings(run, runner.runnerId);
+        timingBatches = await seedAssistantExecutionTimings(
+          run,
+          runner.runnerId,
+          otherVersion.body.id,
+        );
+        const recentQuery = "查所有版本最后执行的2个任务，返回批次 ID 和通过率";
+        const recent = (await result(await submit(viewer.username, recentQuery))).content;
+        expect(modelMessages.has(recentQuery)).toBe(false);
+        expect(recent).toContain("最近执行的任务批次（本人可查看）");
+        expect(recent.match(/批次 ID /gu)).toHaveLength(2);
+        expect(recent).toContain(`批次 ID ${run}`);
+        expect(recent).toContain(`/ ${otherVersionName} / ${fixture.suiteName}`);
+        expect(recent).toContain(`批次 ID ${timingBatches[2]}`);
+        expect(recent).toContain("通过率 100%");
+        expect(recent.indexOf(`批次 ID ${run}`)).toBeLessThan(
+          recent.indexOf(`批次 ID ${timingBatches[2]}`),
+        );
+        const latestCompleted = await ask(
+          viewer.username,
+          `查 ${otherVersionName} 版本最近 1 个已结束的任务`,
+          {
+            name: "list_recent_task_executions",
+            args: {
+              project: null,
+              version: otherVersionName,
+              task: null,
+              limit: 1,
+              completedOnly: true,
+              beforeBatch: null,
+            },
+          },
+        );
+        expect(latestCompleted).toContain(`批次 ID ${timingBatches[2]}`);
+        expect(latestCompleted.match(/批次 ID /gu)).toHaveLength(1);
         const inspect =
           "现在还有什么任务在跑，执行机还剩多少槽位，刚才这个任务跑了多久，还要多久？";
         calls.set(inspect, {
@@ -1064,6 +1099,7 @@ test("async AI Agent guides open readable mapping, reporting and execution query
       const table = page.locator(`#${anchor}`).getByRole("table");
       await expect(table).toContainText("批次 #782 和 #783");
       await expect(table).toContainText("当前系统中还有哪些任务正在执行");
+      await expect(table).toContainText("所有版本最后执行的 10 个任务");
     }
     const diagram = page.getByRole("img", { name });
     for (const width of [1024, 1536]) {
@@ -1310,7 +1346,11 @@ async function releaseScheduledReport(reportId: string) {
   }
 }
 
-async function seedAssistantExecutionTimings(batchId: string, runnerId: string) {
+async function seedAssistantExecutionTimings(
+  batchId: string,
+  runnerId: string,
+  otherVersionId: string,
+) {
   const postgresUrl = process.env.AUTOFORGE_E2E_POSTGRES_URL;
   const connection = await openHistoryFixtureConnection({
     directory: postgresUrl ? undefined : process.env.AUTOFORGE_E2E_DATA_DIR,
@@ -1318,8 +1358,12 @@ async function seedAssistantExecutionTimings(batchId: string, runnerId: string) 
   });
   try {
     const ids: string[] = [];
-    for (const minutes of [10, 20]) {
-      const startedAt = new Date(Date.now() - (minutes === 10 ? 90 : 45) * 60_000).toISOString();
+    for (const { minutes, ageMinutes, versionId } of [
+      { minutes: 10, ageMinutes: 90 },
+      { minutes: 20, ageMinutes: 45 },
+      { minutes: 5, ageMinutes: 20, versionId: otherVersionId },
+    ]) {
+      const startedAt = new Date(Date.now() - ageMinutes * 60_000).toISOString();
       const id = uniqueName("ai-agent-timing-batch");
       ids.push(id);
       const endedAt = new Date(Date.parse(startedAt) + minutes * 60_000).toISOString();
@@ -1331,6 +1375,13 @@ async function seedAssistantExecutionTimings(batchId: string, runnerId: string) 
           FROM run_batches WHERE id=?`,
         [id, startedAt, endedAt, batchId],
       );
+      if (versionId)
+        await connection.execute(
+          postgresUrl
+            ? "UPDATE run_batches SET policy_json=jsonb_set(policy_json::jsonb,'{projectVersionId}',to_jsonb(CAST(? AS text)))::text WHERE id=?"
+            : "UPDATE run_batches SET policy_json=json_set(policy_json,'$.projectVersionId',?) WHERE id=?",
+          [versionId, id],
+        );
       await connection.execute(
         `INSERT INTO run_batch_status_events(id,batch_id,from_status,to_status,batch_version,reason,recorded_at)
           VALUES (?,?,'scheduled','running',2,'assignment.claimed',?),
@@ -1340,14 +1391,26 @@ async function seedAssistantExecutionTimings(batchId: string, runnerId: string) 
       await connection.execute(
         `INSERT INTO execution_runs(id,batch_id,case_definition_id,case_version,display_name,class_name,case_type,
            status,terminal_outcome,terminal_reason_code,execution_round,attempt_count,created_at,updated_at)
-         SELECT ? || id,?,case_definition_id,case_version,display_name,class_name,case_type,
+         SELECT ? || id,?,? || case_definition_id,case_version,display_name,class_name,case_type,
            CASE WHEN ?=20 AND case_type='testng' THEN 'failed' ELSE 'succeeded' END,
            CASE WHEN ?=20 AND case_type='testng' THEN 'failed' ELSE 'succeeded' END,
            CASE WHEN ?=20 AND case_type='testng' THEN 'TESTNG_ASSERTIONS_FAILED' ELSE 'TESTNG_PASSED' END,
            CASE WHEN ?=20 AND case_type='testng' THEN 2 ELSE 1 END,
            CASE WHEN ?=20 AND case_type='testng' THEN 2 ELSE 1 END,?,?
          FROM execution_runs WHERE batch_id=?`,
-        [id, id, minutes, minutes, minutes, minutes, minutes, startedAt, endedAt, batchId],
+        [
+          id,
+          id,
+          versionId ? `${versionId}:` : "",
+          minutes,
+          minutes,
+          minutes,
+          minutes,
+          minutes,
+          startedAt,
+          endedAt,
+          batchId,
+        ],
       );
       await connection.execute(
         `INSERT INTO run_attempts(id,execution_run_id,runner_id,attempt_number,execution_round,status,

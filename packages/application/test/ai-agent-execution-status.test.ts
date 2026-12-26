@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   AI_AGENT_BATCH_INSPECTION_LIMIT,
+  AI_AGENT_REPLY_CONTENT_LIMIT,
   aiAgentTools,
   readAiAgentToolCall,
   type AiAgentToolCall,
@@ -8,13 +9,16 @@ import {
 import type { AuthenticatedIdentity } from "@autoforge/domain";
 import { authorizedAiAgentReply } from "../src/ai-agent-access";
 import { aiAgentTextTokens } from "../src/ai-agent-conversations";
-import { inspectAiAgentExecutionStatus as inspectExecution } from "../src/ai-agent-execution-status";
+import {
+  inspectAiAgentExecutionStatus as inspectExecution,
+  listAiAgentTaskExecutions,
+} from "../src/ai-agent-execution-status";
 import type {
   AiAgentBatch,
   AiAgentExecutionProgress,
   AiAgentRepository,
 } from "../src/ai-agent-ports";
-import { aiAgentInstructions, readActiveExecutionQuestion } from "../src/ai-agent-tools";
+import { aiAgentInstructions, readAiAgentExecutionListQuestion } from "../src/ai-agent-tools";
 
 const now = "2026-12-22T01:20:00.000Z";
 const startedAt = "2026-12-22T01:00:00.000Z";
@@ -75,6 +79,7 @@ const query: Extract<AiAgentToolCall, { name: "inspect_execution_status" }>["arg
   detail: "estimate",
   inspection: null,
 };
+const allVersions = { project: null, version: null, task: null };
 
 function statusToolCall(batch: string | string[]) {
   return {
@@ -88,6 +93,7 @@ function statusToolCall(batch: string | string[]) {
 function fixture() {
   const requests = {
     batches: vi.fn<AiAgentRepository["batches"]>().mockResolvedValue([batch]),
+    taskExecutions: vi.fn<AiAgentRepository["taskExecutions"]>().mockResolvedValue([]),
     tasks: vi.fn<AiAgentRepository["tasks"]>().mockResolvedValue([]),
     runnerTargets: vi.fn<AiAgentRepository["runnerTargets"]>().mockResolvedValue([]),
     executionProgress: vi.fn<AiAgentRepository["executionProgress"]>().mockResolvedValue(progress),
@@ -135,9 +141,19 @@ describe("AI assistant execution status queries", () => {
       512;
     expect(fixedTokens).toBeLessThan(8192 - 256);
   });
-  it("provides a list operation that only needs optional target filters", () => {
-    const args = { project: null, version: null, task: null };
-    const name = "list_active_executions";
+  it.each(["list_active_executions", "list_running_executions"] as const)(
+    "provides optional target filters to %s",
+    (name) => {
+      expect(
+        readAiAgentToolCall({
+          tool_calls: [{ function: { name, arguments: JSON.stringify(allVersions) } }],
+        }),
+      ).toEqual({ name, args: allVersions });
+    },
+  );
+  it("accepts the requested number of recent task executions", () => {
+    const name = "list_recent_task_executions";
+    const args = { ...allVersions, limit: 63, completedOnly: false, beforeBatch: null };
     expect(
       readAiAgentToolCall({
         tool_calls: [{ function: { name, arguments: JSON.stringify(args) } }],
@@ -148,21 +164,136 @@ describe("AI assistant execution status queries", () => {
     "当前系统中还有哪些任务正在执行？",
     "请帮我查询当前正在执行中的任务",
     "查现在有哪些正在运行的任务",
-    "列出在途任务",
-  ])("routes %s directly to the active execution list", (content) => {
-    expect(readActiveExecutionQuestion(content)).toEqual({
-      name: "list_active_executions",
-      args: { project: null, version: null, task: null },
+    "查询当前系统正在运行的任务，返回批次ID和通过率等信息",
+  ])("routes %s directly to the running execution list", (content) => {
+    expect(readAiAgentExecutionListQuestion(content)).toEqual({
+      name: "list_running_executions",
+      args: allVersions,
     });
   });
+  it("keeps the broader in-flight list for explicit in-flight requests", () => {
+    expect(readAiAgentExecutionListQuestion("列出在途任务")).toEqual({
+      name: "list_active_executions",
+      args: allVersions,
+    });
+  });
+  it.each([
+    ["查系统所有版本最后执行的１０个任务，返回批次ID和通过率", 10, false],
+    ["最近三个已完成的任务", 3, true],
+    ["查最近执行的任务", null, false],
+    ["查看最近7次用例任务执行", 7, false],
+  ] as const)(
+    "routes %s using the requested history limit and state",
+    (content, limit, completedOnly) => {
+      expect(readAiAgentExecutionListQuestion(content)).toEqual({
+        name: "list_recent_task_executions",
+        args: { ...allVersions, limit, completedOnly, beforeBatch: null },
+      });
+    },
+  );
 
   it.each([
     "支付项目目前有哪些任务在跑？",
     "查批次 #782 和 #783 的执行进展",
     "查有哪些任务正在执行，再把正在跑的都停了",
     "查现在有哪些任务在跑，顺便查剩余槽位",
+    "查最近10个任务，然后停止执行中的",
   ])("leaves the scope or additional instructions intact in %s", (content) => {
-    expect(readActiveExecutionQuestion(content)).toBeNull();
+    expect(readAiAgentExecutionListQuestion(content)).toBeNull();
+  });
+
+  it("shows each permitted batch ID, scope and floored pass rate in one query", async () => {
+    const dependencies = fixture();
+    dependencies.requests.taskExecutions.mockResolvedValue([
+      { ...batch, currentRound: 2, total: 643, passed: 628, assigned: 3, running: 6 },
+    ]);
+    const reply = await listAiAgentTaskExecutions(
+      dependencies,
+      actor,
+      {
+        name: "list_running_executions",
+        args: allVersions,
+      },
+      "UTC",
+    );
+    expect(dependencies.requests.taskExecutions).toHaveBeenCalledExactlyOnceWith({
+      ...allVersions,
+      projectIds: ["project"],
+      state: "running",
+      limit: 51,
+    });
+    expect(reply.access).toEqual([{ projectId: "project", permission: "run.read" }]);
+    expect(reply.text).toContain("支付 / 2.3.1 / 支付回归 · #123 · 执行中");
+    expect(reply.text).toContain(
+      "批次 ID batch · 第 2 轮 · 通过率 97%（628/643），运行中 6，待领取 3",
+    );
+    expect(reply.text).toContain("https://autoforge.test/executions/batch");
+  });
+
+  it("applies the requested page size and continues before only a visible batch", async () => {
+    const dependencies = fixture();
+    const call = {
+      name: "list_recent_task_executions" as const,
+      args: { ...allVersions, limit: 7, completedOnly: true, beforeBatch: "#123" },
+    };
+    await listAiAgentTaskExecutions(dependencies, actor, call, "UTC");
+    expect(dependencies.requests.batches).toHaveBeenCalledExactlyOnceWith({
+      ...allVersions,
+      projectIds: ["project"],
+      reference: "#123",
+      activeOnly: false,
+      tasksOnly: true,
+      limit: 1,
+    });
+    expect(dependencies.requests.taskExecutions).toHaveBeenCalledExactlyOnceWith({
+      ...allVersions,
+      projectIds: ["project"],
+      state: "completed",
+      limit: 8,
+      before: { id: batch.id, createdAt: batch.createdAt },
+    });
+    dependencies.requests.taskExecutions.mockClear();
+    dependencies.requests.batches.mockResolvedValue([]);
+    expect((await listAiAgentTaskExecutions(dependencies, actor, call, "UTC")).text).toContain(
+      "没有找到可查看的续查批次",
+    );
+    await listAiAgentTaskExecutions(
+      dependencies,
+      { ...actor, projectPermissions: {} },
+      call,
+      "UTC",
+    );
+    expect(dependencies.requests.taskExecutions).not.toHaveBeenCalled();
+  });
+
+  it("keeps whole history entries inside the existing reply size", async () => {
+    const dependencies = fixture();
+    dependencies.batchUrl = (id) => `https://autoforge.test/${"prefix/".repeat(24)}${id}`;
+    dependencies.requests.taskExecutions.mockResolvedValue(
+      Array.from({ length: 51 }, (_, index) => ({
+        ...batch,
+        id: `batch-${index}`,
+        sequenceNumber: index + 1,
+        name: "长任务名".repeat(80),
+        total: 3,
+        passed: 2,
+        currentRound: 1,
+        assigned: 0,
+        running: 0,
+      })),
+    );
+    const { text } = await listAiAgentTaskExecutions(
+      dependencies,
+      actor,
+      {
+        name: "list_recent_task_executions",
+        args: { ...allVersions, limit: 80, completedOnly: false, beforeBatch: null },
+      },
+      "UTC",
+    );
+    expect(text.length).toBeLessThanOrEqual(AI_AGENT_REPLY_CONTENT_LIMIT);
+    expect(text).toContain("继续向前查询");
+    expect(text.match(/批次 ID/gu)?.length).toBe(text.match(/https:/gu)?.length);
   });
 
   it("accepts a TestNG class path at the execution contract's maximum length", () => {

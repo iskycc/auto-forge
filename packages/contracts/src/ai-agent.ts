@@ -165,9 +165,12 @@ export const aiAgentActionSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
+export const AI_AGENT_REPLY_CONTENT_LIMIT = 8_000;
+export const AI_AGENT_REPLY_ACCESS_LIMIT = 50;
+
 export const aiAgentResultSchema = z
   .object({
-    content: z.string().min(1).max(8_000),
+    content: z.string().min(1).max(AI_AGENT_REPLY_CONTENT_LIMIT),
     access: z
       .array(
         z.object({
@@ -185,7 +188,7 @@ export const aiAgentResultSchema = z
           ]),
         }),
       )
-      .max(50),
+      .max(AI_AGENT_REPLY_ACCESS_LIMIT),
     requiresRunnerRead: z.literal(true).optional(),
     requiresSettingsRead: z.literal(true).optional(),
     choices: z.array(aiAgentActionSchema).min(2).max(AI_AGENT_TARGET_CHOICE_LIMIT).optional(),

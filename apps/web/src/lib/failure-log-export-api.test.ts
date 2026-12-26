@@ -30,8 +30,8 @@ vi.mock("./services", () => ({
 import { GET } from "../app/api/v1/run-batches/[batchId]/failure-logs/export/route";
 const row = {
   attemptId: "attempt",
-  casePath: "com.example.Wallet",
-  displayName: "Wallet",
+  casePath: "com.example.余额校验",
+  displayName: "普通用例",
   round: 1,
 };
 beforeEach(async () => {
@@ -49,7 +49,7 @@ beforeEach(async () => {
           ...row,
           attemptId: "ddt",
           casePath: "com.example.Adapter",
-          displayName: "中文CaseID",
+          displayName: "Wallet_中文CaseID😀",
           ddt: { caseName: "name", srId: "sr" },
         },
       ];
@@ -91,9 +91,10 @@ describe("independent failure log download", () => {
       );
       expect(runtime.authorize).toHaveBeenCalledWith(expect.anything(), "log.read", "project");
       const files = unzipSync(new Uint8Array(await response.arrayBuffer()));
-      expect(Object.keys(files)).toHaveLength(2);
-      expect(Object.keys(files).some((name) => name.startsWith("中文CaseID"))).toBe(true);
-      expect(Object.keys(files).some((name) => name.endsWith(".xlsx"))).toBe(false);
+      expect(Object.keys(files)).toEqual([
+        "com.example.余额校验__第1轮_1.log",
+        "Wallet_中文CaseID😀__第1轮_2.log",
+      ]);
       expect(Buffer.from(Object.values(files)[0]!).toString("utf8")).toBe(
         "\ufeff===== stdout =====\nattempt结束",
       );

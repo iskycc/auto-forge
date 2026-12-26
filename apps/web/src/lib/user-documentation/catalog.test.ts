@@ -88,6 +88,7 @@ describe("user documentation navigation", () => {
     ["并发槽位数量", "platform-settings", "ai-agent-execution-status"],
     ["还需要多久才能执行完", "platform-settings", "ai-agent-execution-status"],
     ["多个批次执行进展", "platform-settings", "ai-agent-execution-status"],
+    ["所有版本最后执行的任务", "platform-settings", "ai-agent-execution-status"],
     ["助手并发诊断", "platform-settings", "ai-agent-diagnostics"],
     ["助手批次对比", "platform-settings", "ai-agent-history-and-operations"],
     ["回调请求体字段映射", "platform-settings", "ai-agent-webhook-mapping"],

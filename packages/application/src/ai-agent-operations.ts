@@ -27,6 +27,7 @@ import type {
 import {
   inspectAiAgentExecutionStatus,
   listAiAgentActiveBatches,
+  listAiAgentTaskExecutions,
 } from "./ai-agent-execution-status";
 import type { AiAgentBatchReads } from "./ai-agent-batch-details";
 import {
@@ -35,7 +36,7 @@ import {
   type AiAgentComparisonReads,
 } from "./ai-agent-batch-comparison";
 import { readAiAgentCaseHistory, type AiAgentCaseReads } from "./ai-agent-case-history";
-import { aiAgentQueryReply } from "./ai-agent-query-result";
+import { aiAgentBatchPassRate, aiAgentQueryReply } from "./ai-agent-query-result";
 import type { AiAgentRunnerReads } from "./ai-agent-runner-queries";
 import { readAiAgentSystemStatus, type AiAgentSystemReads } from "./ai-agent-system-status";
 import {
@@ -77,6 +78,7 @@ export class AiAgentOperations {
           | "projects"
           | "tasks"
           | "batches"
+          | "taskExecutions"
           | "executionProgress"
           | "executionTimingHistory"
           | "runnerCapacity"
@@ -115,6 +117,11 @@ export class AiAgentOperations {
         ]);
       case "inspect_execution_status":
         return inspectAiAgentExecutionStatus(this.dependencies, actor, call.args, timeZone);
+      case "list_running_executions":
+      case "list_recent_task_executions":
+        return aiAgentQueryReply([
+          await listAiAgentTaskExecutions(this.dependencies, actor, call, timeZone),
+        ]);
       case "read_case_history":
         return aiAgentQueryReply([
           await readAiAgentCaseHistory(this.dependencies, actor, call.args, timeZone),
@@ -481,8 +488,7 @@ export class AiAgentOperations {
           : statusLabels[batch.status];
     const finished =
       batch.succeededRuns + batch.failedRuns + batch.timedOutRuns + batch.cancelledRuns;
-    const passRate =
-      batch.totalRuns > 0 ? Math.floor((batch.succeededRuns * 100) / batch.totalRuns) : 0;
+    const passRate = aiAgentBatchPassRate(batch.succeededRuns, batch.totalRuns);
     return aiAgentReply(
       `${heading}${batch.suiteName} #${batch.sequenceNumber} ${status}。\n` +
         `第 ${batch.currentRound} 轮，已结算 ${finished}/${batch.totalRuns}，通过率 ${passRate}%。\n` +

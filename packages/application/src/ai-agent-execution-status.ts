@@ -1,4 +1,9 @@
-import { AI_AGENT_TARGET_CHOICE_LIMIT, type AiAgentToolCall } from "@autoforge/contracts";
+import {
+  AI_AGENT_REPLY_ACCESS_LIMIT,
+  AI_AGENT_REPLY_CONTENT_LIMIT,
+  AI_AGENT_TARGET_CHOICE_LIMIT,
+  type AiAgentToolCall,
+} from "@autoforge/contracts";
 import {
   hasPermissionInAnyScope,
   isTerminalBatchStatus,
@@ -13,6 +18,7 @@ import type {
   AiAgentExecutionProgress,
   AiAgentExecutionTiming,
   AiAgentRepository,
+  AiAgentTaskExecution,
 } from "./ai-agent-ports";
 import type { Clock } from "./ports";
 import {
@@ -23,14 +29,20 @@ import {
   type AiAgentBatchReads,
 } from "./ai-agent-batch-details";
 import {
+  aiAgentBatchPassRate,
   aiAgentQueryAccess,
   aiAgentQueryReply,
   aiAgentShortText,
   type AiAgentQuerySection,
 } from "./ai-agent-query-result";
 import { inspectAiAgentRunner, type AiAgentRunnerReads } from "./ai-agent-runner-queries";
+import { formatAiAgentReportTime } from "./ai-agent-report-time";
 
 type Query = Extract<AiAgentToolCall, { name: "inspect_execution_status" }>["args"];
+type TaskExecutionListCall = Extract<
+  AiAgentToolCall,
+  { name: "list_running_executions" | "list_recent_task_executions" }
+>;
 type Dependencies = AiAgentBatchReads &
   AiAgentRunnerReads & {
     requests: Pick<
@@ -49,6 +61,7 @@ type BatchState = Pick<
 >;
 
 const displayLimit = 10;
+const defaultRecentTaskLimit = 10;
 const batchLabels: Record<RunBatchStatus, string> = {
   queued: "排队中",
   dispatching: "调度中",
@@ -137,6 +150,93 @@ export async function listAiAgentActiveBatches(
     ].join("\n"),
     access: shown.flatMap((batch) => aiAgentQueryAccess(batch.projectId, "run.read")),
   };
+}
+
+export async function listAiAgentTaskExecutions(
+  {
+    requests,
+    batchUrl,
+  }: {
+    requests: Pick<AiAgentRepository, "batches" | "taskExecutions">;
+    batchUrl: Dependencies["batchUrl"];
+  },
+  actor: AuthenticatedIdentity,
+  call: TaskExecutionListCall,
+  timeZone: string,
+): Promise<AiAgentQuerySection> {
+  const projectIds = projectIdsForPermission(actor, "run.read");
+  if (projectIds?.length === 0) return { text: "查询任务批次需要“查看执行”权限。" };
+  const { project, version, task } = call.args;
+  const scope = { projectIds, project, version, task };
+  const recent = call.name === "list_recent_task_executions" ? call.args : null;
+  const state = recent ? (recent.completedOnly ? "completed" : "recent") : "running";
+  const limit = Math.min(
+    recent ? (recent.limit ?? defaultRecentTaskLimit) : AI_AGENT_REPLY_ACCESS_LIMIT,
+    AI_AGENT_REPLY_ACCESS_LIMIT,
+  );
+  const beforeBatch = recent?.beforeBatch;
+  const [before] = beforeBatch
+    ? await requests.batches({
+        ...scope,
+        reference: beforeBatch,
+        activeOnly: false,
+        tasksOnly: true,
+        limit: 1,
+      })
+    : [];
+  if (beforeBatch && !before)
+    return { text: "没有找到可查看的续查批次，请核对批次编号和查询范围。" };
+  const matches = await requests.taskExecutions({
+    ...scope,
+    state,
+    limit: limit + 1,
+    ...(before ? { before: { id: before.id, createdAt: before.createdAt } } : {}),
+  });
+  const heading = {
+    running: "正在运行的任务（本人可查看）",
+    recent: "最近执行的任务批次（本人可查看）",
+    completed: "最近已结束的任务批次（本人可查看）",
+  }[state];
+  if (!matches.length)
+    return {
+      text: recent ? "当前范围内没有可查看的任务执行记录。" : "当前没有可查看的运行中任务。",
+    };
+
+  const continuation = recent
+    ? "还有更早的记录，可从列表最后一个批次编号继续向前查询。"
+    : "还有运行中的批次，可按项目、版本或任务名缩小范围。";
+  const lines = [heading];
+  const shown: AiAgentTaskExecution[] = [];
+  let available = AI_AGENT_REPLY_CONTENT_LIMIT - heading.length - continuation.length - 4;
+  for (const batch of matches.slice(0, limit)) {
+    const line = describeTaskExecution(batch, batchUrl, timeZone);
+    if (line.length + 2 > available) break;
+    lines.push(line);
+    shown.push(batch);
+    available -= line.length + 2;
+  }
+  if (matches.length > shown.length) lines.push(continuation);
+  return {
+    text: lines.join("\n\n"),
+    access: shown.flatMap((batch) => aiAgentQueryAccess(batch.projectId, "run.read")),
+  };
+}
+
+function describeTaskExecution(
+  batch: AiAgentTaskExecution,
+  batchUrl: Dependencies["batchUrl"],
+  timeZone: string,
+) {
+  const status = batchStatusLabel(batch, batch.assigned + batch.running);
+  const rate = aiAgentBatchPassRate(batch.passed, batch.total);
+  const live = isTerminalBatchStatus(batch.status)
+    ? ""
+    : `，运行中 ${batch.running}，待领取 ${batch.assigned}`;
+  return [
+    `${batchName(batch)} · ${status}`,
+    `批次 ID ${batch.id} · 第 ${batch.currentRound} 轮 · 通过率 ${rate}%（${batch.passed}/${batch.total}）${live}`,
+    `创建 ${formatAiAgentReportTime(new Date(batch.createdAt), timeZone)} · ${batchUrl(batch.id)}`,
+  ].join("\n");
 }
 
 async function inspectBatches(
@@ -252,7 +352,7 @@ async function describeProgress(
   if (!progress) return { text: "该批次当前不可查看，请核对批次编号后重试。" };
   const remaining = progress.queued + progress.assigned + progress.running;
   const settled = Math.max(0, progress.total - remaining);
-  const passRate = progress.total ? Math.floor((progress.passed * 100) / progress.total) : 0;
+  const passRate = aiAgentBatchPassRate(progress.passed, progress.total);
   const elapsed = executionElapsed(progress, now);
   const isTerminal = isTerminalBatchStatus(progress.status);
   const status = batchStatusLabel(progress, progress.assigned + progress.running);

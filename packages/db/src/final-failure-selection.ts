@@ -1,12 +1,11 @@
 import { sql, type SQLWrapper } from "drizzle-orm";
 
 /** Any success wins; otherwise use the latest outcome, falling back to terminal run metadata. */
-export function finalRunOutcome(table: {
-  id: SQLWrapper;
-  terminalOutcome: SQLWrapper;
-  status: SQLWrapper;
-}) {
-  return sql`COALESCE(
+function renderFinalRunOutcome<Column, Expression>(
+  render: (strings: TemplateStringsArray, ...columns: Column[]) => Expression,
+  table: { id: Column; terminalOutcome: Column; status: Column },
+) {
+  return render`COALESCE(
     (SELECT COALESCE(attempt.outcome,
               CASE WHEN attempt.status IN ('succeeded','failed','cancelled','timed_out')
                    THEN attempt.status END)
@@ -20,6 +19,20 @@ export function finalRunOutcome(table: {
     CASE WHEN ${table.status} IN ('succeeded','failed','cancelled') THEN ${table.status} END
   )`;
 }
+
+export function finalRunOutcome(table: {
+  id: SQLWrapper;
+  terminalOutcome: SQLWrapper;
+  status: SQLWrapper;
+}) {
+  return renderFinalRunOutcome(sql, table);
+}
+
+export const taskExecutionFinalOutcome = renderFinalRunOutcome(String.raw, {
+  id: "r.id",
+  terminalOutcome: "r.terminal_outcome",
+  status: "r.status",
+});
 
 /** Final summary: any successful attempt wins; otherwise use the latest outcome. */
 export function finalFailureRunCondition(table: Parameters<typeof finalRunOutcome>[0]) {

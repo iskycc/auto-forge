@@ -20,8 +20,8 @@ async function* text(value: string) {
 describe("failure log ZIP", () => {
   it("streams complete UTF-8 logs with safe unique class paths and DDT CaseIDs", async () => {
     const names = [
-      failureLogEntryName("com.example.WalletTest", 1, 1),
-      failureLogEntryName("../中文:Case/CON", 2, 2),
+      failureLogEntryName("com.example.订单校验", 1, 1),
+      failureLogEntryName("../中文:Case/CON😀", 2, 2),
     ];
     const long = `\ufeff中文😀\n${"完整堆栈\n".repeat(10000)}`;
     async function* entries() {
@@ -32,12 +32,20 @@ describe("failure log ZIP", () => {
     try {
       const bytes = Buffer.alloc(prepared.sizeBytes);
       await prepared.file.read(bytes, 0, bytes.length, 0);
+      const endOfCentralDirectory = bytes.length - 22;
+      const centralEntry = bytes.readUInt32LE(endOfCentralDirectory + 16);
+      const localEntry = bytes.readUInt32LE(centralEntry + 42);
+      // Info-ZIP applies legacy code-page conversion for DOS entries in some locales.
+      expect(bytes.readUInt8(centralEntry + 5)).toBe(3);
+      expect(bytes.readUInt32LE(centralEntry + 38) >>> 16).toBe(0o100644);
+      expect(bytes.readUInt16LE(centralEntry + 8) & 0x800).toBe(0x800);
+      expect(bytes.readUInt16LE(localEntry + 6) & 0x800).toBe(0x800);
       const archive = unzipSync(bytes);
       expect(Object.keys(archive)).toEqual(names);
       expect(Buffer.from(archive[names[0]!]!).toString("utf8")).toBe(long);
       expect(Buffer.from(archive[names[1]!]!).toString("utf8")).toBe("other");
       for (const name of names) expect(name).not.toMatch(/[\\/:]/u);
-      expect(names[0]).toMatch(/^com\.example\.WalletTest.*\.log$/u);
+      expect(names).toEqual(["com.example.订单校验__第1轮_1.log", "_中文_Case_CON😀__第2轮_2.log"]);
     } finally {
       await prepared.file.close();
     }

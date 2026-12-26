@@ -10,6 +10,7 @@ import {
   type AiAgentRequest,
   type AiAgentStoredSettings,
   type AiAgentTarget,
+  type AiAgentTaskExecution,
   type AiAgentWork,
 } from "@autoforge/application";
 import {
@@ -18,12 +19,16 @@ import {
   aiAgentRequestPhaseSchema,
   aiAgentResultSchema,
   aiAgentStoredWebhookMappingsSchema,
+  runBatchCountersSchema,
 } from "@autoforge/contracts";
 import type { RunBatchStatus } from "@autoforge/domain";
 import type { AiSql, AiSqlBatch, AiSqlStatement } from "./ai-analysis-repository";
 import {
   aiAgentBatchEventTime,
   aiAgentPolicyText,
+  aiAgentTaskExecutionCounters,
+  aiAgentTaskExecutionSnapshotJoin,
+  aiAgentTerminalBatch,
   readAiAgentExecutionProgress,
   readAiAgentExecutionTimingHistory,
   readAiAgentRunnerCapacity,
@@ -38,6 +43,8 @@ const sql = (text: string, ...values: AiSqlStatement["values"]): AiSqlStatement 
   text,
   values,
 });
+type BatchSelection = Parameters<AiAgentRepository["batches"]>[0];
+type TaskExecutionSelection = Parameters<AiAgentRepository["taskExecutions"]>[0];
 
 export class SqlAiAgentRepository implements AiAgentRepository {
   constructor(
@@ -389,7 +396,29 @@ export class SqlAiAgentRepository implements AiAgentRepository {
     }));
   }
 
-  async batches(input: Parameters<AiAgentRepository["batches"]>[0]): Promise<AiAgentBatch[]> {
+  async batches(input: BatchSelection): Promise<AiAgentBatch[]> {
+    return (await this.selectBatches(input)).map(mapBatch);
+  }
+
+  async taskExecutions(input: TaskExecutionSelection): Promise<AiAgentTaskExecution[]> {
+    const rows = await this.selectBatches(
+      { ...input, reference: null, activeOnly: false, tasksOnly: true },
+      input.state,
+    );
+    return rows.map((row) => ({
+      ...mapBatch(row),
+      currentRound: Number(row.current_round),
+      total: Number(row.total_runs),
+      passed:
+        typeof row.counters_json === "string"
+          ? runBatchCountersSchema.parse(JSON.parse(row.counters_json)).succeededRuns
+          : Number(row.passed),
+      assigned: Number(row.assigned),
+      running: Number(row.running),
+    }));
+  }
+
+  private async selectBatches(input: BatchSelection, state?: TaskExecutionSelection["state"]) {
     if (input.projectIds?.length === 0) return [];
     const filter = new Filters("NOT p.archived", "b.batch_kind<>'case_log_rerun'");
     filter.scopedTarget(input);
@@ -405,7 +434,17 @@ export class SqlAiAgentRepository implements AiAgentRepository {
       );
     }
     if (input.activeOnly) filter.add("b.status IN ('queued','scheduled','dispatching','running')");
-    if (input.terminalOnly) filter.add("b.status IN ('succeeded','failed','cancelled')");
+    if (input.terminalOnly || state === "completed") filter.add(aiAgentTerminalBatch);
+    if (state === "running") {
+      filter.add("b.status='running'");
+      filter.add(`(b.pause_requested_at IS NULL AND b.cancel_requested_at IS NULL) OR EXISTS (
+        SELECT 1 FROM execution_runs r WHERE r.batch_id=b.id AND r.status IN ('assigned','running')
+      )`);
+    }
+    if (state === "recent")
+      filter.add(
+        `b.status='running' OR ${aiAgentTerminalBatch} OR ${aiAgentBatchEventTime("b", "start")} IS NOT NULL`,
+      );
     if (input.inFlightAt) filter.add("b.status='running' OR b.scheduled_for<=?", input.inFlightAt);
     if (input.tasksOnly) filter.add(taskExecutionRecordBatchFilter);
     if (input.suiteId) filter.add("b.suite_id=?", input.suiteId);
@@ -425,31 +464,24 @@ export class SqlAiAgentRepository implements AiAgentRepository {
     const order = input.inFlightAt
       ? "CASE WHEN b.status='running' THEN 0 ELSE 1 END,b.created_at DESC,b.id DESC"
       : "b.created_at DESC,b.id DESC";
-    const rows = await this.query(
+    return this.query(
       sql(
         `WITH matches AS (
         SELECT b.id,b.suite_id,b.suite_name AS name,b.sequence_number,b.status,b.created_at,b.pause_requested_at,b.cancel_requested_at,
+      ${state ? "b.version,b.current_round,b.total_runs," : ""}
       p.id AS project_id,p.name AS project_name,v.name AS version_name FROM run_batches b
       JOIN projects p ON p.id=b.project_id
       LEFT JOIN project_versions v ON v.id=${this.versionId("b")} AND v.project_id=p.id
       ${input.task ? "LEFT JOIN case_suites s ON s.id=b.suite_id AND s.project_id=b.project_id" : ""}
       ${filter.where} ORDER BY ${order} LIMIT ?
-      ) SELECT b.*,${aiAgentBatchEventTime("b", "start")} AS started_at FROM matches b
+      ) SELECT b.*,${aiAgentBatchEventTime("b", "start")} AS started_at
+        ${state ? `,${aiAgentTaskExecutionCounters}` : ""}
+      FROM matches b ${state ? aiAgentTaskExecutionSnapshotJoin : ""}
       ORDER BY ${order}`,
         ...filter.values,
         input.limit,
       ),
     );
-    return rows.map((row) => ({
-      ...mapTarget(row),
-      suiteId: String(row.suite_id),
-      sequenceNumber: Number(row.sequence_number),
-      status: row.status as RunBatchStatus,
-      createdAt: String(row.created_at),
-      startedAt: nullableText(row.started_at),
-      pauseRequestedAt: nullableText(row.pause_requested_at),
-      terminationRequestedAt: nullableText(row.cancel_requested_at),
-    }));
   }
 
   async cases(input: Parameters<AiAgentRepository["cases"]>[0]): Promise<AiAgentCase[]> {
@@ -661,6 +693,19 @@ function mapTarget(row: Record<string, unknown>): AiAgentTarget {
     projectId: String(row.project_id),
     projectName: String(row.project_name),
     versionName: nullableText(row.version_name),
+  };
+}
+
+function mapBatch(row: Record<string, unknown>): AiAgentBatch {
+  return {
+    ...mapTarget(row),
+    suiteId: String(row.suite_id),
+    sequenceNumber: Number(row.sequence_number),
+    status: row.status as RunBatchStatus,
+    createdAt: String(row.created_at),
+    startedAt: nullableText(row.started_at),
+    pauseRequestedAt: nullableText(row.pause_requested_at),
+    terminationRequestedAt: nullableText(row.cancel_requested_at),
   };
 }
 

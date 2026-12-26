@@ -54,7 +54,7 @@ test("independent failure log ZIP exports 2000 complete logs while the platform 
     database.exec("BEGIN");
     for (let index = 4; index < 2000; index++) {
       const id = `attempt-${suffix}-${index}`;
-      const title = index % 2 ? `Wallet_中文CaseID_${index}` : `e2e.wallet.Case${index}`;
+      const title = index % 2 ? `Wallet_中文CaseID_${index}` : `e2e.wallet.订单校验${index}`;
       insertRun.run(
         `run-${suffix}-${index}`,
         fixture.batchId,
@@ -103,8 +103,9 @@ test("independent failure log ZIP exports 2000 complete logs while the platform 
         .addCookies([
           { name: "autoforge-color-mode", value: theme, url: new URL("/", page.url()).href },
         ]);
+      await expect(page).toHaveURL(/[?&]details=summary(?:&|$)/u);
       await page.reload();
-      await openExecutionCaseDetails(page);
+      await expect(page.getByRole("dialog", { name: "用例执行明细", exact: true })).toBeVisible();
       await page.getByRole("button", { name: "导出结果", exact: true }).click();
       await dialog.getByRole("radio", { name: /最终结果/u }).check();
     }

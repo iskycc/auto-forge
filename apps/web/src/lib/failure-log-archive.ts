@@ -8,6 +8,8 @@ export type FailureLogArchiveEntry = { name: string; content: AsyncIterable<stri
 const MAXIMUM_ZIP_BYTES = 0xffffffff;
 const MAXIMUM_ZIP_ENTRIES = 65535;
 const COMPRESSION_CHUNK_BYTES = 32 * 1024;
+const ZIP_UNIX_ORIGIN = 3;
+const ZIP_LOG_FILE_ATTRIBUTES = (0o100644 << 16) >>> 0;
 
 /** Flat, bounded Windows/Linux filenames; ordinal distinguishes rounds and sanitized collisions. */
 export function failureLogEntryName(identifier: string, round: number, ordinal: number): string {
@@ -63,6 +65,10 @@ export async function prepareFailureLogArchive(
       if (++entryCount > MAXIMUM_ZIP_ENTRIES)
         throw new DomainError("EXPORT_ARCHIVE_TOO_LARGE", "日志文件过多，请按轮次分别导出。");
       const compressed = new ZipDeflate(entry.name, { level: 1 });
+      // Some readers convert DOS names through a legacy code page despite the UTF-8 flag.
+      // Unix entries also need an explicit readable regular-file mode.
+      compressed.os = ZIP_UNIX_ORIGIN;
+      compressed.attrs = ZIP_LOG_FILE_ATTRIBUTES;
       archive.add(compressed);
       let uncompressedBytes = 0;
       for await (const text of entry.content) {

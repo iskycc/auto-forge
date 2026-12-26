@@ -1048,6 +1048,136 @@ for (const dialect of ["sqlite", "postgresql"] as const) {
         }
       });
 
+      it("reads current and recent task batches across versions with scoped, authoritative pass counts", async () => {
+        const { repository, query, close } = await fixture(dialect);
+        try {
+          await query(
+            "INSERT INTO projects(id,name,slug,created_at,updated_at) VALUES ('private','Private','private',?,?)",
+            [since, since],
+          );
+          for (const [id, version] of [
+            ["v-old", "2.3.1"],
+            ["v-new", "2.3.2"],
+          ] as const)
+            await query(
+              "INSERT INTO project_versions(id,project_id,name,normalized_name,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+              [id, DEFAULT_PROJECT_ID, version, version, since, since],
+            );
+          for (const [index, [id, version, suiteId, kind, status]] of [
+            ["between-rounds", "v-old", "suite", "standard", "queued"],
+            ["paused", "v-old", "suite", "standard", "running"],
+            ["legacy", "v-new", "suite", "standard", "failed"],
+            ["snapshotted", "v-old", "suite", "standard", "succeeded"],
+            ["live", "v-new", "suite", "standard", "running"],
+            ["planned", "v-new", "suite", "standard", "scheduled"],
+            ["single-case", "v-new", "single:case", "standard", "running"],
+            ["diagnostic", "v-new", "suite", "case_log_rerun", "running"],
+            ["private-batch", "v-new", "suite", "standard", "running"],
+          ].entries()) {
+            const createdAt = new Date(Date.parse(since) + index * 1_000).toISOString();
+            await query(
+              `INSERT INTO run_batches(id,suite_id,suite_name,suite_version,batch_kind,status,
+                retry_limit,environment_json,total_runs,project_id,policy_json,created_at,updated_at,pause_requested_at)
+               VALUES (?,?,?,1,?,?,0,'[]',643,?,?,?,?,?)`,
+              [
+                id!,
+                suiteId!,
+                id!,
+                kind!,
+                status!,
+                id === "private-batch" ? "private" : DEFAULT_PROJECT_ID,
+                JSON.stringify({ projectVersionId: version }),
+                createdAt,
+                createdAt,
+                id === "paused" ? afterLease : null,
+              ],
+            );
+          }
+          await query(
+            `INSERT INTO run_batch_status_events(id,batch_id,from_status,to_status,batch_version,reason,recorded_at)
+              VALUES ('started','between-rounds','scheduled','running',1,'assignment.claimed',?)`,
+            [since],
+          );
+          for (const [id, batch, status] of [
+            ["live-passed", "live", "succeeded"],
+            ["live-running", "live", "running"],
+            ["live-claimed", "live", "assigned"],
+            ["legacy-run", "legacy", "failed"],
+          ])
+            await query(
+              `INSERT INTO execution_runs(id,batch_id,case_definition_id,case_version,display_name,class_name,
+                status,attempt_count,created_at,updated_at) VALUES (?,?,?,1,'Case','Example.Test',?,1,?,?)`,
+              [id!, batch!, id!, status!, since, since],
+            );
+          await query(
+            `INSERT INTO runners(id,name,credential_hash,os,architecture,agent_version,protocol_version,
+              labels_json,max_concurrency,busy_slots,last_seen_at,created_at,updated_at)
+              VALUES ('runner','Runner','hash','linux','amd64','1.0.0',1,'[]',1,0,?,?,?)`,
+            [since, since, since],
+          );
+          await query(
+            `INSERT INTO run_attempts(id,execution_run_id,runner_id,attempt_number,status,outcome,scheduling_score,created_at)
+             VALUES ('pass','legacy-run','runner',1,'succeeded','succeeded',0,?)`,
+            [since],
+          );
+          const counters = JSON.stringify({
+            queuedRuns: 0,
+            assignedRuns: 0,
+            runningRuns: 0,
+            succeededRuns: 628,
+            failedRuns: 15,
+            timedOutRuns: 0,
+            cancelledRuns: 0,
+          });
+          await query(
+            `INSERT INTO run_batch_history_snapshots(batch_id,batch_version,snapshot_version,counters_json,created_at)
+             VALUES ('snapshotted',1,1,?,?),('legacy',2,1,?,?)`,
+            [counters, since, counters, since],
+          );
+
+          const scope = {
+            projectIds: [DEFAULT_PROJECT_ID],
+            project: null,
+            version: null,
+            task: null,
+            limit: 2,
+          };
+          const running = await repository.taskExecutions({ ...scope, state: "running" });
+          expect(running).toMatchObject([
+            {
+              id: "live",
+              versionName: "2.3.2",
+              status: "running",
+              passed: 1,
+              assigned: 1,
+              running: 1,
+            },
+          ]);
+          expect(running).toHaveLength(1);
+          const latest = await repository.taskExecutions({ ...scope, state: "recent" });
+          expect(latest).toMatchObject([
+            { id: "live", versionName: "2.3.2", total: 643, passed: 1 },
+            { id: "snapshotted", versionName: "2.3.1", total: 643, passed: 628 },
+          ]);
+          expect(await repository.taskExecutions({ ...scope, state: "completed" })).toMatchObject([
+            { id: "snapshotted", passed: 628 },
+            { id: "legacy", passed: 1 },
+          ]);
+          const earlier = await repository.taskExecutions({
+            ...scope,
+            state: "recent",
+            before: latest[1]!,
+            limit: 4,
+          });
+          expect(earlier.map(({ id }) => id)).toEqual(["legacy", "paused", "between-rounds"]);
+          expect(
+            await repository.taskExecutions({ ...scope, state: "recent", projectIds: [] }),
+          ).toEqual([]);
+        } finally {
+          await close();
+        }
+      });
+
       it("counts the greater of live slot usage and persisted reservations and excludes unavailable runners", async () => {
         const { repository, query, close } = await fixture(dialect);
         try {

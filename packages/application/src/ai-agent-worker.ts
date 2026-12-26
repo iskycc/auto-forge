@@ -20,7 +20,7 @@ import {
 import { aiAgentTextTokens, type AiAgentConversations } from "./ai-agent-conversations";
 import { aiAgentReply, type AiAgentOperations } from "./ai-agent-operations";
 import { formatAiAgentReportTime } from "./ai-agent-report-time";
-import { aiAgentInstructions, readActiveExecutionQuestion } from "./ai-agent-tools";
+import { aiAgentInstructions, readAiAgentExecutionListQuestion } from "./ai-agent-tools";
 import {
   aiAgentAuthorizationRevoked,
   authorizedAiAgentReply,
@@ -144,8 +144,8 @@ export class AiAgentWorker {
     const { models, model, ids, clock, cipher, operations, conversations, timeZone } =
       this.dependencies;
     const zone = timeZone();
-    const activeExecutionQuery = readActiveExecutionQuestion(work.content);
-    if (activeExecutionQuery) return operations.plan(requester, activeExecutionQuery, zone);
+    const executionList = readAiAgentExecutionListQuestion(work.content);
+    if (executionList) return operations.plan(requester, executionList, zone);
 
     const settings = await models.configuration();
     const configuration = settings.configuration;

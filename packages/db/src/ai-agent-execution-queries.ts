@@ -2,6 +2,8 @@ import type { AiAgentRepository } from "@autoforge/application";
 import type { RunBatchStatus, RunnerState } from "@autoforge/domain";
 import type { AiSql } from "./ai-analysis-repository";
 import { activeRunnerReservationConditions } from "./concurrency-diagnostics-query";
+import { taskExecutionFinalOutcome } from "./final-failure-selection";
+import { HISTORY_SNAPSHOT_VERSION } from "./run-batch-history-snapshot";
 
 type Dialect = "sqlite" | "postgres";
 type PolicyField = "projectVersionId" | "concurrency" | "unlimitedRetries";
@@ -20,6 +22,26 @@ export function aiAgentBatchEventTime(batch: "b" | "h", edge: "start" | "end") {
     ORDER BY e.recorded_at ${start ? "ASC" : "DESC"}, e.id ${start ? "ASC" : "DESC"} LIMIT 1)`;
 }
 
+export const aiAgentTerminalBatch = "b.status IN ('succeeded','failed','cancelled')";
+
+const runCount = (status: "queued" | "assigned" | "running" | "succeeded") =>
+  `(SELECT COUNT(*) FROM execution_runs r WHERE r.batch_id=b.id AND r.status='${status}')`;
+
+// Only the selected page reaches these counts. Reuse valid terminal snapshots and avoid reading
+// attempts for live progress, where the run's current status is authoritative.
+export const aiAgentTaskExecutionCounters = `
+  h.counters_json,
+  CASE WHEN h.batch_id IS NOT NULL THEN NULL
+       WHEN ${aiAgentTerminalBatch} THEN
+         (SELECT COUNT(*) FROM execution_runs r WHERE r.batch_id=b.id AND ${taskExecutionFinalOutcome}='succeeded')
+       ELSE ${runCount("succeeded")} END AS passed,
+  CASE WHEN ${aiAgentTerminalBatch} THEN 0 ELSE ${runCount("assigned")} END AS assigned,
+  CASE WHEN ${aiAgentTerminalBatch} THEN 0 ELSE ${runCount("running")} END AS running`;
+
+export const aiAgentTaskExecutionSnapshotJoin = `LEFT JOIN run_batch_history_snapshots h
+  ON h.batch_id=b.id AND h.batch_version=b.version
+  AND h.snapshot_version=${HISTORY_SNAPSHOT_VERSION} AND ${aiAgentTerminalBatch}`;
+
 export async function readAiAgentExecutionProgress(
   query: AiSql,
   dialect: Dialect,
@@ -30,11 +52,11 @@ export async function readAiAgentExecutionProgress(
     text: `SELECT b.status,b.pause_requested_at,b.cancel_requested_at,b.queue_resumed_at,b.current_round,b.total_runs,
         ${aiAgentPolicyText(dialect, "b", "unlimitedRetries")} IN ('1','true') AS unlimited_retries,
         ${aiAgentBatchEventTime("b", "start")} AS started_at,
-        CASE WHEN b.status IN ('succeeded','failed','cancelled') THEN ${aiAgentBatchEventTime("b", "end")} END AS ended_at,
-        (SELECT COUNT(*) FROM execution_runs r WHERE r.batch_id=b.id AND r.status='queued') AS queued,
-        (SELECT COUNT(*) FROM execution_runs r WHERE r.batch_id=b.id AND r.status='assigned') AS assigned,
-        (SELECT COUNT(*) FROM execution_runs r WHERE r.batch_id=b.id AND r.status='running') AS running,
-        (SELECT COUNT(*) FROM execution_runs r WHERE r.batch_id=b.id AND r.status='succeeded') AS passed
+        CASE WHEN ${aiAgentTerminalBatch} THEN ${aiAgentBatchEventTime("b", "end")} END AS ended_at,
+        ${runCount("queued")} AS queued,
+        ${runCount("assigned")} AS assigned,
+        ${runCount("running")} AS running,
+        ${runCount("succeeded")} AS passed
       FROM run_batches b WHERE b.id=? AND b.project_id=?`,
     values: [batchId, projectId],
   });
