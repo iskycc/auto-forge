@@ -377,6 +377,7 @@ export const attemptLogQuerySchema = z.object({
 
 export const attemptLogPageSchema = z.object({
   items: z.array(logChunkSchema).max(500),
+  retainedLogAttemptId: identifierSchema.optional(),
   acknowledgedSequence: z.number().int().min(-1),
   nextSequence: z.number().int().min(0).optional(),
   truncated: z.boolean(),

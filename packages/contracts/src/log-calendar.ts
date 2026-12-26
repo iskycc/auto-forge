@@ -7,6 +7,18 @@ export function beijingLogDay(recordedAt: string): string {
   return new Date(timestamp + BEIJING_OFFSET_MS).toISOString().slice(0, 10);
 }
 
+/** Subtract three Beijing calendar months, clamping days at the end of a short month. */
+export function logExpiryCutoff(now: Date): string {
+  const local = new Date(now.getTime() + BEIJING_OFFSET_MS);
+  const day = local.getUTCDate();
+  local.setUTCDate(1);
+  local.setUTCMonth(local.getUTCMonth() - 3);
+  const end = new Date(local);
+  end.setUTCMonth(end.getUTCMonth() + 1, 0);
+  local.setUTCDate(Math.min(day, end.getUTCDate()));
+  return new Date(local.getTime() - BEIJING_OFFSET_MS).toISOString();
+}
+
 export function dailyLogDatabaseName(prefix: string, namespace: string, day: string): string {
   if (
     !/^[a-z][a-z0-9_]{0,31}$/.test(prefix) ||

@@ -297,6 +297,11 @@ run_adapter_tests() {
       packages/db/test/ai-issue-classification.integration.test.ts \
       packages/db/test/progressive-ai-analysis.integration.test.ts \
       apps/web/server/ai-full-runtime.integration.test.ts \
+      apps/web/server/temporary-object-cleanup.integration.test.ts \
+      packages/db/test/temporary-object-cleanup-policy.integration.test.ts \
+      packages/db/test/daily-log-databases.integration.test.ts \
+      packages/db/test/postgres-log-databases.integration.test.ts \
+      packages/db/test/log-archive-migration.integration.test.ts \
       packages/db/test/platform-clock.integration.test.ts \
       packages/db/test/node-attempt-log-store.integration.test.ts \
       packages/db/test/diagnostic-read-database.integration.test.ts \

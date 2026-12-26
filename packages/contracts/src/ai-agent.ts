@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { platformTimeZoneSchema } from "./platform";
+import { ddtCaseKindSchema } from "./ddt";
+import { versionCaseEnvironmentIpSchema } from "./scheduling";
 
 export const AI_AGENT_HTTP_REPLY_TIMEOUT_MS = 25_000;
 
@@ -24,6 +26,16 @@ export const aiAgentSubmissionSchema = aiAgentRequestSchema.extend({
 
 export const aiAgentRequestKeySchema = z.string().trim().min(1).max(128);
 export const aiAgentIdSchema = z.string().min(1).max(128);
+
+export const aiAgentResultViewSchema = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("processing"), requestId: aiAgentIdSchema }),
+  z.strictObject({
+    state: z.literal("completed"),
+    requestId: aiAgentIdSchema,
+    message: z.string(),
+  }),
+]);
+export type AiAgentResultView = z.infer<typeof aiAgentResultViewSchema>;
 
 export const aiAgentWebhookUrlSchema = z
   .string()
@@ -137,6 +149,18 @@ export const aiAgentReportIntervalSchema = z
   .min(1)
   .max(365 * 24 * 60);
 const actionTarget = { projectId: aiAgentIdSchema, targetId: aiAgentIdSchema };
+const caseScopeName = z.string().trim().min(1).max(256).nullable();
+export const aiAgentCaseRequestSchema = z.strictObject({
+  intent: z.enum(["find", "execute"]),
+  project: caseScopeName,
+  version: caseScopeName,
+  stage: caseScopeName,
+  caseReference: z.string().trim().min(1).max(1_024).nullable(),
+  caseType: z.string().trim().min(1).max(32).nullable(),
+  environmentIp: z.string().trim().min(1).max(128).nullable(),
+});
+export type AiAgentCaseRequest = z.infer<typeof aiAgentCaseRequestSchema>;
+
 const reportTiming = {
   intervalMinutes: aiAgentReportIntervalSchema.nullable(),
   timeZone: platformTimeZoneSchema,
@@ -148,6 +172,14 @@ export const aiAgentActionSchema = z.discriminatedUnion("action", [
     environmentAddresses: z.array(z.string().max(253)).max(100).optional(),
     concurrency: z.number().int().positive().optional(),
     reason: z.string().max(500).optional(),
+  }),
+  z.strictObject({
+    ...actionTarget,
+    action: z.literal("start_case"),
+    projectVersionId: aiAgentIdSchema,
+    testStageId: aiAgentIdSchema,
+    environmentIp: versionCaseEnvironmentIpSchema,
+    ddt: z.strictObject({ caseId: z.string().min(1).max(512), kind: ddtCaseKindSchema }).optional(),
   }),
   z.strictObject({
     ...actionTarget,
@@ -192,6 +224,7 @@ export const aiAgentResultSchema = z
     requiresRunnerRead: z.literal(true).optional(),
     requiresSettingsRead: z.literal(true).optional(),
     choices: z.array(aiAgentActionSchema).min(2).max(AI_AGENT_TARGET_CHOICE_LIMIT).optional(),
+    caseClarification: aiAgentCaseRequestSchema.optional(),
   })
   .strict();
 

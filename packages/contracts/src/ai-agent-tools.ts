@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { aiAgentReportIntervalSchema } from "./ai-agent";
+import {
+  AI_AGENT_TARGET_CHOICE_LIMIT,
+  aiAgentCaseRequestSchema,
+  aiAgentReportIntervalSchema,
+} from "./ai-agent";
 import { ddtCaseLookupSchema } from "./ddt";
 import { executionSpecSchema } from "./execution";
 
@@ -15,28 +19,24 @@ const tools = {
     schema: z.strictObject({ query: reference.nullable() }),
   },
   list_tasks: {
-    description:
-      "查询本人可查看的用例任务配置清单。project 填项目名，version 填平台显示的版本号，query 可填任务名片段。未指定项为 null。",
+    description: "查用例任务配置，可按项目、版本和任务名片段 query 筛选。",
     schema: z.strictObject({ ...scope, query: reference.nullable() }),
   },
   list_executions: {
-    description:
-      "按项目名、版本号、任务名查询执行结果，也可直接用页面显示的批次编号，例如 #123。task 填任务名，batch 填批次编号，未指定项为 null。",
+    description: "按项目、版本、任务或批次编号（如 #123）查执行结果。",
     schema: z.strictObject({ ...scope, task: reference.nullable(), batch: reference.nullable() }),
   },
   list_active_executions: {
-    description:
-      "查询在途任务，包括运行中和已到计划时间的待调度批次。按明确指定的项目、版本、任务名筛选，未指定项填 null。只查正在运行的任务用 list_running_executions。",
+    description: "查在途任务，含执行中和已到时间的待调度批次。可按项目、版本、任务名筛选。",
     schema: activeExecutionScope,
   },
   list_running_executions: {
-    description:
-      "查询当前正在运行的任务，返回批次 ID、通过率及进度。未指定项目、版本、任务名时填 null，跨所有可查看的项目和版本。",
+    description: "查正在运行的任务、批次 ID、通过率和进度。省略范围时查所有可查看的版本。",
     schema: activeExecutionScope,
   },
   list_recent_task_executions: {
     description:
-      "查询所有可查看版本最近执行的 N 个任务批次及通过率。limit 照填用户指定的数量，未指定填 null（默认 10）。明确要求只查已结束时 completedOnly 为 true。继续查看更早记录时 beforeBatch 填上一页最后的批次编号或 ID。未指定的范围、beforeBatch 填 null。",
+      "查最近执行的 N 个任务批次及通过率。limit 默认 10。翻页时 beforeBatch 填上一页末尾的批次编号或 ID。",
     schema: activeExecutionScope.extend({
       limit: z.int().positive().nullable(),
       completedOnly: z.boolean(),
@@ -44,7 +44,7 @@ const tools = {
     }),
   },
   inspect_execution_status: {
-    description: `组合查询在途任务、指定任务或批次、执行机。batch 填单个批次编号，或最多 ${AI_AGENT_BATCH_INSPECTION_LIMIT} 个编号的数组（例如 ["#782","#783"]），优先于 task。detail 查进度／时长或剩余时间。activeBatches 筛选在途列表。inspection 可查任务配置、批次 IP／拉起人／开始时间、生效并发、轮次异常及指定节点资源。`,
+    description: `组合查询在途、节点槽位、批次进度与预计耗时，batch 可含最多 ${AI_AGENT_BATCH_INSPECTION_LIMIT} 个编号。inspection 可查任务配置、批次信息、并发、轮次异常与节点资源。`,
     schema: z.strictObject({
       ...scope,
       task: reference.nullable(),
@@ -71,7 +71,7 @@ const tools = {
   },
   read_case_history: {
     description:
-      "用完整 TestNG 类路径 className 或原始 DDT CaseID caseId 查询最近实际执行结果，两者二选一。可用项目、版本、测试阶段 stage 和 DDT 类型缩小范围，limit 默认 10。",
+      "用完整类路径 className 或原始 CaseID 查实际执行历史。两字段二选一，limit 默认 10。",
     schema: z.strictObject({
       ...scope,
       stage: reference.nullable(),
@@ -81,9 +81,14 @@ const tools = {
       limit: z.number().int().min(1).max(20).nullable(),
     }),
   },
+  resolve_case: {
+    description:
+      "查询或执行单用例。caseReference 为完整类路径或原始 CaseID。caseType 原样填用户明确给出的类型，如普通用例、DDT 或用户旅程。范围和 IP 引用用户原文。",
+    schema: aiAgentCaseRequestSchema.extend({ continuePrevious: z.boolean() }),
+  },
   compare_executions: {
     description:
-      "比较两个执行批次的最终结果、通过转失败和耗时变化。candidateBatch 是本次编号，baselineBatch 是基准编号。问与上次对比时 baselineBatch 为 null，按同任务选上一个已结束批次。也可用任务名和版本定位本次。",
+      "对比批次结果与用时。candidateBatch 为本次，baselineBatch 为基准，省略基准则与同任务上次终态批次对比。",
     schema: z.strictObject({
       ...scope,
       task: reference.nullable(),
@@ -101,8 +106,7 @@ const tools = {
     }),
   },
   start_task: {
-    description:
-      "按用户明确要求拉起用例任务。task 填平台显示的任务名，version 填用户提到的版本号，project 填用户提到的项目名。用户给出了任务名即可调用本工具，平台会定位实际任务。环境 IP 和并发仅在用户明确指定时填入，否则为 null。",
+    description: "执行用例任务。可用任务名、版本、项目定位；可另填用户指定的环境 IP 和并发。",
     schema: z.strictObject({
       ...scope,
       task: reference,
@@ -111,8 +115,7 @@ const tools = {
     }),
   },
   control_execution: {
-    description:
-      "暂停调度、继续调度或停止已有执行，action 为 pause、resume 或 stop。batch 填页面显示的批次编号，例如 #123。用户按任务指定时，填任务名和已知的版本号、项目名。未指定项为 null。",
+    description: "暂停、继续或终止执行。填批次编号或任务名，可附项目、版本和原因。",
     schema: z.strictObject({
       ...scope,
       action: z.enum(["pause", "resume", "stop"]),
@@ -120,6 +123,10 @@ const tools = {
       batch: reference.nullable(),
       reason: z.string().trim().min(1).max(500).nullable(),
     }),
+  },
+  choose_execution_target: {
+    description: "仅在上一轮回复列出了编号候选、用户本轮明确选择其中一项时使用。choice 从 1 开始。",
+    schema: z.strictObject({ choice: z.int().min(1).max(AI_AGENT_TARGET_CHOICE_LIMIT) }),
   },
   schedule_progress_report: {
     description:

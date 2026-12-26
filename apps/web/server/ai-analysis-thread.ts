@@ -55,6 +55,7 @@ const worker = new AiAnalysisWorker(
     configuration.masterKey,
     canWork,
     resources.isBusy,
+    resources.evidencePlatformId,
   ),
   new OpenAiCompatibleGateway(),
   resources.identities,
@@ -294,10 +295,11 @@ async function initialize() {
   await handle.ready;
   const { port, ...minio } = configuration.minio;
   const objects = new MinioObjectStore({ ...minio, ...(port !== undefined ? { port } : {}) });
+  const evidencePlatformId = db.logStoragePlatformId(configuration.masterKey);
   const registry = new db.PostgresLogDatabaseRepository(
     handle,
     new AesGcmSecretCipher(configuration.masterKey),
-    db.logStoragePlatformId(configuration.masterKey),
+    evidencePlatformId,
     join(configuration.migrationsFolder, "../log-postgresql"),
   );
   const routed = new db.PostgresRoutedAttemptLogStore(
@@ -335,6 +337,7 @@ async function initialize() {
     serviceAccounts: new db.PostgresPlatformOperationsRepository(handle),
     logs: new db.PostgresExecutionControlRepository(handle, logs),
     objects,
+    evidencePlatformId,
     cache,
     isBusy: db.isDatabaseLockContentionError,
     close: async () => {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { ddtCaseKindSchema } from "./ddt";
 import {
   caseSuiteAdapterConfigurationSchema,
   caseSuiteConcurrencySchema,
@@ -95,6 +96,16 @@ export const runBatchCreationAuditSchema = z
 
 export type RunBatchCreationAudit = z.infer<typeof runBatchCreationAuditSchema>;
 
+// Internal scheduling scope carried across the Web/Worker boundary.
+export const versionCaseExecutionScopeSchema = z.strictObject({
+  testStageId: z.string().min(1).max(128),
+  expectedDdtCase: z
+    .strictObject({ id: z.string().min(1).max(128), kind: ddtCaseKindSchema })
+    .optional(),
+  audit: runBatchCreationAuditSchema.optional(),
+});
+export type VersionCaseExecutionScope = z.infer<typeof versionCaseExecutionScopeSchema>;
+
 export const rerunFinalFailuresInputSchema = z
   .object({
     concurrency: caseSuiteConcurrencySchema,
@@ -171,11 +182,13 @@ export const createSingleCaseRunInputSchema = z
 
 export type CreateSingleCaseRunInput = z.input<typeof createSingleCaseRunInputSchema>;
 
+export const versionCaseEnvironmentIpSchema = z
+  .string()
+  .trim()
+  .pipe(z.union([z.ipv4(), z.ipv6()]));
+
 const versionCaseExecutionFields = {
-  environmentIp: z
-    .string()
-    .trim()
-    .pipe(z.union([z.ipv4(), z.ipv6()])),
+  environmentIp: versionCaseEnvironmentIpSchema,
   execution: z
     .object({
       ...executionInputFields,

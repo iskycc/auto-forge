@@ -4,6 +4,30 @@ All user-visible changes are recorded here. AutoForge follows semantic versionin
 also list database migrations, persisted-configuration changes, compatibility changes, offline assets,
 and known limitations.
 
+## 1.25.19 - 2026-12-26
+
+### Added
+
+- 异步助手在 HTTP 等待达到 25 秒时返回结果链接。回执明确提示登录后查看处理进度和最终结果，结果页自动更新，Webhook 继续按原配置投递与重试。
+- 异步助手支持按版本查询和执行普通 TestNG、DDT 和 DDT 用户旅程用例。执行前校验权限、版本、用例标识和环境 IP，缺失信息或出现多个匹配时，可在同一会话补充。
+- Full 日志配置可按单个日志库手动清理过期轮次正文。保留最近三个自然月的日志、每个用例最后一次实际完成的轮次，以及执行记录和结果。已清理的日志页提供保留轮次的入口。
+- Full Worker 自动清理 MinIO 中过期的日志投递暂存、AI 初析遗留分片和未完成上传。后台通过主库核对归属、任务状态和关联证据，并保存清理进度。
+
+### Changed
+
+- 异步助手的在途、运行中和最近任务查询，以及按编号选择执行目标，统一由大模型识别意图。
+
+### Migration and compatibility
+
+- Full 主库应用 `0121_log_storage_cleanup.sql`，新增清理进度、已清理日志标记与后台游标。Full 的 Web 和 Worker 应同步升级。
+- Full 的 MinIO 凭据需允许在相应暂存前缀列出和删除对象版本，并列出及终止过期的未完成上传。旧日志查看入口沿用原路径。Lite 继续使用本地存储和月度归档。
+- Runner 协议沿用现有版本。离线交付包括 amd64、arm64 后端镜像、Compose 部署包和签名发布元数据。
+
+### Verification
+
+- 日志库与临时对象清理通过 62 项定向集成测试。异步助手通过 SQLite、PostgreSQL 定向测试，以及 Lite 和 Full 的端到端验证。日志管理端到端验证、1024 × 768 和 1536 × 960 页面审查、Web 和 Worker 生产构建及类型检查均通过。
+- 本次采用快速发布。Release 执行双架构构建、镜像启动、内置资源、SBOM、签名和资产完整性校验。标准 CI、Release checks 和发布后完整验收未运行。
+
 ## 1.25.18 - 2026-12-26
 
 ### Added

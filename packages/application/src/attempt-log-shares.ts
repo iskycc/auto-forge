@@ -189,6 +189,7 @@ export class AttemptLogShareService {
       requestedBy,
       logText: log.text,
       ...(log.offline ? { logAvailability: "offline" as const } : {}),
+      ...(log.retainedLogAttemptId ? { retainedLogAttemptId: log.retainedLogAttemptId } : {}),
       ...(log.truncated ? { logTruncated: true } : {}),
       rounds: visibleAttempts.map(
         ({ attempt: candidate, outcome: candidateOutcome, kind: candidateKind, requestedBy }) => ({
@@ -209,9 +210,12 @@ export class AttemptLogShareService {
   }
 
   /** 复用执行控制仓储的分页读取；每条流有界读取，合并后再按 UTF-8 边界截断。 */
-  private async readAttemptLogText(
-    attemptId: string,
-  ): Promise<{ text: string; truncated: boolean; offline?: boolean }> {
+  private async readAttemptLogText(attemptId: string): Promise<{
+    text: string;
+    truncated: boolean;
+    offline?: boolean;
+    retainedLogAttemptId?: string;
+  }> {
     try {
       return await this.readAvailableLogText(attemptId);
     } catch (cause) {
@@ -222,10 +226,11 @@ export class AttemptLogShareService {
   }
   private async readAvailableLogText(
     attemptId: string,
-  ): Promise<{ text: string; truncated: boolean }> {
+  ): Promise<{ text: string; truncated: boolean; retainedLogAttemptId?: string }> {
     const chunks: Array<{ stream: string; sequence: number; content: string; recordedAt: string }> =
       [];
     let truncated = false;
+    let retainedLogAttemptId: string | undefined;
     for (const stream of ["stdout", "stderr"] as const) {
       let afterSequence = -1;
       let streamBytes = 0;
@@ -236,6 +241,7 @@ export class AttemptLogShareService {
           afterSequence,
           limit: LOG_PAGE_LIMIT,
         });
+        retainedLogAttemptId ??= page.retainedLogAttemptId;
         chunks.push(...page.items);
         streamBytes += page.items.reduce(
           (total, chunk) => total + utf8ByteLength(chunk.content),
@@ -261,7 +267,11 @@ export class AttemptLogShareService {
     });
     const joined = chunks.map((chunk) => chunk.content).join("");
     const bounded = truncateUtf8(joined, SHARED_LOG_MAX_BYTES);
-    return { text: bounded.text, truncated: truncated || bounded.truncated };
+    return {
+      text: bounded.text,
+      truncated: truncated || bounded.truncated,
+      ...(retainedLogAttemptId ? { retainedLogAttemptId } : {}),
+    };
   }
 }
 

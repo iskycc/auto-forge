@@ -214,6 +214,20 @@ export function SharedAttemptLogLayout({
               description="管理员已确认下载并移除平台归档副本，请使用已下载的归档包查看日志。执行结果和轮次记录仍然保留。"
             />
           ) : null}
+          {view.retainedLogAttemptId && view.logAvailability !== "offline" ? (
+            <Alert
+              type="info"
+              showIcon
+              className="m-4 shrink-0"
+              title="该轮次存在已清理的过期日志"
+              description="页面显示仍在线的内容。可打开同批次为该用例保留的执行轮次。"
+              action={
+                <LinkButton href={attemptHistoryHref(historyHref, view.retainedLogAttemptId)}>
+                  查看保留日志
+                </LinkButton>
+              }
+            />
+          ) : null}
           {live?.error ? (
             <Alert
               type="warning"

@@ -2,6 +2,7 @@ import {
   AI_AGENT_TARGET_CHOICE_LIMIT,
   createWorkbenchRunBatchInputSchema,
   type AiAgentAction,
+  type AiAgentCaseRequest,
   type AiAgentResult,
   type AiAgentToolCall,
 } from "@autoforge/contracts";
@@ -36,6 +37,7 @@ import {
   type AiAgentComparisonReads,
 } from "./ai-agent-batch-comparison";
 import { readAiAgentCaseHistory, type AiAgentCaseReads } from "./ai-agent-case-history";
+import { planAiAgentCase } from "./ai-agent-case-execution";
 import { aiAgentBatchPassRate, aiAgentQueryReply } from "./ai-agent-query-result";
 import type { AiAgentRunnerReads } from "./ai-agent-runner-queries";
 import { readAiAgentSystemStatus, type AiAgentSystemReads } from "./ai-agent-system-status";
@@ -52,6 +54,11 @@ import { securityAuditDetails } from "./security-audit";
 type AgentPermission = AiAgentResult["access"][number]["permission"];
 type Selection = { project: string | null; version: string | null };
 type ExecutionAction = Extract<AiAgentAction, { action: "start" | "pause" | "resume" | "stop" }>;
+type StartCaseAction = Extract<AiAgentAction, { action: "start_case" }>;
+type ExecutionPlanCall = Exclude<
+  AiAgentToolCall,
+  { name: "resolve_case" | "choose_execution_target" }
+>;
 type ScheduleReportAction = Extract<AiAgentAction, { action: "schedule_report" }>;
 type ReportAction = AiAgentDeferredReport["action"];
 const listLimit = 15;
@@ -84,7 +91,7 @@ export class AiAgentOperations {
           | "runnerCapacity"
         >;
         batches: Pick<RunBatchRepository, "getMetadata" | "getSummary">;
-        scheduling: Pick<RunBatchSchedulingService, "create">;
+        scheduling: Pick<RunBatchSchedulingService, "create" | "createVersionCaseExecution">;
         control: Pick<RunBatchControlService, "changeBatchScheduling" | "terminateBatch">;
         identities: Pick<IdentityAccessRepository, "appendAudit">;
         clock: Clock;
@@ -97,7 +104,7 @@ export class AiAgentOperations {
 
   async plan(
     actor: AuthenticatedIdentity,
-    call: AiAgentToolCall,
+    call: ExecutionPlanCall,
     timeZone: string,
   ): Promise<AiAgentTransition> {
     switch (call.name) {
@@ -153,10 +160,19 @@ export class AiAgentOperations {
             missing_report_time: "请指定汇报的时间或间隔，例如明早七点半或每隔三十分钟。",
             multiple_actions: "请将这些操作分别发送，每条请求执行一项操作。",
             unsupported:
-              "助手支持查项目、任务并发、批次、用例执行历史、节点资源、异常对比与运行概况，也可发起、暂停、继续、停止和定时汇报执行。",
+              "助手支持查项目、用例、任务并发、批次、用例执行历史、节点资源、异常对比与运行概况，也可发起单用例或任务执行、暂停、继续、停止和定时汇报执行。",
           }[call.args.reason],
         );
     }
+  }
+
+  planCase(
+    actor: AuthenticatedIdentity,
+    input: AiAgentCaseRequest,
+    content: string,
+    previous?: AiAgentCaseRequest,
+  ) {
+    return planAiAgentCase(this.dependencies, actor, input, content, previous);
   }
 
   choose(
@@ -182,7 +198,8 @@ export class AiAgentOperations {
     if (action.action === "report_progress") return this.reportProgress(work, action);
     if (action.action === "compare_batches")
       return readAiAgentComparison(this.dependencies, actor, action, this.dependencies.timeZone());
-    if (action.action === "start") return this.start(work, actor, action);
+    if (action.action === "start" || action.action === "start_case")
+      return this.start(work, actor, action);
     const batch = await this.dependencies.batches.getMetadata(action.targetId, [action.projectId]);
     if (!batch) throw new DomainError("RUN_BATCH_NOT_FOUND", "指定的执行批次不存在。");
     if (action.action === "stop") {
@@ -499,33 +516,59 @@ export class AiAgentOperations {
     );
   }
 
-  private async start(work: AiAgentWork, actor: AuthenticatedIdentity, action: ExecutionAction) {
+  private async start(
+    work: AiAgentWork,
+    actor: AuthenticatedIdentity,
+    action: ExecutionAction | StartCaseAction,
+  ) {
     const { batches, scheduling } = this.dependencies;
+    const suiteId = action.action === "start_case" ? "single:" + action.targetId : action.targetId;
     const existing = await batches.getMetadata(work.id, [action.projectId]);
-    if (existing?.suiteId === action.targetId)
+    if (existing?.suiteId === suiteId)
       return this.acknowledgeExecution(existing, action, "已发起执行。");
+    const requestedBy = { username: actor.user.username, source: actor.user.source };
+    const audit = {
+      actorId: actor.user.id,
+      actorName: actor.user.displayName + " · " + actor.user.username,
+      requestId: work.id,
+      batchId: work.id,
+    };
     let created: RunBatch;
     try {
-      created = await scheduling.create(
-        {
-          suiteId: action.targetId,
-          ...(action.environmentAddresses
-            ? { environmentAddresses: action.environmentAddresses }
-            : {}),
-          ...(action.concurrency === undefined ? {} : { concurrency: action.concurrency }),
-        },
-        { username: actor.user.username, source: actor.user.source },
-        undefined,
-        {
-          actorId: actor.user.id,
-          actorName: `${actor.user.displayName} · ${actor.user.username}`,
-          requestId: work.id,
-          batchId: work.id,
-        },
-      );
+      if (action.action === "start_case") {
+        const target = action.ddt
+          ? { caseId: action.ddt.caseId }
+          : { caseDefinitionId: action.targetId };
+        created = await scheduling.createVersionCaseExecution(
+          action.projectId,
+          action.projectVersionId,
+          { ...target, environmentIp: action.environmentIp },
+          requestedBy,
+          {
+            testStageId: action.testStageId,
+            audit,
+            ...(action.ddt
+              ? { expectedDdtCase: { id: action.targetId, kind: action.ddt.kind } }
+              : {}),
+          },
+        );
+      } else {
+        created = await scheduling.create(
+          {
+            suiteId: action.targetId,
+            ...(action.environmentAddresses
+              ? { environmentAddresses: action.environmentAddresses }
+              : {}),
+            ...(action.concurrency === undefined ? {} : { concurrency: action.concurrency }),
+          },
+          requestedBy,
+          undefined,
+          audit,
+        );
+      }
     } catch (cause) {
       const replay = await batches.getMetadata(work.id, [action.projectId]);
-      if (replay?.suiteId === action.targetId)
+      if (replay?.suiteId === suiteId)
         return this.acknowledgeExecution(replay, action, "已发起执行。");
       throw cause;
     }
@@ -534,7 +577,7 @@ export class AiAgentOperations {
 
   private acknowledgeExecution(
     batch: Pick<RunBatch, "id" | "suiteName" | "sequenceNumber">,
-    action: ExecutionAction,
+    action: ExecutionAction | StartCaseAction,
     message: string,
   ): AiAgentTransition {
     return {
@@ -589,7 +632,7 @@ function actionPermission(action: AiAgentAction): AgentPermission {
     action.action === "compare_batches"
   )
     return "run.read";
-  return action.action === "start" ? "run.create" : "run.cancel";
+  return action.action === "start" || action.action === "start_case" ? "run.create" : "run.cancel";
 }
 
 function authorizedProjects(actor: AuthenticatedIdentity, permission: AgentPermission) {

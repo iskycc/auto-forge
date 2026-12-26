@@ -47,6 +47,14 @@ export type DiagnosticReadConfiguration =
   | { mode: "lite"; migrationsFolder: string; databasePath: string }
   | { mode: "full"; migrationsFolder: string; databaseUrl: string };
 
+export type PlatformMaintenanceOperation =
+  | "notifications"
+  | "retention"
+  | "log-archives"
+  | "orphan-logs"
+  | "expired-logs"
+  | "temporary-objects";
+
 export type WorkTask =
   | { kind: "cancel-run"; input: unknown }
   | { kind: "read-ddt-cases"; input: unknown }
@@ -80,7 +88,7 @@ export type WorkTask =
   | { kind: "background-job"; job: unknown }
   | {
       kind: "platform-maintenance";
-      operation: "notifications" | "retention" | "log-archives" | "orphan-logs";
+      operation: PlatformMaintenanceOperation;
     }
   | { kind: "reconcile-attempts"; input: unknown }
   | { kind: "schedule-batch"; batchId: string }

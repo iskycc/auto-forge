@@ -155,6 +155,7 @@ export interface AiAgentRepository {
     },
   ): Promise<AiAgentRequest | null>;
   get(id: string): Promise<AiAgentRequest | null>;
+  resultForActor(id: string, actorId: string): Promise<Pick<AiAgentRequest, "result"> | null>;
   readyHttpReplies(ids: readonly string[]): Promise<AiAgentHttpReply[]>;
   completeHttpReply(id: string, now: string): Promise<boolean>;
   listHistory(input: {
@@ -203,6 +204,7 @@ export interface AiAgentRepository {
   cases(
     input: AiAgentScope & {
       stage: string | null;
+      activeScopeOnly?: boolean;
       target: { className: string } | { caseId: string; caseKind: "standard" | "journey" | null };
     },
   ): Promise<AiAgentCase[]>;

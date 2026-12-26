@@ -50,6 +50,7 @@ import {
   PostgresLogArchiveRepository,
   createNodeLogTransport,
   PostgresCaseCatalogRepository,
+  PostgresDdtRepository,
   PostgresCaseSuiteRepository,
   PostgresProjectStructureRepository,
   PostgresReadModelSnapshotRepository,
@@ -156,6 +157,7 @@ const batchRepository = new PostgresRunBatchRepository(
 );
 const suiteRepository = new PostgresCaseSuiteRepository(database);
 const catalog = new PostgresCaseCatalogRepository(database);
+const identities = new PostgresIdentityAccessRepository(database);
 const batches = new RunBatchSchedulingService(
   batchRepository,
   suiteRepository,
@@ -169,7 +171,7 @@ const batches = new RunBatchSchedulingService(
     maximumLoadPerCpu: config.scheduling.maximumLoadPerCpu,
   },
   config.scheduling.metricsMaximumAgeSeconds,
-  { catalog, objectStore },
+  { catalog, objectStore, projects: identities, ddt: new PostgresDdtRepository(database) },
   config.scheduling.projectMaximumConcurrency,
   config.scheduling.priorityAgingIntervalMinutes,
   new PostgresProjectStructureRepository(database),
@@ -196,7 +198,6 @@ if (nodeLogs) await nodeLogs.initialize(join(config.dataDirectory, "attempt-logs
 if (config.logServer)
   await logRegistry.initializeDaily(config.logServer, ids.next(), clock.now().toISOString());
 const attemptLogs = new PostgresRoutedAttemptLogStore(logRegistry, nodeLogs ?? localAttemptLogs);
-const identities = new PostgresIdentityAccessRepository(database);
 const platformOperationsRepository = new PostgresPlatformOperationsRepository(
   database,
   attemptLogs,
@@ -481,6 +482,12 @@ const loops = Promise.all([
   }),
   runPeriodic(shutdown.signal, 60_000, "logs.cleanupOrphans", async () => {
     if (canRefresh()) await backgroundPool.runPlatformMaintenance("orphan-logs");
+  }),
+  runPeriodic(shutdown.signal, 3_000, "logs.cleanupExpired", async () => {
+    if (canRefresh()) await backgroundPool.runPlatformMaintenance("expired-logs");
+  }),
+  runPeriodic(shutdown.signal, 30_000, "storage.cleanupTemporaryObjects", async () => {
+    if (canRefresh()) await backgroundPool.runPlatformMaintenance("temporary-objects");
   }),
   runWithTransientRecovery(shutdown.signal, () => dispatchWorker.run(shutdown.signal), logger, {
     operationName: "dispatch consumer",

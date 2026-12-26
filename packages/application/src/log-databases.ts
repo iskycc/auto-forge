@@ -4,11 +4,13 @@ import type {
   RegisterLogDatabaseInput,
   RegisterDailyLogServerInput,
   PostgresStorageCapacity,
+  LogExpiryCleanup,
 } from "@autoforge/contracts";
 import {
   registerLogDatabaseSchema,
   registerDailyLogServerSchema,
   selectLogDatabaseSchema,
+  logExpiryCutoff,
 } from "@autoforge/contracts";
 import type { Clock, IdGenerator } from "./ports";
 import { DomainError } from "@autoforge/domain";
@@ -31,6 +33,16 @@ export interface LogDatabaseRepository {
   storageCapacity?(id: string, now: Date): Promise<PostgresStorageCapacity>;
 }
 
+export interface LogExpiryCleanupRepository {
+  current(databaseId: string): Promise<LogExpiryCleanup | null>;
+  request(input: {
+    id: string;
+    databaseId: string;
+    cutoffAt: string;
+    now: string;
+  }): Promise<LogExpiryCleanup>;
+}
+
 export class LogDatabaseService {
   private readonly capacities = new Map<
     string,
@@ -43,6 +55,7 @@ export class LogDatabaseService {
     private readonly repository: LogDatabaseRepository,
     private readonly clock: Clock,
     private readonly ids: IdGenerator,
+    private readonly expiryCleanup?: LogExpiryCleanupRepository,
   ) {
     this.monitoring = new LogDatabaseMonitoringService(
       {
@@ -60,6 +73,26 @@ export class LogDatabaseService {
 
   list(cursor?: string) {
     return this.repository.list(cursor);
+  }
+
+  currentExpiryCleanup(databaseId: string) {
+    return this.expiryCleanupRepository().current(databaseId);
+  }
+
+  requestExpiryCleanup(databaseId: string) {
+    const now = this.clock.now();
+    return this.expiryCleanupRepository().request({
+      id: this.ids.next(),
+      databaseId,
+      cutoffAt: logExpiryCutoff(now),
+      now: now.toISOString(),
+    });
+  }
+
+  private expiryCleanupRepository(): LogExpiryCleanupRepository {
+    if (!this.expiryCleanup)
+      throw new DomainError("LOG_DATABASE_UNSUPPORTED", "当前日志存储没有独立日志库清理入口。");
+    return this.expiryCleanup;
   }
   register(input: RegisterDailyLogServerInput) {
     return this.repository.registerDaily(

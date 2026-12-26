@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { JarObjectStorePort, LogIngestionPort } from "@autoforge/application";
 import {
+  LOG_INGESTION_MAXIMUM_MESSAGE_AGE_MS,
+  LOG_INGESTION_STAGING_PREFIX,
   logIngestionMessageSchema,
   logIngestionPayloadSchema,
   logIngestionReceiptSchema,
@@ -21,15 +23,12 @@ import {
   type Subscription,
 } from "nats";
 
-const STAGING_PREFIX = "log-ingestion/v1/";
 const MAXIMUM_STAGED_BYTES = 4 * 1024 * 1024;
 const MAXIMUM_PENDING_UPLOADS = 256;
 const MAXIMUM_PENDING_BYTES = 64 * 1024 * 1024;
 const MAXIMUM_DELIVERIES = 8;
 // Return a retryable response before the Agent's five-second live-upload wait.
 const CONFIRMATION_TIMEOUT_MS = 4_000;
-const MAXIMUM_MESSAGE_AGE_MS = 5 * 60_000;
-const STAGING_RETENTION_MS = 15 * 60_000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 type Watermarks = { stdout: number; stderr: number; agent: number };
@@ -51,7 +50,6 @@ export class JetStreamLogIngestion implements LogIngestionPort {
   private readonly instanceId = randomUUID();
   private readonly subscription: Subscription;
   private readonly consumption: Promise<void>;
-  private readonly collection: Promise<void>;
   private uploadsInProgress = 0;
   private pendingBytes = 0;
 
@@ -81,7 +79,6 @@ export class JetStreamLogIngestion implements LogIngestionPort {
       },
     );
     this.consumption = this.consume();
-    this.collection = this.collectAbandonedObjects();
   }
 
   static async create(options: LogIngestionOptions) {
@@ -98,7 +95,7 @@ export class JetStreamLogIngestion implements LogIngestionPort {
     const subject = `autoforge.logs.v1.ingest.${namespace}`;
     const streamLimits = {
       max_bytes: 64 * 1024 * 1024,
-      max_age: nanos(MAXIMUM_MESSAGE_AGE_MS),
+      max_age: nanos(LOG_INGESTION_MAXIMUM_MESSAGE_AGE_MS),
       max_msg_size: 4_096,
       duplicate_window: nanos(60_000),
     };
@@ -199,7 +196,7 @@ export class JetStreamLogIngestion implements LogIngestionPort {
       stagedBytes = payload.byteLength;
       this.pendingBytes += stagedBytes;
       const sha256 = createHash("sha256").update(payload).digest("hex");
-      const objectKey = `${STAGING_PREFIX}${messageId}.json`;
+      const objectKey = `${LOG_INGESTION_STAGING_PREFIX}${messageId}.json`;
       await this.options.objects.putObject({
         objectKey,
         sha256,
@@ -369,31 +366,6 @@ export class JetStreamLogIngestion implements LogIngestionPort {
     this.options.connection.publish(subject, encoder.encode(JSON.stringify(receipt)));
   }
 
-  private async collectAbandonedObjects() {
-    let cursor: string | undefined;
-    while (!this.shutdown.signal.aborted) {
-      try {
-        await delay(30_000, undefined, { signal: this.shutdown.signal });
-        for (let page = 0; page < 10 && !this.shutdown.signal.aborted; page++) {
-          const objects = await this.options.objects.list({
-            prefix: STAGING_PREFIX,
-            limit: 200,
-            ...(cursor ? { cursor } : {}),
-          });
-          for (const object of objects.items) {
-            if (Date.parse(object.lastModified) < Date.now() - STAGING_RETENTION_MS)
-              await this.options.objects.delete(object.objectKey);
-          }
-          cursor = objects.nextCursor;
-          if (!cursor) break;
-        }
-      } catch (cause) {
-        if (this.shutdown.signal.aborted) break;
-        this.options.reportError(new Error("Log staging cleanup deferred.", { cause }));
-      }
-    }
-  }
-
   async close() {
     this.shutdown.abort();
     for (const [messageId, request] of this.pending)
@@ -403,7 +375,7 @@ export class JetStreamLogIngestion implements LogIngestionPort {
         status: "rejected",
         code: "PLATFORM_LOG_BUSY",
       });
-    await Promise.all([this.consumption, this.collection]);
+    await this.consumption;
     this.subscription.unsubscribe();
   }
 }

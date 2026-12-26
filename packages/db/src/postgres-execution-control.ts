@@ -640,8 +640,12 @@ export class PostgresExecutionControlRepository implements ExecutionControlRepos
     input: Parameters<ExecutionControlRepository["listLogChunks"]>[0],
   ): ReturnType<ExecutionControlRepository["listLogChunks"]> {
     await this.handle.ready;
-    const attempt = await this.handle.pool.query<{ result_code: string | null }>(
-      "SELECT result_code FROM run_attempts WHERE id = $1",
+    const attempt = await this.handle.pool.query<{
+      result_code: string | null;
+      retained_attempt_id: string | null;
+    }>(
+      `SELECT a.result_code,e.retained_attempt_id FROM run_attempts a
+       LEFT JOIN attempt_log_expirations e ON e.attempt_id=a.id WHERE a.id=$1`,
       [input.attemptId],
     );
     if (!attempt.rows[0]) {
@@ -660,6 +664,9 @@ export class PostgresExecutionControlRepository implements ExecutionControlRepos
     });
     return {
       items: page.items,
+      ...(attempt.rows[0].retained_attempt_id
+        ? { retainedLogAttemptId: attempt.rows[0].retained_attempt_id }
+        : {}),
       acknowledgedSequence: await this.attemptLogs.acknowledgedSequence(
         batchId,
         input.attemptId,

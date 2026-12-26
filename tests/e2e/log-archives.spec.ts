@@ -192,7 +192,10 @@ test("monthly log archive downloads an offline viewer and keeps public logs afte
   await page.goto("/settings/platform?section=archives");
   // Next's streamed legacy redirect can complete after the initial load event.
   // Interact only with the canonical page, whose dialog state will be retained.
-  await expect(page).toHaveURL(/\/logs\?section=archives$/, { timeout: 30_000 });
+  await expect(page).toHaveURL(
+    (url) => url.pathname === "/logs" && url.searchParams.get("section") === "archives",
+    { timeout: 30_000 },
+  );
   await page.getByRole("button", { name: /归档选项$/ }).click();
   const optionsDialog = page.getByRole("dialog", { name: "归档选项", exact: true });
   const projectScope = optionsDialog.getByLabel("项目范围", { exact: true });

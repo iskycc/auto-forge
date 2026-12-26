@@ -1,6 +1,17 @@
 import { z } from "zod";
 import { logChunkSchema } from "./execution";
 
+export const LOG_INGESTION_STAGING_PREFIX = "log-ingestion/v1/";
+export const LOG_INGESTION_MAXIMUM_MESSAGE_AGE_MS = 5 * 60_000;
+export const LOG_INGESTION_STAGING_RETENTION_MS = 15 * 60_000;
+
+export const temporaryObjectCleanupCursorSchema = z.strictObject({
+  key: z.string().default(""),
+  token: z.string().default(""),
+  continuationKey: z.string().optional(),
+});
+export type TemporaryObjectCursor = z.infer<typeof temporaryObjectCleanupCursorSchema>;
+
 export const logIngestionPayloadSchema = z.object({
   schemaVersion: z.literal(1),
   batchId: z.string().min(1).max(128),

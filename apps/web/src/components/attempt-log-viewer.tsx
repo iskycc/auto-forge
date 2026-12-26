@@ -111,18 +111,19 @@ export function AttemptLogViewer({
   const [logs, setLogs] = useState<AttemptLogPage["items"]>([]);
   const [nextSequence, setNextSequence] = useState<number | undefined>();
   const [logsTruncated, setLogsTruncated] = useState(false);
+  const [retainedLogAttemptId, setRetainedLogAttemptId] = useState<string>();
   const [loading, setLoading] = useState(false);
   const [liveLogs, setLiveLogs] = useState(false);
   const [error, setError] = useState("");
   const pendingLogReads = useRef(new Set<AbortController>());
-  const [activeAttempt, setActiveAttempt] = useState<LiveLogAttempt>({
+  const [activeAttempt, setActiveAttempt] = useState<LiveLogAttempt & { retained?: true }>({
     id: attemptId,
     status: attemptStatus,
   });
-  const viewingManualRerun = activeAttempt.id !== attemptId;
-  const attemptTerminal = isTerminalAttemptStatus(
-    viewingManualRerun ? activeAttempt.status : attemptStatus,
-  );
+  const viewingManualRerun = activeAttempt.id !== attemptId && !activeAttempt.retained;
+  const attemptTerminal =
+    Boolean(activeAttempt.retained) ||
+    isTerminalAttemptStatus(viewingManualRerun ? activeAttempt.status : attemptStatus);
 
   const loadLogs = useCallback(
     async (
@@ -162,6 +163,7 @@ export function AttemptLogViewer({
         setLogs((current) => mergeLogChunks(current, logPage.items));
         setNextSequence(logPage.nextSequence);
         setLogsTruncated(logPage.truncated);
+        setRetainedLogAttemptId(logPage.retainedLogAttemptId);
       } catch (loadError) {
         if (controller.signal.aborted) return;
         setError(loadError instanceof Error ? loadError.message : "读取日志失败。");
@@ -180,6 +182,7 @@ export function AttemptLogViewer({
       setLogs([]);
       setNextSequence(undefined);
       setLogsTruncated(false);
+      setRetainedLogAttemptId(undefined);
       void loadLogs(stream, activeQuery, activeTimeRange, -1);
     }, 0);
     return () => {
@@ -397,7 +400,7 @@ export function AttemptLogViewer({
         >
           {darkLogs ? "浅色日志" : "深色日志"}
         </Button>
-        {viewingManualRerun ? (
+        {activeAttempt.id !== attemptId ? (
           <Button
             className={cn(
               "button button-secondary compact-button",
@@ -411,13 +414,35 @@ export function AttemptLogViewer({
             返回原日志
           </Button>
         ) : null}
-        {canRetryRuns && attemptTerminal && !viewingManualRerun ? (
+        {canRetryRuns && attemptTerminal && activeAttempt.id === attemptId ? (
           <AttemptRerunAction attemptId={attemptId} compact onOpenLiveLogs={setActiveAttempt} />
         ) : null}
       </div>
       {error ? (
         <Notice tone="error" className={cn("form-error", uiPatterns["form-error"])}>
           {error}
+        </Notice>
+      ) : null}
+      {retainedLogAttemptId ? (
+        <Notice tone="info" role="status">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>该轮次存在已清理的过期日志，当前显示仍在线的内容。</span>
+            {logEndpoint ? null : (
+              <Button
+                type="button"
+                size="compact"
+                onClick={() =>
+                  setActiveAttempt({
+                    id: retainedLogAttemptId,
+                    status: attemptStatus,
+                    retained: true,
+                  })
+                }
+              >
+                查看保留日志
+              </Button>
+            )}
+          </div>
         </Notice>
       ) : null}
       <p
@@ -436,7 +461,7 @@ export function AttemptLogViewer({
           日志已达到保留上限，后续内容被明确截断。
         </Notice>
       ) : null}
-      {sequenceGaps.length > 0 ? (
+      {sequenceGaps.length > 0 && !retainedLogAttemptId ? (
         <Notice
           tone="warning"
           className={cn("status-warning", attemptLogViewerStyles["status-warning"])}

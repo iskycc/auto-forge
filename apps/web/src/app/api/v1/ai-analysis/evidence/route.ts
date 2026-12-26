@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { aiEvidenceManifestSchema } from "@autoforge/contracts";
 import { DomainError } from "@autoforge/domain";
 import { authenticateRequest } from "@/lib/auth";
 import { getPlatformServices } from "@/lib/services";
@@ -10,15 +11,6 @@ const query = z.object({
   itemId: z.string().min(1).max(300),
   partId: z.string().min(1).max(128).optional(),
   after: z.coerce.number().int().nonnegative().default(0),
-});
-const manifestSchema = z.object({
-  version: z.literal(1),
-  attemptId: z.string(),
-  executionRunId: z.string(),
-  limitations: z.array(z.string()),
-  parts: z.array(
-    z.object({ id: z.string(), objectKey: z.string(), sizeBytes: z.number().int().nonnegative() }),
-  ),
 });
 export async function GET(request: Request) {
   try {
@@ -36,7 +28,7 @@ export async function GET(request: Request) {
       input.itemId,
     );
     if (!reference) throw new DomainError("AI_EVIDENCE_NOT_FOUND", "证据尚未准备完成或已清理。");
-    const manifest = manifestSchema.parse(
+    const manifest = aiEvidenceManifestSchema.parse(
       JSON.parse(Buffer.from(await services.objectStore.read(reference)).toString("utf8")),
     );
     if (input.partId) {

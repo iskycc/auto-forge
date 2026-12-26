@@ -6,6 +6,8 @@ import { createServer } from "node:http";
 import { PlatformConfigurationStore } from "@autoforge/platform-config";
 import { createPostgresDatabase, PostgresLogDatabaseRepository } from "@autoforge/db/postgres";
 import { AesGcmSecretCipher } from "../../apps/web/src/lib/secret-cipher-core";
+import { createAttemptLogStore } from "../../packages/db/src/attempt-log-store";
+import { PostgresRoutedAttemptLogStore } from "../../packages/db/src/postgres-routed-attempt-logs";
 import { browserJson, ensureAdministrator } from "./support/session";
 import {
   expectPageFitsViewport,
@@ -26,10 +28,15 @@ test("log database settings isolate Full payloads, switch live and preserve hist
     process.env.AUTOFORGE_E2E_PLATFORM_CONFIG_DIR ?? process.env.AUTOFORGE_E2E_DATA_DIR;
   if (!dataDirectory) throw new Error("E2E platform directory is required.");
   const configuration = new PlatformConfigurationStore(dataDirectory).read();
-  await page.goto("/settings/platform?section=logs");
+  await page.goto("/logs?section=databases");
   if (configuration.mode === "lite") {
     await expect(page.getByRole("link", { name: "日志数据库", exact: true })).toHaveCount(0);
     expect((await page.request.get("/api/v1/settings/log-databases")).status()).toBe(400);
+    expect(
+      (
+        await page.request.get(`/api/v1/settings/log-databases/${randomUUID()}/expiry-cleanup`)
+      ).status(),
+    ).toBe(400);
     return;
   }
   if (!configuration.full) throw new Error("Full connection configuration is missing.");
@@ -96,6 +103,7 @@ test("log database settings isolate Full payloads, switch live and preserve hist
       [attemptId, runnerId, now],
     );
     const assignmentId = randomUUID();
+    const leaseId = randomUUID();
     const leaseToken = randomBytes(32).toString("hex");
     const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
     await database.pool.query(
@@ -104,14 +112,14 @@ test("log database settings isolate Full payloads, switch live and preserve hist
     );
     await database.pool.query(
       "INSERT INTO assignment_leases(id,assignment_id,runner_id,token_hash,token_encrypted,status,expires_at,renewed_at,created_at) VALUES($1,$2,$3,$4,'fixture','active',$5,$6,$6)",
-      [randomUUID(), assignmentId, runnerId, digest(leaseToken), expiresAt, now],
+      [leaseId, assignmentId, runnerId, digest(leaseToken), expiresAt, now],
     );
     await upload({ attemptId, leaseToken }, 0, message);
     await database.pool.query(
       "INSERT INTO public_attempt_access(attempt_id,created_by,created_at) VALUES($1,'log-e2e',$2)",
       [attemptId, now],
     );
-    return { batchId, attemptId, leaseToken };
+    return { batchId, attemptId, leaseId, leaseToken };
   }
   async function upload(
     target: { attemptId: string; leaseToken: string },
@@ -132,6 +140,51 @@ test("log database settings isolate Full payloads, switch live and preserve hist
       ((await response.json()) as { acknowledgedSequence: { stdout: number } }).acknowledgedSequence
         .stdout,
     ).toBe(sequence);
+  }
+  async function seedHistoricalRounds() {
+    const batchId = randomUUID();
+    const runId = randomUUID();
+    const oldAttempt = randomUUID();
+    const retainedAttempt = randomUUID();
+    const earlier = "2020-08-14T15:59:00.000Z";
+    const later = "2020-08-14T16:01:00.000Z";
+    batches.push(batchId);
+    await database.pool.query(
+      `INSERT INTO run_batches(id,suite_id,suite_name,suite_version,status,retry_limit,total_runs,environment_json,created_at,updated_at)
+       VALUES($1,'log-e2e','过期日志验收',1,'running',1,1,'[]',$2,$3)`,
+      [batchId, earlier, later],
+    );
+    await database.pool.query(
+      `INSERT INTO execution_runs(id,batch_id,case_definition_id,case_version,display_name,class_name,status,attempt_count,created_at,updated_at)
+       VALUES($1,$2,$1,1,'历史中文用例','example.HistoricalCase','failed',2,$3,$4)`,
+      [runId, batchId, earlier, later],
+    );
+    const logs = new PostgresRoutedAttemptLogStore(registry, createAttemptLogStore(dataDirectory!));
+    for (const { id, round, timestamp, content } of [
+      { id: oldAttempt, round: 1, timestamp: earlier, content: "旧轮次的日志正文已确认可以清理" },
+      { id: retainedAttempt, round: 2, timestamp: later, content: "最后完成的轮次保留了中文日志" },
+    ]) {
+      await database.pool.query(
+        `INSERT INTO run_attempts(id,execution_run_id,runner_id,attempt_number,execution_round,status,outcome,scheduling_score,created_at,started_at,finished_at)
+         VALUES($1,$2,$3,$4,$4,'failed','failed',1,$5,$5,$5)`,
+        [id, runId, runnerId, round, timestamp],
+      );
+      await logs.appendChunks({
+        batchId,
+        attemptId: id,
+        receivedAt: timestamp,
+        chunks: [{ stream: "stdout", sequence: 0, content, recordedAt: timestamp }],
+      });
+    }
+    await database.pool.query(
+      "INSERT INTO public_attempt_access(attempt_id,created_by,created_at) VALUES($1,'log-e2e',$2)",
+      [oldAttempt, earlier],
+    );
+    await database.pool.query("UPDATE run_batches SET status='failed',updated_at=$2 WHERE id=$1", [
+      batchId,
+      later,
+    ]);
+    return { batchId, oldAttempt, retainedAttempt };
   }
   try {
     if (urls.length !== 2) throw new Error("E2E requires two isolated log database URLs.");
@@ -183,6 +236,8 @@ test("log database settings isolate Full payloads, switch live and preserve hist
       [runnerId, digest(runnerCredential), new Date().toISOString()],
     );
     const first = await seedBatch("原始日志库：中文 CaseId 正常，切换后仍可读取。");
+    const historical = await seedHistoricalRounds();
+    const { oldAttempt, retainedAttempt } = historical;
     await choose(ids[1]!);
     const second = await seedBatch("新的日志库：新批次写入成功。");
     await upload(first, 1, "切换后持续写入原日志库。");
@@ -194,6 +249,7 @@ test("log database settings isolate Full payloads, switch live and preserve hist
       new Map([
         [first.batchId, ids[0]],
         [second.batchId, ids[1]],
+        [historical.batchId, ids[0]],
       ]),
     );
     for (const { attemptId } of [first, second]) {
@@ -211,7 +267,7 @@ test("log database settings isolate Full payloads, switch live and preserve hist
         ]);
       for (const width of [1024, 1536]) {
         await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
-        await page.goto("/settings/platform?section=logs");
+        await page.goto("/logs?section=databases");
         await expect(page.getByRole("main")).toContainText(labels[1]!);
         await waitForUiTransitions(page);
         await expectPageFitsViewport(page);
@@ -229,7 +285,89 @@ test("log database settings isolate Full payloads, switch live and preserve hist
           .getByRole("dialog", { name: "添加日志服务器", exact: true })
           .getByRole("button", { name: "取消", exact: true })
           .click();
+        await firstCard.getByRole("button", { name: "清理过期日志", exact: true }).click();
+        const cleanup = page.getByRole("dialog", { name: "清理过期日志", exact: true });
+        await expect(cleanup.getByRole("button", { name: "确认清理", exact: true })).toBeEnabled();
+        await waitForUiTransitions(page);
+        await expectPageFitsViewport(page);
+        await page.screenshot({ path: testInfo.outputPath(`log-expiry-${theme}-${width}.png`) });
+        if (theme === "light" && width === 1536) {
+          const owner = `archive-e2e:${namespace}`;
+          const archiveLease = await database.pool.query(
+            "UPDATE log_archive_worker_lock SET owner=$1,lease_expires_at=$2 WHERE id=1 AND owner IS NULL",
+            [owner, new Date(Date.now() + 180_000).toISOString()],
+          );
+          expect(archiveLease.rowCount).toBe(1);
+          try {
+            const response = page.waitForResponse(
+              (response) =>
+                response.request().method() === "POST" &&
+                response.url().endsWith("/expiry-cleanup"),
+            );
+            await cleanup.getByRole("button", { name: "确认清理", exact: true }).click();
+            expect((await response).status()).toBe(202);
+            await expect(cleanup.getByRole("status", { name: "日志清理进度" })).toContainText(
+              "等待清理",
+            );
+            const renew = await page.request.post(
+              `/api/v1/runner-agents/${runnerId}/leases/${first.leaseId}/renew`,
+              {
+                headers: { authorization: `Bearer ${runnerCredential}` },
+                data: {
+                  schemaVersion: 1,
+                  requestId: randomUUID(),
+                  leaseToken: first.leaseToken,
+                  leaseVersion: 1,
+                },
+              },
+            );
+            expect(renew.status(), await renew.text()).toBe(200);
+            expect(await renew.json()).toMatchObject({ instruction: "continue", leaseVersion: 2 });
+            await upload(first, 2, "清理排队时，原日志库继续接收在线日志。");
+            await upload(second, 1, "清理排队时，备用日志库也继续接收在线日志。");
+          } finally {
+            await database.pool.query(
+              "UPDATE log_archive_worker_lock SET owner=NULL,lease_expires_at=NULL WHERE id=1 AND owner=$1",
+              [owner],
+            );
+          }
+          await upload(first, 3, "清理与日志上传可以并行。");
+          await expect(cleanup.getByRole("status", { name: "日志清理进度" })).toContainText(
+            "清理完成",
+            { timeout: 45_000 },
+          );
+        }
+        await cleanup
+          .locator(".ant-modal-footer")
+          .getByRole("button", { name: "关闭", exact: true })
+          .click();
       }
+    }
+    const visitor = await page.context().browser()!.newPage();
+    try {
+      const denied = await visitor.request.get(
+        new URL(`/api/v1/settings/log-databases/${ids[0]}/expiry-cleanup`, page.url()).href,
+      );
+      expect(denied.status()).toBe(401);
+      await visitor.setViewportSize({ width: 1024, height: 768 });
+      await visitor.goto(new URL(`/CaseLog?ExecutionId=${oldAttempt}`, page.url()).href);
+      await expect(visitor.getByText("该轮次存在已清理的过期日志", { exact: true })).toBeVisible();
+      await expect(visitor.getByRole("main")).not.toContainText("旧轮次的日志正文已确认可以清理");
+      for (const width of [1024, 1536]) {
+        await visitor.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+        await waitForUiTransitions(visitor);
+        await expectPageFitsViewport(visitor);
+        await visitor.screenshot({ path: testInfo.outputPath(`retained-log-link-${width}.png`) });
+      }
+      await visitor.getByRole("link", { name: "查看保留日志", exact: true }).click();
+      await expect(visitor).toHaveURL(new RegExp(retainedAttempt));
+      await expect(visitor.getByRole("main")).toContainText("最后完成的轮次保留了中文日志");
+      await visitor.goto(new URL(`/CaseLog?ExecutionId=${first.attemptId}`, page.url()).href);
+      await expect(visitor.getByRole("main")).toContainText("清理与日志上传可以并行");
+      await visitor.goto(new URL(`/CaseLog?ExecutionId=${second.attemptId}`, page.url()).href);
+      await expect(visitor.getByRole("main")).toContainText("备用日志库也继续接收在线日志");
+    } finally {
+      await visitor.close();
     }
   } finally {
     await registry.select(oldSetting.activeDatabaseId, (await registry.settings()).revision);

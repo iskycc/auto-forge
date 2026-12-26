@@ -25,6 +25,7 @@ import type {
 } from "@autoforge/contracts";
 import { Dialog } from "@/components/ui/dialog";
 import { LogDatabaseCapacity } from "./log-database-capacity";
+import { LogExpiryCleanupDialog } from "./log-expiry-cleanup-dialog";
 import { useToast } from "@/components/ui-feedback";
 import { readApiError } from "@/lib/client-api";
 
@@ -39,6 +40,7 @@ export function LogDatabases({
   const toast = useToast();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<LogDatabase>();
+  const [cleaning, setCleaning] = useState<LogDatabase>();
   const [pending, setPending] = useState<string>();
   const [error, setError] = useState("");
   const [monitoringRevision, setMonitoringRevision] = useState(0);
@@ -145,6 +147,9 @@ export function LogDatabases({
                 <Button disabled={Boolean(pending)} onClick={() => setEditing(database)}>
                   修改连接
                 </Button>
+                <Button disabled={Boolean(pending)} onClick={() => setCleaning(database)}>
+                  清理过期日志
+                </Button>
                 <Button
                   disabled={Boolean(pending)}
                   loading={pending === `check:${database.id}`}
@@ -202,6 +207,15 @@ export function LogDatabases({
             setMonitoringRevision((revision) => revision + 1);
             router.refresh();
             toast.success("日志库连接已更新，库标识和历史归属保持不变。");
+          }}
+        />
+      ) : null}
+      {cleaning ? (
+        <LogExpiryCleanupDialog
+          database={cleaning}
+          onClose={() => {
+            setCleaning(undefined);
+            router.refresh();
           }}
         />
       ) : null}

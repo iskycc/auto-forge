@@ -166,6 +166,14 @@ export class SqlAiAgentRepository implements AiAgentRepository {
     return row ? mapRequest(row) : null;
   }
 
+  async resultForActor(id: string, actorId: string) {
+    const [row] = await this.query(
+      sql("SELECT result_json FROM ai_agent_requests WHERE id=? AND actor_id=?", id, actorId),
+    );
+    if (!row) return null;
+    return { result: readResult(row.result_json) };
+  }
+
   async readyHttpReplies(ids: readonly string[]): Promise<AiAgentHttpReply[]> {
     if (!ids.length) return [];
     const rows = await this.query(
@@ -488,6 +496,7 @@ export class SqlAiAgentRepository implements AiAgentRepository {
     if (input.projectIds?.length === 0) return [];
     const filter = new Filters("NOT p.archived");
     filter.scopedTarget(input);
+    if (input.activeScopeOnly) filter.add("v.status='active' AND t.status='active'");
     if (input.stage)
       filter.add(
         "t.id=? OR t.normalized_name=?",
@@ -730,10 +739,7 @@ function mapRequest(row: Record<string, unknown>): AiAgentRequest {
       row.action_json === null
         ? null
         : aiAgentActionSchema.parse(JSON.parse(String(row.action_json))),
-    result:
-      row.result_json === null
-        ? null
-        : aiAgentResultSchema.parse(JSON.parse(String(row.result_json))),
+    result: readResult(row.result_json),
     batchId: nullableText(row.batch_id),
     modelFailures: Number(row.model_failures),
     callbackAttempts: Number(row.callback_attempts),
@@ -741,4 +747,8 @@ function mapRequest(row: Record<string, unknown>): AiAgentRequest {
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
+}
+
+function readResult(value: unknown) {
+  return value === null ? null : aiAgentResultSchema.parse(JSON.parse(String(value)));
 }

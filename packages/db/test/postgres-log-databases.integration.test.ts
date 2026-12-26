@@ -10,6 +10,9 @@ import { createPostgresDatabase, type PostgresDatabaseHandle } from "../src/post
 import { createAttemptLogStore } from "../src/attempt-log-store";
 import { PostgresLogDatabaseRepository } from "../src/postgres-log-databases";
 import { PostgresRoutedAttemptLogStore } from "../src/postgres-routed-attempt-logs";
+import { PostgresLogExpiryCleanup } from "../src/postgres-log-expiry-cleanup";
+import { PostgresExecutionControlRepository } from "../src/postgres-execution-control";
+import { logExpiryCutoff } from "@autoforge/contracts";
 
 const connectionString = process.env.AUTOFORGE_TEST_POSTGRES_URL;
 const now = "2026-10-27T00:00:00.000Z";
@@ -471,4 +474,76 @@ describe.skipIf(!connectionString)("independent PostgreSQL log database routing"
     ).toBe(0);
     expect((await logs.listChunks(read(retained))).items).toHaveLength(1);
   });
+
+  it("prunes a legacy database using the canonical binding and preserves older layouts and the untouched database", async () => {
+    const stop = new Date("2027-03-01T00:00:00.000Z");
+    const cleanup = new PostgresLogExpiryCleanup(registry, { now: () => stop });
+    const execution = new PostgresExecutionControlRepository(database, logs);
+    async function oldBatch() {
+      const initial = await batch();
+      const nextId = randomUUID();
+      await logs.appendChunks(append(initial));
+      // Older attempts may have returned a finished status without an outcome field.
+      await database.pool.query(
+        "UPDATE run_attempts SET status='failed',started_at=$2,finished_at=$2 WHERE id=$1",
+        [initial.attemptId, now],
+      );
+      await database.pool.query(
+        `INSERT INTO run_attempts(id,execution_run_id,runner_id,attempt_number,execution_round,status,scheduling_score,created_at,started_at,finished_at)
+        VALUES($1,$2,$3,2,2,'failed',1,$4,$4,$4)`,
+        [nextId, initial.attemptId, runnerId, now],
+      );
+      await logs.appendChunks(append({ ...initial, attemptId: nextId }, 0, "末轮旧格式日志"));
+      await database.pool.query("UPDATE run_batches SET status='failed' WHERE id=$1", [
+        initial.batchId,
+      ]);
+      return { ...initial, nextId };
+    }
+    await select(firstId);
+    const ready = await oldBatch();
+    const wrongBinding = await oldBatch();
+    await select(secondId);
+    const unselected = await oldBatch();
+    await database.pool.query("UPDATE run_batch_log_storage SET database_id=$2 WHERE batch_id=$1", [
+      wrongBinding.batchId,
+      secondId,
+    ]);
+    try {
+      await cleanup.request({
+        id: randomUUID(),
+        databaseId: firstId,
+        cutoffAt: logExpiryCutoff(stop),
+        now: stop.toISOString(),
+      });
+      for (
+        let page = 0;
+        page < 30 && (await cleanup.current(firstId))?.status !== "completed";
+        page++
+      )
+        await cleanup.run(new AbortController().signal, () => true);
+      expect(await cleanup.current(firstId)).toMatchObject({ status: "completed" });
+      expect(await execution.listLogChunks(read(ready))).toMatchObject({
+        items: [],
+        retainedLogAttemptId: ready.nextId,
+        acknowledgedSequence: 0,
+      });
+      expect(
+        (await logs.listChunks(read({ ...ready, attemptId: ready.nextId }))).items,
+      ).toMatchObject([{ content: "末轮旧格式日志" }]);
+      expect((await logs.batchStoreStats([ready.batchId])).get(ready.batchId)).toBe(
+        Buffer.byteLength("末轮旧格式日志"),
+      );
+      expect((await logs.listChunks(read(unselected))).items).toMatchObject([
+        { content: "中文日志\u0000🚀" },
+      ]);
+    } finally {
+      await database.pool.query(
+        "UPDATE run_batch_log_storage SET database_id=$2 WHERE batch_id=$1",
+        [wrongBinding.batchId, firstId],
+      );
+    }
+    const untouched = await execution.listLogChunks(read(wrongBinding));
+    expect(untouched.items).toMatchObject([{ content: "中文日志\u0000🚀" }]);
+    expect(untouched.retainedLogAttemptId).toBeUndefined();
+  }, 60000);
 });

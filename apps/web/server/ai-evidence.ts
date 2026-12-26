@@ -3,6 +3,7 @@ import {
   AiResourceDeferral,
   AiModelRequestError,
   AI_EVIDENCE_INPUT_POLICY,
+  aiEvidenceStoragePrefix,
   scopedStackSignature,
   stackRecallText,
   caseStackScope,
@@ -37,6 +38,7 @@ export class AiEvidenceStore {
     private readonly signatureKey: string,
     private readonly canWork: () => boolean = () => true,
     private readonly isBusy: (error: unknown) => boolean = () => false,
+    private readonly platformId?: string,
   ) {}
   async collect(
     work: AiWork,
@@ -57,7 +59,7 @@ export class AiEvidenceStore {
       limitations: [],
       signature: `unclassified:${work.id}`,
     };
-    const prefix = `ai-analysis/${work.projectId}/${work.jobId}/${work.executionRunId}`;
+    const prefix = `${aiEvidenceStoragePrefix(this.platformId)}${work.projectId}/${work.jobId}/${work.executionRunId}`;
     let remaining = configuration.maximumEvidenceMiB * 1048576;
     const stackTexts: string[] = [];
     const partCharacters = Math.max(

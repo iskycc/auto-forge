@@ -9,6 +9,7 @@ import {
   createSingleCaseRunInputSchema,
   createVersionCaseExecutionSchema,
   type CreateVersionCaseExecutionInput,
+  type VersionCaseExecutionScope,
   rerunFinalFailuresInputSchema,
   rerunCaseFromAttemptInputSchema,
   type RerunCaseFromAttemptInput,
@@ -440,7 +441,7 @@ export class RunBatchSchedulingService {
     projectVersionId: string,
     input: CreateVersionCaseExecutionInput,
     requestedBy: NonNullable<RunBatch["requestedBy"]>,
-    stageScope?: { testStageId: string },
+    stageScope?: VersionCaseExecutionScope,
   ): Promise<RunBatch> {
     const validated = createVersionCaseExecutionSchema.parse(input);
     if (validated.execution.projectId && validated.execution.projectId !== projectId) {
@@ -479,12 +480,19 @@ export class RunBatchSchedulingService {
               ...(isDdt ? [DDT_CASE_ID_CAPABILITY, DDT_INSIGHT_URL_CAPABILITY] : []),
             ]),
     };
+    const audit = stageScope?.audit
+      ? runBatchCreationAuditSchema.parse(stageScope.audit)
+      : undefined;
     if ("caseId" in target) {
-      return this.createSingleDdtCase(scope, target.caseId, execution, requestedBy);
+      return this.createSingleDdtCase(scope, target.caseId, execution, requestedBy, {
+        audit,
+        expectedDdtCase: stageScope?.expectedDdtCase,
+      });
     }
     return this.createSingleExecution(target.caseDefinitionId, execution, {
       executionScope: scope,
       requestedBy,
+      audit,
     });
   }
 
@@ -618,6 +626,7 @@ export class RunBatchSchedulingService {
     caseId: string,
     input: CreateSingleCaseRunInput,
     requestedBy?: RunBatch["requestedBy"],
+    context: Pick<VersionCaseExecutionScope, "audit" | "expectedDdtCase"> = {},
   ): Promise<RunBatch> {
     if (!this.executionInputs?.ddt) {
       throw new DomainError(
@@ -628,6 +637,10 @@ export class RunBatchSchedulingService {
     const validated = createSingleCaseRunInputSchema.parse(input);
     const item = await this.executionInputs.ddt.getCase(scope, caseId);
     if (!item) throw new DomainError("DDT_CASE_NOT_FOUND", "指定的 DDT 用例不存在。");
+    const expected = context.expectedDdtCase;
+    if (expected && (item.id !== expected.id || item.kind !== expected.kind)) {
+      throw new DomainError("DDT_CASE_NOT_FOUND", "DDT 用例在确认后已变更，请重新查询后执行。");
+    }
     if (!item.executionClass) {
       throw new DomainError(
         "DDT_EXECUTION_CLASS_REQUIRED",
@@ -641,7 +654,7 @@ export class RunBatchSchedulingService {
         ...validated,
         projectId: scope.projectId,
       },
-      { ddtCase: item, requestedBy },
+      { ddtCase: item, requestedBy, audit: context.audit },
     );
   }
 
@@ -654,10 +667,11 @@ export class RunBatchSchedulingService {
       debug?: boolean;
       ddtDebug?: DdtDebugAccess | undefined;
       requestedBy?: RunBatch["requestedBy"];
+      audit?: RunBatchCreationAudit | undefined;
     } = {},
   ): Promise<RunBatch> {
     await this.logWriteAdmission?.requireWriteTarget();
-    const { ddtCase, executionScope, ddtDebug, requestedBy } = context;
+    const { ddtCase, executionScope, ddtDebug, requestedBy, audit } = context;
     if (!this.executionInputs) {
       throw new DomainError("SINGLE_CASE_EXECUTION_UNAVAILABLE", "当前运行时未配置用例输入仓储。");
     }
@@ -740,7 +754,7 @@ export class RunBatchSchedulingService {
     ]);
     const createdAt = this.clock.now().toISOString();
     const scheduledFor = delayedStart(createdAt, validated.delaySeconds);
-    const batchId = this.ids.next();
+    const batchId = audit?.batchId ?? this.ids.next();
     const priority = validated.priority ?? defaultCaseSuiteExecutionPolicy.priority;
     const dispatchJob = {
       schemaVersion: 1 as const,
@@ -757,6 +771,31 @@ export class RunBatchSchedulingService {
       id: batchId,
       projectId,
       eventId: this.ids.next(),
+      ...(audit
+        ? {
+            creationAudit: {
+              id: this.ids.next(),
+              actorType: "user",
+              actorId: audit.actorId,
+              action: "execution.version_case_create",
+              resourceType: "run_batch",
+              resourceId: batchId,
+              projectId,
+              result: "succeeded",
+              requestId: audit.requestId,
+              details: securityAuditDetails(
+                "execution.version_case_create",
+                {
+                  projectVersionId: definition.projectVersionId,
+                  testStageId: executionScope?.testStageId ?? ddtCase?.testStageId ?? null,
+                  kind: ddtCase?.kind ?? "testng",
+                },
+                audit.actorName,
+              ),
+              recordedAt: createdAt,
+            },
+          }
+        : {}),
       suiteId: `single:${ddtCase?.id ?? definition.id}`,
       ...(ddtDebug ? { ddtDebug } : {}),
       suiteName: `${context.debug ? "用例调试" : "单用例"} · ${ddtCase?.caseId ?? definition.displayName}`,

@@ -33,6 +33,7 @@ import {
   runBatchCreationAuditSchema,
   createSingleCaseRunInputSchema,
   createVersionCaseExecutionSchema,
+  versionCaseExecutionScopeSchema,
   rerunCaseFromAttemptInputSchema,
   ddtScopeSchema,
   ddtRecyclePurgeInputSchema,
@@ -100,6 +101,8 @@ import {
   createPostgresClock,
   NodeAttemptLogStore,
   PostgresLogDatabaseRepository,
+  PostgresLogExpiryCleanup,
+  PostgresTemporaryObjectCleanup,
   logStoragePlatformId,
   PostgresLogWriteAdmission,
   PostgresRoutedAttemptLogStore,
@@ -147,6 +150,7 @@ let scheduler: RunBatchSchedulingService | undefined;
 let attemptLogs: AttemptLogStore | undefined;
 let nodeLogs: NodeAttemptLogStore | undefined;
 let routedLogs: PostgresRoutedAttemptLogStore | undefined;
+let logDatabaseRegistry: PostgresLogDatabaseRepository | undefined;
 let executionControl:
   SqliteExecutionControlRepository | PostgresExecutionControlRepository | undefined;
 let work = Promise.resolve();
@@ -395,10 +399,7 @@ async function execute(task: WorkTask, signal: AbortSignal): Promise<unknown> {
           projectVersionId: z.string().min(1).max(128),
           input: createVersionCaseExecutionSchema,
           requestedBy: runInitiatorSchema,
-          stageScope: z
-            .object({ testStageId: z.string().min(1).max(128) })
-            .strict()
-            .optional(),
+          stageScope: versionCaseExecutionScopeSchema.optional(),
         })
         .strict()
         .parse(task.input);
@@ -460,6 +461,25 @@ async function execute(task: WorkTask, signal: AbortSignal): Promise<unknown> {
       );
     case "platform-maintenance": {
       if (!backgroundAllowed()) return false;
+      if (task.operation === "expired-logs") {
+        if (configuration.mode !== "full") return false;
+        return new PostgresLogExpiryCleanup(fullLogRegistry(), clock).run(
+          signal,
+          backgroundAllowed,
+        );
+      }
+      if (task.operation === "temporary-objects") {
+        if (configuration.mode !== "full") return false;
+        const objects = schedulingCollaborators().objectStore;
+        const key = fullSettings().masterKey;
+        if (!(objects instanceof MinioObjectStore) || !key) return false;
+        return new PostgresTemporaryObjectCleanup(
+          postgresHandle(),
+          objects,
+          clock,
+          logStoragePlatformId(key),
+        ).run(signal, backgroundAllowed);
+      }
       if (task.operation === "orphan-logs") {
         const logs = configuration.mode === "full" ? fullLogStore() : logStore();
         if (logs instanceof PostgresRoutedAttemptLogStore) await logs.cleanupOrphans();
@@ -878,16 +898,19 @@ function fullLogStore(): AttemptLogStore | PostgresRoutedAttemptLogStore {
       configuration.attemptLogsDirectory,
       clock,
     );
-  routedLogs ??= new PostgresRoutedAttemptLogStore(
-    new PostgresLogDatabaseRepository(
-      postgresHandle(),
-      new AesGcmSecretCipher(settings.masterKey),
-      logStoragePlatformId(settings.masterKey),
-      join(configuration.migrationsFolder, "../log-postgresql"),
-    ),
-    nodeLogs ?? logStore(),
-  );
+  routedLogs ??= new PostgresRoutedAttemptLogStore(fullLogRegistry(), nodeLogs ?? logStore());
   return routedLogs;
+}
+
+function fullLogRegistry(): PostgresLogDatabaseRepository {
+  const key = fullSettings().masterKey;
+  if (!key) throw new Error("Work thread is missing the Full log storage identity.");
+  return (logDatabaseRegistry ??= new PostgresLogDatabaseRepository(
+    postgresHandle(),
+    new AesGcmSecretCipher(key),
+    logStoragePlatformId(key),
+    join(configuration.migrationsFolder, "../log-postgresql"),
+  ));
 }
 
 function logStore(): AttemptLogStore {
@@ -933,6 +956,7 @@ function serializedError(error: unknown): Extract<WorkResponse, { ok: false }>["
 process.once("exit", () => {
   attemptLogs?.close();
   void routedLogs?.close();
+  if (!routedLogs) void logDatabaseRegistry?.close();
   liteDatabase?.close();
   // 进程退出事件循环已近终止，连接池尽力关闭即可；未完成的套接字随进程回收。
   void postgresDatabase?.close();

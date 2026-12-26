@@ -8,6 +8,27 @@ async function collect(parts: AsyncIterable<string>) {
 }
 
 describe("complete attempt log export", () => {
+  it.each([false, true])(
+    "explains expired log history and preserves available text (partial=%s)",
+    async (partial) => {
+      const read = vi.fn<ExportLogPageReader>(async ({ stream, afterSequence }) => ({
+        retainedLogAttemptId: "retained-round",
+        items:
+          partial && stream === "stdout"
+            ? [{ content: afterSequence === -1 ? "仍在线的 stdout\n" : "后续日志\n" }]
+            : [],
+        ...(partial && stream === "stdout" && afterSequence === -1 ? { nextSequence: 258 } : {}),
+      }));
+      const text = (
+        await collect(attemptLogExportText(read, "expired-round", new AbortController().signal))
+      ).join("");
+      expect(text).toContain("此轮次存在已清理的过期日志");
+      expect(text.match(/retained-round/gu)).toHaveLength(1);
+      expect(text.includes("仍在线的 stdout\n后续日志\n")).toBe(partial);
+      expect(read.mock.calls.every(([query]) => query.attemptId === "expired-round")).toBe(true);
+    },
+  );
+
   it("identifies a capture limit without silently claiming logs discarded before export", async () => {
     const parts = await collect(
       attemptLogExportText(

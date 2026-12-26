@@ -284,10 +284,13 @@ export const platformGuides: readonly DocumentationArticle[] = [
     label: "日志管理",
     title: "配置日志数据库与离线归档",
     group: "平台管理",
-    summary: "按结束月份归档日志，下载后离线查看，并区分原日志与归档副本的删除操作。",
+    summary: "查看日志库水位，清理过期重跑日志，或按结束月份归档后离线查看。",
     keywords: [
       "日志归档",
       "日志数据库",
+      "过期日志",
+      "三个月",
+      "最后一轮日志",
       "心跳",
       "剩余空间",
       "PostgreSQL",
@@ -327,6 +330,52 @@ export const platformGuides: readonly DocumentationArticle[] = [
           "检查容量时，数据库大小与数据库宿主机的文件系统余量是两种指标。宿主机余量需要配置对应 Node Exporter，未采集到时不能把数据库大小当作磁盘剩余空间。",
           "Full 后台每分钟自动检查全部已登记的日志服务器和旧版单库，包括未设为写入库的历史库。打开日志数据库页面后，所有卡片自动加载连接心跳、最近检查时间及剩余空间；无需逐个点击“查看容量”。页面每 30 秒读取最新快照，切到后台标签页时暂停请求。",
           "连接心跳与磁盘监控分别采集：数据库离线时仍可能读到宿主机磁盘余量，连接正常时也可能尚未配置 Node Exporter。容量采样失败会标记过期或不可用，保留的旧值不会当作当前容量；缺少监控配置则显示待配置。平台资源繁忙时后台探活会退让，心跳异常不会自动切换写入库或修改历史日志归属。",
+        ],
+      },
+      {
+        id: "expire-old-logs",
+        title: "清理单个日志库的过期日志",
+        keywords: ["清理过期日志", "一键清理", "日志保留", "中途取消", "释放空间"],
+        steps: [
+          {
+            title: "选择清理范围",
+            detail:
+              "具备系统设置管理权限的用户进入日志管理 → 日志配置，在对应的 Full 日志库卡片点击“清理过期日志”。按日分库时覆盖该服务器所属的日期库。",
+          },
+          {
+            title: "核对保留规则",
+            detail:
+              "以北京时间从提交时刻向前推三个自然月。保留此后及边界时刻的日志，并为每个批次的每个用例保留最后一个实际执行完成且有可读日志的轮次。通过、失败和超时都属于执行完成。",
+          },
+          {
+            title: "确认并查看进度",
+            detail:
+              "清理在后台分批进行，可关闭窗口，之后回到同一卡片查看结果。原有执行结果可继续查看，已清理的日志页会提供查看保留日志的入口。",
+          },
+        ],
+        paragraphs: [
+          "如果有用例在第十轮取消，则核对它自己此前最后一次完成的轮次。有些用例在第一轮已经通过，有些在第九轮完成，各自保留对应的日志。若最后完成轮次只有执行机诊断、正文为空、或有未就绪的日期库，现有日志会保留。清理避开仍在执行、归档或初析中的批次。",
+          "清理会删除符合条件的正文，无法从平台恢复。需要长期保存完整轮次时，可先生成并下载月度归档。PostgreSQL 会复用清理释放的表内空间，宿主机可用空间可能暂时保持原值。Lite 部署可使用月度归档清理本地日志。",
+        ],
+        diagram: {
+          title: "按用例保留最后完成轮次",
+          caption: "示例中第十轮中途取消，每个用例分别核对自己已经完成的最后一轮。",
+          nodes: [
+            { title: "首轮已通过", detail: "保留第一轮的日志" },
+            { title: "第九轮失败", detail: "第十轮取消，保留第九轮" },
+            { title: "第十轮已完成", detail: "保留第十轮的日志" },
+            { title: "暂无可读的替代日志", detail: "保留当前已有的日志" },
+          ],
+        },
+        links: [{ label: "生成月度归档保留完整历史", topic: "log-archives", section: "create" }],
+      },
+      {
+        id: "temporary-objects",
+        title: "MinIO 暂存碎片自动回收",
+        keywords: ["MinIO 清理", "零散对象", "AI 证据", "日志暂存", "未完成分片"],
+        paragraphs: [
+          "Full 部署会自动回收日志投递后遗留的暂存对象、AI 初析结束后没有引用的证据分片，以及这些目录中长时间未完成的上传。日志投递至少保留 15 分钟的重试余量，AI 任务结束至少一小时后核对证据引用，未完成的分片上传至少等待 24 小时。",
+          "已发布的初析证据和正在处理的任务会保留。证据清单超出读取预算或无法核对到同一次执行时会保留该目录。JAR、月度归档等资源由对应的管理页面维护。清理在低优先级后台分批执行，常规回收由 Worker 自动触发。",
         ],
       },
       {
@@ -692,12 +741,12 @@ export const platformGuides: readonly DocumentationArticle[] = [
         diagram: {
           title: "异步助手从接收到回调",
           caption:
-            "助手在后台按用户权限处理。25 秒内直接返回结果，超时后先确认受理，再通过 Webhook 发送结果。",
+            "大模型理解请求，平台按用户权限执行。25 秒内直接返回结果，超时后返回实时结果链接，并继续投递 Webhook。",
           nodes: [
             { title: "提交请求", detail: "接入密钥、账号与内容" },
             { title: "保存请求", detail: "持久化并唤醒后台" },
             { title: "后台处理", detail: "按账号排队并校验权限" },
-            { title: "交付结果", detail: "HTTP 返回或回调" },
+            { title: "交付结果", detail: "在线查看与回调" },
           ],
         },
         steps: [
@@ -714,7 +763,7 @@ export const platformGuides: readonly DocumentationArticle[] = [
           {
             title: "提交请求并接收结果",
             detail:
-              "POST /api/v1/ai-agent/requests，JSON 包含 username 和 content。客户端等待时间应超过 25 秒。HTTP 200 的 message 是助手结果，HTTP 202 的 message 是受理提示，随后由 Webhook 发送结果。两种响应都带原用户名、请求内容、requestId 和 sessionId。",
+              "POST /api/v1/ai-agent/requests，JSON 包含 username 和 content。客户端等待时间应超过 25 秒。HTTP 200 的 message 是助手结果。HTTP 202 的 message 包含受理提示和查看链接，接入方也可以从 resultUrl 读取同一个链接。两种响应都带原用户名、请求内容、requestId 和 sessionId。",
           },
           {
             title: "查看调用记录",
@@ -729,6 +778,7 @@ export const platformGuides: readonly DocumentationArticle[] = [
             ["查询用例任务", "查看用例任务"],
             ["查询执行结果", "查看执行"],
             ["发起用例任务", "发起执行"],
+            ["查询、执行单个用例", "分别需要查看用例、发起执行"],
             ["暂停、继续、停止执行", "终止执行"],
           ],
         },
@@ -767,6 +817,84 @@ export const platformGuides: readonly DocumentationArticle[] = [
             topic: "platform-settings",
             section: "ai-agent-history-and-operations",
           },
+          {
+            label: "打开助手实时结果链接",
+            topic: "platform-settings",
+            section: "ai-agent-result-link",
+          },
+          {
+            label: "一句话查询或执行单用例",
+            topic: "platform-settings",
+            section: "ai-agent-single-case",
+          },
+        ],
+      },
+      {
+        id: "ai-agent-result-link",
+        title: "打开助手实时结果链接",
+        keywords: ["助手请求结果", "超时回复", "实时结果", "resultUrl", "Webhook 限流", "HTTP 202"],
+        diagram: {
+          title: "超时回执与实时结果",
+          caption: "回复保存后即可在结果页查看。Webhook 的投递状态独立记录。",
+          nodes: [
+            { title: "提交请求", detail: "等待最多 25 秒" },
+            { title: "返回链接", detail: "打开 resultUrl" },
+            { title: "登录账号", detail: "使用请求所属账号" },
+            { title: "自动更新", detail: "展示最终回复" },
+          ],
+        },
+        steps: [
+          {
+            title: "打开回执中的链接",
+            detail: "使用发出请求的平台账号登录结果页，即可查看处理进度和最终结果。",
+          },
+          {
+            title: "查看实时处理状态",
+            detail:
+              "保持页面打开即可看到“正在处理”更新为“处理完成”。也可以稍后重新打开同一个链接。",
+          },
+          {
+            title: "查看最终回复",
+            detail:
+              "查询会显示数据，执行类指令会显示是否提交成功。发起执行后可通过回复中的批次链接查看进度。遭遇 Webhook 配额限制时，页面仍可查看已保存的回复。",
+          },
+        ],
+      },
+      {
+        id: "ai-agent-single-case",
+        title: "一句话查询或执行单用例",
+        keywords: [
+          "单用例执行",
+          "一句话执行",
+          "查询用例",
+          "用例类型",
+          "类路径",
+          "CaseID",
+          "执行环境IP",
+          "DDT用户旅程",
+        ],
+        diagram: {
+          title: "助手如何定位并执行一个用例",
+          caption: "平台在账号有权限的项目中按版本查找用例，匹配唯一后才发起执行。",
+          nodes: [
+            { title: "描述用例", detail: "版本与用例标识" },
+            { title: "补充范围", detail: "确认项目与阶段" },
+            { title: "校验配置", detail: "环境与运行资源" },
+            { title: "查看执行", detail: "打开批次记录" },
+          ],
+        },
+        table: {
+          columns: ["用例类型", "可发送的指令"],
+          rows: [
+            ["普通用例", "在 2.0 版本执行用例 test.cases.testcase1，环境 IP 为 192.168.5.1"],
+            ["普通 DDT", "在 2.0 版本执行 DDT 用例 PAY-1，环境 IP 为 192.168.5.1"],
+            ["DDT 用户旅程", "在 2.0 版本执行用户旅程 SR123_支付确认，环境 IP 为 192.168.5.1"],
+          ],
+        },
+        paragraphs: [
+          "想先了解用例类型时，可发送“查询 2.0 版本的用例 PAY-1”，回复包含项目、版本、测试阶段、用例类型和详情链接。查询需要“查看用例”权限。",
+          "执行需要“发起执行”权限，须提供版本号、用例标识和一个有效的 IPv4 或 IPv6 地址。缺少信息时在同一会话回复助手。例如收到版本追问后回复“2.0”。同名用例也可补充项目、阶段或类型。",
+          "平台沿用版本的执行资源和自动选择节点规则。普通 DDT 和旅程须配置对应类型的 SR 执行类。提交成功后，可打开回复中的批次链接，或在“执行记录 → 单用例执行”查看。环境 IP 仅用于这个批次。",
         ],
       },
       {
@@ -788,7 +916,7 @@ export const platformGuides: readonly DocumentationArticle[] = [
         ],
         diagram: {
           title: "异步助手的实时执行查询",
-          caption: "平台先确定可查看的范围，再读取批次、槽位或历史耗时。",
+          caption: "模型先判定查询意图和范围，平台复查权限后读取实时状态或历史耗时。",
           nodes: [
             { title: "解析查询", detail: "识别范围和批次编号" },
             { title: "查任务批次", detail: "正在运行或最近执行" },

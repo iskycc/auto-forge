@@ -83,3 +83,25 @@ export type LogDatabasePage = {
   activeDatabaseId: string | null;
   revision: number;
 };
+
+export const startLogExpiryCleanupSchema = z.strictObject({ confirmed: z.literal(true) });
+
+export const logExpiryCleanupSchema = z.object({
+  id: z.uuid(),
+  databaseId: z.uuid(),
+  cutoffAt: z.iso.datetime(),
+  status: z.enum(["queued", "running", "completed", "failed"]),
+  checkedBatches: z.number().int().nonnegative(),
+  updatedAt: z.iso.datetime(),
+  error: z.string().nullable(),
+});
+export type LogExpiryCleanup = z.infer<typeof logExpiryCleanupSchema>;
+
+export const logExpiryCleanupCursorSchema = z.strictObject({
+  databaseAfter: z.string().default(""),
+  databaseId: z.string().default(""),
+  batchAfter: z.string().default(""),
+  batchId: z.string().default(""),
+  attemptAfter: z.string().default(""),
+});
+export type LogExpiryCleanupCursor = z.infer<typeof logExpiryCleanupCursorSchema>;

@@ -6,9 +6,10 @@ import {
   aiAgentSettingsInputSchema,
   aiAgentSubmissionSchema,
   type AiAgentHistoryPage,
+  type AiAgentResultView,
   type AiAgentSettings,
 } from "@autoforge/contracts";
-import { DomainError } from "@autoforge/domain";
+import { DomainError, type AuthenticatedIdentity } from "@autoforge/domain";
 import { authorizedAiAgentReply, canRepresent, resolveAiAgentActor } from "./ai-agent-access";
 import { AiAgentHttpReplies, readBeforeAbort } from "./ai-agent-http-replies";
 import type {
@@ -104,7 +105,12 @@ export class AiAgentService {
   async submit(
     secret: string,
     input: unknown,
-    options: { requestKey: string | null; replyDeadline: Date; signal: AbortSignal },
+    options: {
+      requestKey: string | null;
+      replyDeadline: Date;
+      signal: AbortSignal;
+      resultUrl(id: string): string;
+    },
   ) {
     const settings = await this.authenticate(secret);
     const submission = aiAgentSubmissionSchema.parse(input);
@@ -144,11 +150,17 @@ export class AiAgentService {
         );
       }
     }
+    const resultUrl = options.resultUrl(received.id);
     return {
       status: 202,
       body: {
         ...receipt,
-        message: acceptedMessage(received),
+        resultUrl,
+        message: [
+          acceptedMessage(received),
+          "点击下方链接，登录后即可查看处理进度和最终结果。",
+          resultUrl,
+        ].join("\n"),
       },
     };
   }
@@ -214,6 +226,18 @@ export class AiAgentService {
     };
   }
 
+  async resultView(actor: AuthenticatedIdentity, id: string): Promise<AiAgentResultView | null> {
+    const requestId = aiAgentIdSchema.parse(id);
+    const request = await this.dependencies.requests.resultForActor(requestId, actor.user.id);
+    if (!request) return null;
+    if (!request.result) return { requestId, state: "processing" };
+    return {
+      requestId,
+      state: "completed",
+      message: authorizedAiAgentReply(request.result, actor).content,
+    };
+  }
+
   private async authenticate(secret: string) {
     const { requests, keys } = this.dependencies;
     const settings = await requests.settings();
@@ -253,10 +277,9 @@ function delivery(request: AiAgentRequest) {
 function acceptedMessage(request: AiAgentRequest) {
   const { phase, username } = request;
   if (phase === "delivered" && !request.httpReplyDeliveredAt)
-    return `${username} 的请求已处理，结果已通过 Webhook 发送。`;
-  if (phase === "delivery_failed")
-    return `${username} 的请求已处理，Webhook 投递失败，请凭请求标识查询状态。`;
-  return `${username} 的请求已收到，平台仍在处理中，稍后会通过 Webhook 发送结果。`;
+    return `${username} 的请求已处理完成，结果已通过 Webhook 发送。`;
+  if (phase === "delivery_failed") return `${username} 的请求已处理完成。Webhook 投递失败。`;
+  return `${username} 的请求已收到，正在处理。处理完成后，系统也会尝试通过 Webhook 发送结果。`;
 }
 
 function settingsConflict() {

@@ -326,3 +326,18 @@ export type AiAnalysisView = {
   nextCursor?: string;
   nextGroupCursor?: string;
 };
+
+const aiEvidencePartSchema = z.object({
+  id: z.string(),
+  objectKey: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+});
+
+export const aiEvidenceManifestSchema = z.object({
+  version: z.literal(1),
+  attemptId: z.string(),
+  executionRunId: z.string(),
+  limitations: z.array(z.string()),
+  parts: z.array(aiEvidencePartSchema).max(4096),
+  stackParts: z.array(aiEvidencePartSchema).max(4096).optional(),
+});

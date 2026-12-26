@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { AddressInfo } from "node:net";
+import { zipSync } from "fflate";
 import {
   AI_AGENT_HTTP_REPLY_TIMEOUT_MS,
   aiAgentTools,
@@ -17,6 +18,8 @@ import {
   DDT_CASE_ID_CAPABILITY,
   DEFAULT_PROJECT_ID,
 } from "@autoforge/domain";
+import { buildExportWorkbook } from "../../packages/ddt-import/src";
+import { buildClassFile } from "../../packages/testng-discovery/test/class-fixture";
 import { insertStackContextFixture } from "./support/ai-stack-context-fixture";
 import { freshRunnerBootstrapToken } from "./support/runner-bootstrap";
 import { openHistoryFixtureConnection } from "./support/history-fixture-connection";
@@ -34,10 +37,12 @@ import {
 } from "./support/version-initialization";
 
 type Callback = { id: string; body: Record<string, string> };
+const agentAccountPassword = "AgentFixture!Password123";
 
 test("async AI Agent returns fast replies over HTTP and delivers late and scheduled replies by webhook", async ({
   page,
   request,
+  browser,
 }, testInfo) => {
   test.setTimeout(180_000);
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -90,7 +95,9 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
   const callbacks: Callback[] = [];
   const deliveries: Callback[] = [];
   let rejectCallbackFor: string | undefined;
+  let delayedResultId: string | undefined;
   const receivedModel = deferred();
+  const continueCallbackRetry = deferred();
   const modelReceivedDelayedQuery = deferred();
   const revokedRequest = "再次发起回归任务";
   const modelReceivedRevokedRequest = deferred();
@@ -105,9 +112,10 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
       deliveries.push(callback);
       if (callback.id === rejectCallbackFor) {
         rejectCallbackFor = undefined;
-        response.writeHead(503).end();
+        response.writeHead(429).end();
         return;
       }
+      if (callback.id === delayedResultId) await continueCallbackRetry.promise;
       callbacks.push(callback);
       response.writeHead(204).end();
       return;
@@ -162,7 +170,9 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
               enabled: false,
               baseUrl: `${origin}/v1`,
               modelId: "agent-fixture",
-              timeoutSeconds: 30,
+              requestsPerMinute: 120,
+              tokensPerMinute: 1_000_000,
+              timeoutSeconds: 60,
             },
           },
         })
@@ -192,6 +202,7 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
     const endpoint = "/api/v1/ai-agent/requests";
     const headers = { authorization: `Bearer ${key}` };
     const directResults = new Map<string, { username: string; content: string }>();
+    const resultLinks = new Map<string, string>();
     async function submit(
       username: string,
       content: string,
@@ -215,13 +226,22 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
         username: string;
         content: string;
         message: string;
+        resultUrl?: string;
       };
       expect(receipt).toMatchObject({ username, content });
       expect(receipt.sessionId).toMatch(/^[\w-]+$/u);
       if (response.status() === 200) {
+        expect(receipt.resultUrl).toBeUndefined();
         directResults.set(receipt.requestId, { username, content: receipt.message });
       } else {
         expect(receipt.message).toContain("Webhook");
+        const resultUrl = new URL(receipt.resultUrl!);
+        expect(resultUrl.pathname).toBe("/AssistantResult");
+        expect(resultUrl.searchParams.get("RequestId")).toBe(receipt.requestId);
+        expect(receipt.message).toContain(
+          "点击下方链接，登录后即可查看处理进度和最终结果。\n" + resultUrl.href,
+        );
+        resultLinks.set(receipt.requestId, resultUrl.href);
       }
       return receipt.requestId;
     }
@@ -300,8 +320,51 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
     );
     expect(performance.now() - startedAt).toBeLessThan(AI_AGENT_HTTP_REPLY_TIMEOUT_MS + 4_000);
     rejectCallbackFor = queryId;
+    delayedResultId = queryId;
     expect(await submit(viewer.username, taskQuery, delayedQuery)).toBe(queryId);
-    receivedModel.resolve();
+    const resultUrl = resultLinks.get(queryId)!;
+    const resultApi = "/api/v1/ai-agent/results/" + queryId;
+    expect((await request.get(resultApi)).status()).toBe(401);
+    expect((await request.get(resultApi, { headers })).status()).toBe(401);
+    expect((await page.request.get(resultApi)).status()).toBe(404);
+    const resultContext = await browser.newContext({ reducedMotion: "reduce" });
+    try {
+      const resultPage = await resultContext.newPage();
+      await resultPage.goto(resultUrl);
+      await resultPage.getByRole("button", { name: "登录查看结果" }).click();
+      const loginDialog = resultPage.getByRole("dialog");
+      await loginDialog.getByLabel("用户名", { exact: true }).fill(viewer.username);
+      await loginDialog.getByLabel("密码", { exact: true }).fill(agentAccountPassword);
+      await loginDialog.getByRole("button", { name: "登录", exact: true }).click();
+      await expect(resultPage.getByText("正在处理", { exact: true })).toBeVisible();
+      await expect(resultPage).toHaveURL(resultUrl);
+      await captureAssistantResult(resultPage, testInfo.outputDir, "processing");
+
+      receivedModel.resolve();
+      await expect(resultPage.getByText("处理完成", { exact: true })).toBeVisible({
+        timeout: 20_000,
+      });
+      await expect(resultPage.getByText(fixture.suiteName, { exact: false }).first()).toBeVisible();
+      await expect.poll(async () => (await status(queryId)).callbackAttempts).toBe(1);
+      expect(callbacks.some(({ id }) => id === queryId)).toBe(false);
+      const response = await resultPage.request.get(resultApi);
+      expect(response.headers()["cache-control"]).toBe("private, no-store");
+      expect(await response.json()).toEqual({
+        requestId: queryId,
+        state: "completed",
+        message: expect.stringContaining(fixture.suiteName),
+      });
+      await resultPage.reload();
+      await expect(resultPage.getByText("处理完成", { exact: true })).toBeVisible();
+      await captureAssistantResult(resultPage, testInfo.outputDir, "completed");
+      await expect(resultPage.getByRole("link", { name: "使用说明" })).toHaveAttribute(
+        "href",
+        "/docs/platform-settings#ai-agent-result-link",
+      );
+    } finally {
+      continueCallbackRetry.resolve();
+      await resultContext.close();
+    }
     const projectQuery = "查询我能查看的项目";
     calls.set(projectQuery, { name: "list_projects", args: { query: null } });
     const [projectQueryId, concurrentReplay] = await Promise.all([
@@ -408,8 +471,8 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
         claim = await claimAiAgentAssignment(page, runner, run);
         const activeQuery = "当前系统中还有哪些任务正在执行？";
         calls.set(activeQuery, {
-          name: "list_tasks",
-          args: { project: null, version: null, query: "正在执行中" },
+          name: "list_running_executions",
+          args: { project: null, version: null, task: null },
         });
         const running = (await result(await submit(viewer.username, activeQuery))).content;
         expect(running).toContain("正在运行的任务（本人可查看）");
@@ -418,7 +481,14 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
         expect(running).toContain(`批次 ID ${run}`);
         expect(running).toContain("通过率 0%");
         expect(running).toContain(`/run-batches/${run}`);
-        expect(modelMessages.has(activeQuery)).toBe(false);
+        expect(modelMessages.has(activeQuery)).toBe(true);
+        expect(
+          await ask(viewer.username, "列出在途任务", {
+            name: "list_active_executions",
+            args: { project: null, version: null, task: null },
+          }),
+        ).toContain("在途任务");
+        expect(modelMessages.has("列出在途任务")).toBe(true);
         const scopedActiveQuery = `查 ${versionName} 版本的${fixture.suiteName}是否在执行中`;
         const scopedRunning = await ask(viewer.username, scopedActiveQuery, {
           name: "list_running_executions",
@@ -432,8 +502,18 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
           otherVersion.body.id,
         );
         const recentQuery = "查所有版本最后执行的2个任务，返回批次 ID 和通过率";
-        const recent = (await result(await submit(viewer.username, recentQuery))).content;
-        expect(modelMessages.has(recentQuery)).toBe(false);
+        const recent = await ask(viewer.username, recentQuery, {
+          name: "list_recent_task_executions",
+          args: {
+            project: null,
+            version: null,
+            task: null,
+            completedOnly: false,
+            limit: 2,
+            beforeBatch: null,
+          },
+        });
+        expect(modelMessages.has(recentQuery)).toBe(true);
         expect(recent).toContain("最近执行的任务批次（本人可查看）");
         expect(recent.match(/批次 ID /gu)).toHaveLength(2);
         expect(recent).toContain(`批次 ID ${run}`);
@@ -571,6 +651,145 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
       ask,
     });
 
+    const ordinaryClass = "com.example.InitializationPaymentTest";
+    const journeyClass = "com.example.assistant.PaymentJourneyTest";
+    const journeyId = "SR703_支付回执";
+    await seedAssistantJourney(page, fixture, journeyId, journeyClass);
+    const environmentIp = "192.168.5.1";
+    const askCase = async (
+      username: string,
+      content: string,
+      overrides: Partial<Extract<AiAgentToolCall, { name: "resolve_case" }>["args"]>,
+      requestKey?: string,
+    ) => {
+      calls.set(content, {
+        name: "resolve_case",
+        args: {
+          intent: "execute",
+          version: versionName,
+          project: null,
+          stage: null,
+          caseReference: null,
+          caseType: null,
+          environmentIp: null,
+          continuePrevious: false,
+          ...overrides,
+        },
+      });
+      const id = await submit(username, content, requestKey ? { idempotencyKey: requestKey } : {});
+      return { id, message: (await result(id)).content };
+    };
+    for (const [reference, type] of [
+      [ordinaryClass, "普通用例"],
+      ["PAY-1", "DDT"],
+      [journeyId, "用户旅程"],
+    ] as const) {
+      const reply = await askCase(
+        operator.username,
+        `查询 ${versionName} 版本的用例 ${reference}`,
+        {
+          intent: "find",
+          caseReference: reference,
+        },
+      );
+      expect(reply.message).toContain(` / SIT / ${reference} / ${type}`);
+      expect(reply.message).toContain("/cases/");
+    }
+    const withoutVersion = await askCase(
+      operator.username,
+      `执行用例 ${ordinaryClass}，环境 IP ${environmentIp}`,
+      // Simulate a model reusing a version from a previous, completed query.
+      { caseReference: ordinaryClass, environmentIp, continuePrevious: true },
+    );
+    expect(withoutVersion.message).toContain("版本号");
+    await heartbeatAssistantRunner(page, runner);
+    const ordinary = await askCase(
+      operator.username,
+      versionName,
+      {
+        version: versionName,
+        caseReference: null,
+        continuePrevious: true,
+      },
+      "single-case-ordinary",
+    );
+    expect(
+      await submit(operator.username, versionName, { idempotencyKey: "single-case-ordinary" }),
+    ).toBe(ordinary.id);
+    const runnerBatch = `/api/v1/projects/${fixture.projectId}/versions/${fixture.projectVersionId}/case-executions/`;
+    expect((await page.request.get(runnerBatch + withoutVersion.id)).status()).toBe(404);
+    await completeAssistantSingleCase(
+      page,
+      runner,
+      ordinary,
+      ordinaryClass,
+      undefined,
+      environmentIp,
+    );
+
+    const noIp = await askCase(operator.username, `在 ${versionName} 执行用例 PAY-1`, {
+      caseReference: "PAY-1",
+    });
+    expect(noIp.message).toContain("执行环境 IP");
+    expect((await page.request.get(runnerBatch + noIp.id)).status()).toBe(404);
+    const noMatch = await askCase(operator.username, `在 ${versionName} 查不存在的用例 UNKNOWN-1`, {
+      intent: "find",
+      caseReference: "UNKNOWN-1",
+    });
+    expect(noMatch.message).toContain("没有找到该用例");
+    const deniedCase = await askCase(
+      viewer.username,
+      `在 ${versionName} 执行用例 PAY-1，IP ${environmentIp}`,
+      { caseReference: "PAY-1", environmentIp },
+    );
+    expect(deniedCase.message).toContain("没有执行此操作的权限");
+    expect((await page.request.get(runnerBatch + deniedCase.id)).status()).toBe(404);
+
+    const duplicateStage = await browserJson<{ id: string }>(
+      page,
+      `/api/v1/projects/${fixture.projectId}/versions/${fixture.projectVersionId}/stages`,
+      { method: "POST", body: { name: "UAT" } },
+    );
+    expect(duplicateStage.status).toBe(201);
+    await importAssistantCase(
+      page,
+      { ...fixture, testStageId: duplicateStage.body.id },
+      {
+        name: "duplicate.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from("CaseID,srNum\nPAY-1,PAY\n"),
+      },
+      "standard",
+    );
+    const duplicate = await askCase(
+      operator.username,
+      `在 ${versionName} 执行用例 PAY-1，IP ${environmentIp}`,
+      { caseReference: "PAY-1", environmentIp },
+    );
+    expect(duplicate.message).toContain("找到多个用例");
+    expect(duplicate.message).toContain("SIT");
+    expect(duplicate.message).toContain("UAT");
+    expect((await page.request.get(runnerBatch + duplicate.id)).status()).toBe(404);
+    const ddt = await askCase(operator.username, "测试阶段 SIT", {
+      version: null,
+      stage: "SIT",
+      continuePrevious: true,
+    });
+    await completeAssistantSingleCase(page, runner, ddt, ordinaryClass, "PAY-1", environmentIp);
+    const journey = await askCase(
+      operator.username,
+      `在${versionName}版本执行用户旅程 ${journeyId}，环境 IP 为 ${environmentIp}`,
+      { caseReference: journeyId, environmentIp, caseType: "用户旅程" },
+    );
+    await completeAssistantSingleCase(
+      page,
+      runner,
+      journey,
+      journeyClass,
+      journeyId,
+      environmentIp,
+    );
+
     const once = `明天早上七点半给我汇报批次 ${batchReference} 的最终进展`;
     const tomorrow = new Intl.DateTimeFormat("sv-SE", {
       timeZone: "Asia/Shanghai",
@@ -624,9 +843,10 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
       ?.match(/^([1-5])\./u)?.[1];
     expect(chosenNumber).toBeDefined();
     const choose = `第${chosenNumber}个`;
+    calls.set(choose, { name: "choose_execution_target", args: { choice: Number(chosenNumber) } });
     const chosenId = await submit(operator.username, choose);
     expect((await result(chosenId)).content).toContain("已发起执行");
-    expect(modelMessages.has(choose)).toBe(false);
+    expect(modelMessages.has(choose)).toBe(true);
     const chosenBatch = await browserJson<{ suiteId: string; environmentAddresses: string[] }>(
       page,
       `/api/v1/run-batches/${chosenId}?view=summary`,
@@ -861,6 +1081,7 @@ test("async AI Agent returns fast replies over HTTP and delivers late and schedu
     }
   } finally {
     receivedModel.resolve();
+    continueCallbackRetry.resolve();
     releaseRevokedRequest.resolve();
     await new Promise<void>((close) => {
       server.close(() => close());
@@ -1076,6 +1297,8 @@ test("async AI Agent guides open readable mapping, reporting and execution query
   const directory = process.env.AUTOFORGE_UI_SCREENSHOT_DIR ?? testInfo.outputDir;
   await mkdir(directory, { recursive: true });
   for (const [link, anchor, name, filename] of [
+    ["打开助手实时结果链接", "ai-agent-result-link", "超时回执与实时结果", "result-link"],
+    ["一句话查询或执行单用例", "ai-agent-single-case", "助手如何定位并执行一个用例", "single-case"],
     ["自定义回调请求体字段", "ai-agent-webhook-mapping", "结果回调字段映射", "webhook"],
     ["安排定时执行汇报", "ai-agent-scheduled-reports", "异步助手定时汇报流程", "scheduled-reports"],
     [
@@ -1150,6 +1373,141 @@ function deferred() {
   return { promise, resolve };
 }
 
+async function captureAssistantResult(
+  page: Page,
+  output: string,
+  state: "processing" | "completed",
+) {
+  const directory = process.env.AUTOFORGE_UI_SCREENSHOT_DIR ?? output;
+  await mkdir(directory, { recursive: true });
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await expectPageFitsViewport(page);
+    await expectUiIntegrity(page);
+    await page.screenshot({
+      path: resolve(directory, `assistant-result-${state}-${width}.png`),
+      animations: "disabled",
+    });
+  }
+}
+
+type AssistantCaseScope = {
+  projectId: string;
+  projectVersionId: string;
+  testStageId: string;
+};
+
+async function importAssistantCase(
+  page: Page,
+  { projectId, projectVersionId, testStageId }: AssistantCaseScope,
+  file: { name: string; mimeType: string; buffer: Buffer },
+  kind: "standard" | "journey",
+) {
+  const scope = new URLSearchParams({ projectId, projectVersionId, testStageId, caseKind: kind });
+  const headers = { origin: new URL(page.url()).origin };
+  const preview = await page.request.post(`/api/v1/ddt/imports/preview?${scope}`, {
+    headers,
+    multipart: { files: file },
+  });
+  expect(preview.status(), await preview.text()).toBe(201);
+  const { id } = (await preview.json()) as { id: string };
+  const confirmed = await page.request.post(`/api/v1/ddt/imports/${id}/confirm?${scope}`, {
+    headers,
+    data: { conflictStrategy: "skip" },
+  });
+  expect(confirmed.status(), await confirmed.text()).toBe(200);
+  await expect
+    .poll(
+      async () =>
+        (await browserJson<{ status: string }>(page, `/api/v1/ddt/imports/${id}?${scope}`)).body
+          .status,
+      { timeout: 30_000 },
+    )
+    .toBe("succeeded");
+}
+
+async function seedAssistantJourney(
+  page: Page,
+  { projectId, projectVersionId, testStageId }: AssistantCaseScope,
+  caseId: string,
+  className: string,
+) {
+  const scope = { projectId, projectVersionId, testStageId };
+  const scopeQuery = new URLSearchParams(scope);
+  const jar = zipSync({
+    [className.replaceAll(".", "/") + ".class"]: buildClassFile({
+      className,
+      methods: [{ name: "paymentJourney", annotations: [{ type: "Test", values: {} }] }],
+    }),
+  });
+  const jarImport = await page.request.post(`/api/v1/case-sources/jar/import?${scopeQuery}`, {
+    headers: { origin: new URL(page.url()).origin, "Idempotency-Key": uniqueName("journey-jar") },
+    multipart: {
+      file: {
+        name: "assistant-journey.jar",
+        mimeType: "application/java-archive",
+        buffer: Buffer.from(jar),
+      },
+    },
+  });
+  expect([200, 202]).toContain(jarImport.status());
+  let classId: string | undefined;
+  await expect
+    .poll(
+      async () => {
+        const definitions = await browserJson<{ items: Array<{ id: string; className: string }> }>(
+          page,
+          `/api/v1/case-definitions?${scopeQuery}`,
+        );
+        classId = definitions.body.items.find(
+          (definition) => definition.className === className,
+        )?.id;
+        return classId;
+      },
+      { timeout: 30_000 },
+    )
+    .toBeDefined();
+  await importAssistantCase(
+    page,
+    scope,
+    {
+      name: caseId + ".xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer: buildExportWorkbook([{ STEP1_操作: "提交付款", STEP2_操作: "核对回执" }]),
+    },
+    "journey",
+  );
+
+  const journeyQuery = new URLSearchParams({ ...scope, caseKind: "journey" });
+  const rangeUrl = `/api/v1/ddt/execution-range?${journeyQuery}`;
+  const currentRange = await browserJson<{ revision: number }>(page, rangeUrl);
+  expect(currentRange.status).toBe(200);
+  const range = await browserJson(page, rangeUrl, {
+    method: "POST",
+    body: {
+      caseDefinitionId: classId!,
+      className,
+      included: true,
+      expectedRevision: currentRange.body.revision,
+    },
+  });
+  expect(range.status).toBe(200);
+  const category = await browserJson<{ id: string }>(
+    page,
+    `/api/v1/ddt/requirement-categories?${journeyQuery}`,
+    {
+      method: "POST",
+      body: { name: "支付回执旅程", className, expectedRevision: 0 },
+    },
+  );
+  expect(category.status).toBe(200);
+  const association = await browserJson(page, `/api/v1/ddt/sr-categories?${journeyQuery}`, {
+    method: "POST",
+    body: { srNum: "SR703", categoryId: category.body.id, expectedRevision: 0 },
+  });
+  expect(association.status).toBe(200);
+}
+
 async function account(page: Page, projectId: string, permissions: string[]) {
   const username = uniqueName("agent-user");
   const role = await browserJson<{ id: string }>(page, "/api/v1/roles", {
@@ -1162,7 +1520,7 @@ async function account(page: Page, projectId: string, permissions: string[]) {
     body: {
       username,
       displayName: username,
-      password: "AgentFixture!Password123",
+      password: agentAccountPassword,
       forcePasswordChange: false,
     },
   });
@@ -1321,6 +1679,51 @@ async function completeAiAgentAssignment(
     },
   );
   expect(response.status(), await response.text()).toBe(200);
+}
+
+async function completeAssistantSingleCase(
+  page: Page,
+  runner: AiAgentTestRunner,
+  reply: { id: string; message: string },
+  className: string,
+  caseId: string | undefined,
+  environmentIp: string,
+) {
+  expect(reply.message).toContain("已发起执行");
+  expect(reply.message).toContain("/run-batches/" + reply.id);
+  const claim = await claimAiAgentAssignment(page, runner, reply.id);
+  expect(claim.assignment.executionSpec.className).toBe(className);
+  expect(claim.assignment.executionSpec.adapter?.caseId).toBe(caseId);
+  expect(claim.assignment.executionSpec.adapter?.environmentAddress).toBe(environmentIp);
+  const response = await page.request.post(
+    `/api/v1/run-attempts/${claim.assignment.attemptId}/complete`,
+    {
+      headers: aiAgentRunnerHeaders(runner),
+      data: {
+        schemaVersion: 1,
+        completionId: uniqueName("ai-agent-single-case"),
+        leaseToken: claim.lease.token,
+        result: {
+          status: "succeeded",
+          resultCode: "TESTNG_SUCCEEDED",
+          summary: "单用例执行成功",
+          durationMs: 100,
+        },
+      },
+    },
+  );
+  expect(response.status(), await response.text()).toBe(200);
+  await expect
+    .poll(
+      async () =>
+        (
+          await browserJson<{ status: string }>(
+            page,
+            `/api/v1/run-batches/${reply.id}?view=summary`,
+          )
+        ).body.status,
+    )
+    .toBe("succeeded");
 }
 
 async function releaseScheduledReport(reportId: string) {

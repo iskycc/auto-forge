@@ -6,6 +6,7 @@ import {
 } from "./lib/authentication-return-path";
 import { isDdtPublicCaseViewPath } from "./lib/ddt-public-url";
 import { isPublicTaskPath } from "./lib/public-task-path";
+import { aiAgentResultPage } from "./lib/ai-agent-result-path";
 
 const PUBLIC_PATHS = new Set([
   "/",
@@ -15,6 +16,7 @@ const PUBLIC_PATHS = new Set([
   "/CaseLog",
   "/Execution",
   "/CaseAnalysis",
+  aiAgentResultPage,
   "/docs",
 ]);
 // Documentation is public reference material. Shared business pages still enforce

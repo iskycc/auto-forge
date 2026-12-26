@@ -59,7 +59,7 @@ export async function readAiAgentCaseHistory(
     return {
       text: [
         "找到多个用例，请补充项目、版本或测试阶段。",
-        ...shown.map(caseName),
+        ...shown.map(aiAgentCaseLabel),
         ...(matches.length > shown.length ? ["还有其他匹配项。"] : []),
       ].join("\n"),
       access: shown.flatMap(({ projectId }) => aiAgentQueryAccess(projectId, "case.read")),
@@ -94,13 +94,13 @@ export async function readAiAgentCaseHistory(
   });
   return {
     text: [
-      caseName(target),
+      aiAgentCaseLabel(target),
       lines.length
         ? `最近 ${lines.length} 个批次 · 通过 ${counts.succeeded} · 失败 ${counts.failed} · 超时 ${counts.timed_out}${counts.other ? ` · 其他 ${counts.other}` : ""}`
         : "暂无实际完成的执行记录。",
       ...lines,
       ...(nextCursor ? ["更多执行历史见用例详情。"] : []),
-      workspaceUrl(casePath(target)),
+      workspaceUrl(aiAgentCasePath(target)),
     ].join("\n"),
     access: aiAgentQueryAccess(
       target.projectId,
@@ -113,7 +113,7 @@ export async function readAiAgentCaseHistory(
   };
 }
 
-function caseName(target: AiAgentCase) {
+export function aiAgentCaseLabel(target: AiAgentCase) {
   const type =
     target.kind === "testng" ? "普通用例" : target.kind === "journey" ? "用户旅程" : "DDT";
   return [
@@ -127,7 +127,7 @@ function caseName(target: AiAgentCase) {
     .join(" / ");
 }
 
-function casePath(target: AiAgentCase) {
+export function aiAgentCasePath(target: AiAgentCase) {
   if (target.kind === "testng") return `/cases/${encodeURIComponent(target.id)}`;
   const params = new URLSearchParams({
     projectId: target.projectId,

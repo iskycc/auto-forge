@@ -18,7 +18,7 @@ import type {
   AiAgentExecutionProgress,
   AiAgentRepository,
 } from "../src/ai-agent-ports";
-import { aiAgentInstructions, readAiAgentExecutionListQuestion } from "../src/ai-agent-tools";
+import { aiAgentInstructions } from "../src/ai-agent-tools";
 
 const now = "2026-12-22T01:20:00.000Z";
 const startedAt = "2026-12-22T01:00:00.000Z";
@@ -160,48 +160,6 @@ describe("AI assistant execution status queries", () => {
       }),
     ).toEqual({ name, args });
   });
-  it.each([
-    "当前系统中还有哪些任务正在执行？",
-    "请帮我查询当前正在执行中的任务",
-    "查现在有哪些正在运行的任务",
-    "查询当前系统正在运行的任务，返回批次ID和通过率等信息",
-  ])("routes %s directly to the running execution list", (content) => {
-    expect(readAiAgentExecutionListQuestion(content)).toEqual({
-      name: "list_running_executions",
-      args: allVersions,
-    });
-  });
-  it("keeps the broader in-flight list for explicit in-flight requests", () => {
-    expect(readAiAgentExecutionListQuestion("列出在途任务")).toEqual({
-      name: "list_active_executions",
-      args: allVersions,
-    });
-  });
-  it.each([
-    ["查系统所有版本最后执行的１０个任务，返回批次ID和通过率", 10, false],
-    ["最近三个已完成的任务", 3, true],
-    ["查最近执行的任务", null, false],
-    ["查看最近7次用例任务执行", 7, false],
-  ] as const)(
-    "routes %s using the requested history limit and state",
-    (content, limit, completedOnly) => {
-      expect(readAiAgentExecutionListQuestion(content)).toEqual({
-        name: "list_recent_task_executions",
-        args: { ...allVersions, limit, completedOnly, beforeBatch: null },
-      });
-    },
-  );
-
-  it.each([
-    "支付项目目前有哪些任务在跑？",
-    "查批次 #782 和 #783 的执行进展",
-    "查有哪些任务正在执行，再把正在跑的都停了",
-    "查现在有哪些任务在跑，顺便查剩余槽位",
-    "查最近10个任务，然后停止执行中的",
-  ])("leaves the scope or additional instructions intact in %s", (content) => {
-    expect(readAiAgentExecutionListQuestion(content)).toBeNull();
-  });
-
   it("shows each permitted batch ID, scope and floored pass rate in one query", async () => {
     const dependencies = fixture();
     dependencies.requests.taskExecutions.mockResolvedValue([

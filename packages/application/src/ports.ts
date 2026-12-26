@@ -600,6 +600,7 @@ export interface ExecutionControlRepository {
     acknowledgedSequence: number;
     nextSequence?: number;
     truncated: boolean;
+    retainedLogAttemptId?: string;
   }>;
   listAttemptEvents(input: {
     attemptId: string;

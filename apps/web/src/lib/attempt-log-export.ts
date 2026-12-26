@@ -10,7 +10,9 @@ export type ExportLogPageReader = (input: {
   limit: number;
 }) => Promise<
   Pick<AttemptLogPage, "nextSequence"> &
-    Partial<Pick<AttemptLogPage, "truncated">> & { items: readonly { content: string }[] }
+    Partial<Pick<AttemptLogPage, "truncated" | "retainedLogAttemptId">> & {
+      items: readonly { content: string }[];
+    }
 >;
 
 /** Preserve readable output, with one bounded page and ANSI state per stream. */
@@ -21,6 +23,7 @@ export async function* attemptLogExportText(
 ): AsyncGenerator<string> {
   let hasStream = false;
   let collectionWasTruncated = false;
+  let expiryNoted = false;
   for (const stream of ["stdout", "stderr", "agent"] as const) {
     let afterSequence = -1;
     let state: AnsiParserState | undefined;
@@ -31,6 +34,10 @@ export async function* attemptLogExportText(
       const page = await readPage({ attemptId, stream, afterSequence, limit: 32 });
       signal.throwIfAborted();
       collectionWasTruncated ||= page.truncated === true;
+      if (!expiryNoted && page.retainedLogAttemptId) {
+        yield `[平台提示] 此轮次存在已清理的过期日志。保留轮次的执行 ID：${page.retainedLogAttemptId}。\n`;
+        expiryNoted = true;
+      }
       for (const chunk of page.items) {
         const parsed = parseSafeAnsiStream(chunk.content, state);
         state = parsed.state;

@@ -158,6 +158,47 @@ for (const dialect of ["sqlite", "postgresql"] as const) {
         }
       });
 
+      it("scopes live results to the caller and preserves them after webhook failure", async () => {
+        const { repository, query, close } = await fixture(dialect);
+        try {
+          await enableAssistant(repository);
+          await seedCaller(query, "alice");
+          await seedCaller(query, "bob");
+          const { id } = (await repository.enqueue(assistantRequest("alice", "live-result")))!;
+          expect(await repository.resultForActor(id, "alice")).toEqual({ result: null });
+          expect(await repository.resultForActor(id, "bob")).toBeNull();
+          expect(await repository.resultForActor("unavailable", "alice")).toBeNull();
+          const work = await repository.claim({
+            lane: "request",
+            leaseToken: "result-lease",
+            now: since,
+            expiresAt: afterLease,
+          });
+          const result = { content: "请提供版本号。", access: [] };
+          expect(await repository.transition(work!, { phase: "callback", result }, since)).toBe(
+            true,
+          );
+          const callback = await repository.claim({
+            lane: "callback",
+            leaseToken: "callback-lease",
+            now: since,
+            expiresAt: afterLease,
+          });
+          expect(await repository.resultForActor(id, "alice")).toEqual({ result });
+          expect(
+            await repository.transition(
+              callback!,
+              { phase: "delivery_failed", callbackAttempts: 6, result },
+              since,
+            ),
+          ).toBe(true);
+          expect(await repository.resultForActor(id, "alice")).toEqual({ result });
+          expect(await repository.resultForActor(id, "bob")).toBeNull();
+        } finally {
+          await close();
+        }
+      });
+
       it("gives waiting assistants the next model slot and lets initial analysis use the remaining quota", async () => {
         const { repository, models, query, close } = await fixture(dialect);
         try {
@@ -864,6 +905,15 @@ for (const dialect of ["sqlite", "postgresql"] as const) {
             { projectId: "payments", testStageId: "journey-stage", kind: "journey" },
           ]);
           expect(await repository.cases({ ...caseQuery, projectIds: ["unrelated"] })).toEqual([]);
+          await query("UPDATE test_stages SET status='archived' WHERE id=?", ["journey-stage"]);
+          expect(
+            (await repository.cases({ ...caseQuery, activeScopeOnly: true })).map(
+              ({ kind }) => kind,
+            ),
+          ).toEqual(["standard"]);
+          await query("UPDATE project_versions SET status='archived' WHERE id=?", ["version-232"]);
+          expect(await repository.cases({ ...caseQuery, activeScopeOnly: true })).toEqual([]);
+          expect(await repository.cases(caseQuery)).toHaveLength(2);
         } finally {
           await close();
         }

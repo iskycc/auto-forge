@@ -43,6 +43,7 @@ import { configurePlatformTimeZone } from "@/lib/platform-date-time";
 import { SessionKeepalive } from "./session-keepalive";
 import { ColorModeToggle } from "./color-mode-toggle";
 import { DocumentationLink } from "./documentation-link";
+import { aiAgentResultPage } from "@/lib/ai-agent-result-path";
 import { isDdtPublicCaseViewPath } from "@/lib/ddt-public-url";
 import { isPublicTaskPath } from "@/lib/public-task-path";
 
@@ -277,6 +278,7 @@ export function AppShell({
     pathname === "/Execution" ||
     isPublicTaskPath(pathname) ||
     pathname === "/CaseAnalysis" ||
+    pathname === aiAgentResultPage ||
     pathname === "/docs" ||
     pathname.startsWith("/docs/") ||
     pathname.startsWith("/progress/") ||

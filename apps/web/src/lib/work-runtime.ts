@@ -2,6 +2,8 @@
  * 自托管服务与 Next Route Handler 共享的进程内边界。此文件刻意不导入工作区包，
  * 使 NodeNext 编译的 server 入口不会直接执行尚未打包的 TypeScript workspace 源码。
  */
+import type { PlatformMaintenanceOperation } from "../../server/work-protocol.ts";
+
 export interface WorkDispatcher {
   readonly backgroundConcurrency?: number;
   listSchedulingEvents?(input: unknown): Promise<unknown>;
@@ -32,9 +34,7 @@ export interface WorkDispatcher {
     input: unknown,
   ): Promise<unknown>;
   executeBackgroundJob(job: unknown, signal: AbortSignal): Promise<void>;
-  runPlatformMaintenance(
-    operation: "notifications" | "retention" | "log-archives",
-  ): Promise<boolean>;
+  runPlatformMaintenance(operation: PlatformMaintenanceOperation): Promise<boolean>;
   scheduleBatch(batchId: string): Promise<unknown>;
   scheduleForRunner(
     runnerId: string,

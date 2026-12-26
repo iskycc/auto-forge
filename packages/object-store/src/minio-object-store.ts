@@ -1,9 +1,12 @@
 import type {
+  IncompleteObjectUpload,
   JarObjectStorePort,
   ObjectDirectoryReader,
   ObjectWriteResult,
+  TemporaryObjectCleanupStore,
+  TemporaryObjectVersion,
 } from "@autoforge/application";
-import type { ObjectEntry } from "@autoforge/contracts";
+import type { ObjectEntry, TemporaryObjectCursor } from "@autoforge/contracts";
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { Client, type BucketItem, type ClientOptions } from "minio";
@@ -12,7 +15,9 @@ export type MinioObjectStoreOptions = ClientOptions & {
   bucket: string;
 };
 
-export class MinioObjectStore implements JarObjectStorePort, ObjectDirectoryReader {
+export class MinioObjectStore
+  implements JarObjectStorePort, ObjectDirectoryReader, TemporaryObjectCleanupStore
+{
   readonly storageKind = "minio" as const;
   private readonly client: Client;
   private readonly bucket: string;
@@ -82,6 +87,101 @@ export class MinioObjectStore implements JarObjectStorePort, ObjectDirectoryRead
   async delete(objectKey: string): Promise<void> {
     validateObjectKey(objectKey);
     await this.client.removeObject(this.bucket, objectKey);
+  }
+
+  async listTemporaryObjectVersions(prefix: string, cursor: TemporaryObjectCursor) {
+    validateObjectKey(prefix);
+    const page = await this.client.listObjectsQuery(this.bucket, prefix, "", {
+      Delimiter: "",
+      MaxKeys: 150,
+      IncludeVersion: true,
+      keyMarker: cursor.continuationKey ?? encodeQueryValue(cursor.key),
+      versionIdMarker: encodeQueryValue(cursor.token),
+    });
+    const items = page.objects.flatMap((object) => {
+      if (!object.name?.startsWith(prefix) || !object.lastModified) return [];
+      const versionId =
+        "versionId" in object && typeof object.versionId === "string"
+          ? object.versionId
+          : undefined;
+      return [
+        {
+          objectKey: object.name,
+          timestamp: object.lastModified,
+          versionId,
+          deleteMarker: "isDeleteMarker" in object && object.isDeleteMarker === true,
+        },
+      ];
+    });
+    if (!page.isTruncated || !page.keyMarker) return { items };
+    // MinIO can append cache metadata to the continuation marker. Compare actual keys
+    // when checking whether different versions of an object can straddle two pages.
+    const boundaryKey = items.reduce(
+      (last, { objectKey }) =>
+        Buffer.compare(Buffer.from(objectKey), Buffer.from(last)) > 0 ? objectKey : last,
+      "",
+    );
+    return {
+      items,
+      next: {
+        key: boundaryKey,
+        token: page.versionIdMarker ?? "",
+        continuationKey: encodeQueryValue(decodeURIComponent(page.keyMarker)),
+      },
+    };
+  }
+
+  async listTemporaryUploads(prefix: string, cursor: TemporaryObjectCursor) {
+    validateObjectKey(prefix);
+    const page = await this.client.listIncompleteUploadsQuery(
+      this.bucket,
+      prefix,
+      cursor.key,
+      encodeQueryValue(cursor.token),
+      "",
+    );
+    const window = page.uploads.slice(0, 100);
+    const last = window.at(-1);
+    return {
+      items: window
+        .filter(({ key }) => key.startsWith(prefix))
+        .map(({ key, uploadId, initiated }) => ({
+          objectKey: key,
+          uploadId,
+          timestamp: initiated,
+        })),
+      ...(last && (page.isTruncated || window.length < page.uploads.length)
+        ? { next: { key: last.key, token: last.uploadId } }
+        : {}),
+    };
+  }
+
+  async deleteTemporaryObjectVersions(entries: TemporaryObjectVersion[]) {
+    if (!entries.length) return;
+    const targets = entries.map(({ objectKey, versionId }) => {
+      validateObjectKey(objectKey);
+      if (!versionId) throw new Error("Temporary object deletion requires an exact version ID.");
+      return { name: objectKey, versionId };
+    });
+    const errors = await this.client.removeObjects(this.bucket, targets);
+    if (errors.some((item) => item?.Error))
+      throw new Error("MinIO rejected deletion of one or more temporary object versions.");
+  }
+
+  async abortTemporaryUpload(entry: IncompleteObjectUpload) {
+    validateObjectKey(entry.objectKey);
+    if (!entry.uploadId) throw new Error("Temporary upload deletion requires an exact upload ID.");
+    try {
+      await this.client.abortMultipartUpload(this.bucket, entry.objectKey, entry.uploadId);
+    } catch (error) {
+      if (
+        !error ||
+        typeof error !== "object" ||
+        !("code" in error) ||
+        error.code !== "NoSuchUpload"
+      )
+        throw error;
+    }
   }
 
   async exists(objectKey: string): Promise<boolean> {
@@ -192,14 +292,23 @@ export class MinioObjectStore implements JarObjectStorePort, ObjectDirectoryRead
     return Buffer.concat(chunks);
   }
 
-  async read(objectKey: string): Promise<Uint8Array> {
+  read(objectKey: string): Promise<Uint8Array>;
+  read(objectKey: string, maximumBytes: number): Promise<Uint8Array | undefined>;
+  async read(objectKey: string, maximumBytes = Infinity): Promise<Uint8Array | undefined> {
     validateObjectKey(objectKey);
     const stream = await this.client.getObject(this.bucket, objectKey);
     const chunks: Buffer[] = [];
+    let bytes = 0;
     for await (const chunk of stream) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += buffer.length;
+      if (bytes > maximumBytes) {
+        stream.destroy();
+        return;
+      }
+      chunks.push(buffer);
     }
-    return Buffer.concat(chunks);
+    return Buffer.concat(chunks, bytes);
   }
 
   async ready(): Promise<void> {
@@ -237,6 +346,14 @@ export class MinioObjectStore implements JarObjectStorePort, ObjectDirectoryRead
       notes,
     };
   }
+}
+
+// These SDK methods insert some listing markers into the query without URI-escaping them.
+function encodeQueryValue(value: string): string {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/gu,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
 }
 
 function validateObjectKey(objectKey: string): void {

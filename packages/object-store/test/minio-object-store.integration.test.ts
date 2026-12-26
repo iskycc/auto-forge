@@ -11,6 +11,135 @@ const accessKey = process.env.AUTOFORGE_TEST_MINIO_ACCESS_KEY;
 const secretKey = process.env.AUTOFORGE_TEST_MINIO_SECRET_KEY;
 
 describe.skipIf(!endpoint || !accessKey || !secretKey)("MinioObjectStore", () => {
+  it("requires the exact null version in an unversioned bucket and keeps all objects if a deletion batch is malformed", async () => {
+    const url = new URL(endpoint!);
+    const bucket = `autoforge-${randomUUID()}`;
+    const options = {
+      endPoint: url.hostname,
+      port: Number(url.port),
+      useSSL: url.protocol === "https:",
+      accessKey: accessKey!,
+      secretKey: secretKey!,
+      bucket,
+    };
+    const client = new Client(options);
+    const store = new MinioObjectStore(options);
+    const prefix = "temporary/";
+    const expired = `${prefix}expired.json`;
+    const protectedKey = `${prefix}live.json`;
+    const oversized = `${prefix}large-manifest.json`;
+    const start = { key: "", token: "" };
+    await client.makeBucket(bucket);
+    try {
+      await client.putObject(bucket, expired, "expired");
+      await client.putObject(bucket, protectedKey, "live");
+      const { items } = await store.listTemporaryObjectVersions(prefix, start);
+      const candidate = items.find(({ objectKey }) => objectKey === expired)!;
+      const protectedVersion = items.find(({ objectKey }) => objectKey === protectedKey)!;
+      expect(candidate).toMatchObject({ versionId: "null", deleteMarker: false });
+      await expect(
+        store.deleteTemporaryObjectVersions([
+          candidate,
+          { ...protectedVersion, versionId: undefined },
+        ]),
+      ).rejects.toThrow("exact version ID");
+      expect(await store.exists(expired)).toBe(true);
+      await store.deleteTemporaryObjectVersions([candidate]);
+      expect(await store.exists(expired)).toBe(false);
+      expect(Buffer.from(await store.read(protectedKey)).toString()).toBe("live");
+      expect((await store.listTemporaryObjectVersions(prefix, start)).items).toEqual([
+        protectedVersion,
+      ]);
+      await client.putObject(bucket, oversized, Buffer.alloc(1024 * 1024, 65));
+      await expect(store.read(oversized, 1024)).resolves.toBeUndefined();
+      await expect(store.readRange(oversized, 0, 4)).resolves.toEqual(Buffer.from("AAAA"));
+    } finally {
+      await client.removeObjects(bucket, [expired, protectedKey, oversized]);
+      await client.removeBucket(bucket);
+    }
+  });
+
+  it("deletes a listed older version and aborts only one upload when a newer version and another upload share the key", async () => {
+    const url = new URL(endpoint!);
+    const bucket = `autoforge-${randomUUID()}`;
+    const options = {
+      endPoint: url.hostname,
+      port: Number(url.port),
+      useSSL: url.protocol === "https:",
+      accessKey: accessKey!,
+      secretKey: secretKey!,
+      bucket,
+    };
+    const client = new Client(options);
+    const store = new MinioObjectStore(options);
+    const key = "temporary/reused.json";
+    const start = { key: "", token: "" };
+    await client.makeBucket(bucket);
+    try {
+      await client.setBucketVersioning(bucket, { Status: "Enabled" });
+      await client.putObject(bucket, key, "old");
+      const candidate = (await store.listTemporaryObjectVersions(key, start)).items[0]!;
+      const oldUploadId = await client.initiateNewMultipartUpload(bucket, key, {});
+      const currentUploadId = await client.initiateNewMultipartUpload(bucket, key, {});
+      await client.putObject(bucket, key, "newer version");
+      const upload = (await store.listTemporaryUploads(key, start)).items.find(
+        ({ uploadId }) => uploadId === oldUploadId,
+      )!;
+      await store.abortTemporaryUpload(upload);
+      await store.abortTemporaryUpload(upload);
+      await store.deleteTemporaryObjectVersions([candidate]);
+      expect(Buffer.from(await store.read(key)).toString()).toBe("newer version");
+      expect((await store.listTemporaryObjectVersions(key, start)).items).toHaveLength(1);
+      expect(
+        (await store.listTemporaryUploads(key, start)).items.map(({ uploadId }) => uploadId),
+      ).toEqual([currentUploadId]);
+    } finally {
+      const tasks = (await store.listTemporaryUploads(key, start)).items;
+      for (const task of tasks) await store.abortTemporaryUpload(task);
+      await store.deleteTemporaryObjectVersions(
+        (await store.listTemporaryObjectVersions(key, start)).items,
+      );
+      await client.removeBucket(bucket);
+    }
+  });
+
+  it("continues a temporary object scan after deleting the last version from the previous page", async () => {
+    const url = new URL(endpoint!);
+    const bucket = `autoforge-${randomUUID()}`;
+    const options = {
+      endPoint: url.hostname,
+      port: Number(url.port),
+      useSSL: url.protocol === "https:",
+      accessKey: accessKey!,
+      secretKey: secretKey!,
+      bucket,
+    };
+    const client = new Client(options);
+    const store = new MinioObjectStore(options);
+    const prefix = "temporary/";
+    const start = { key: "", token: "" };
+    await client.makeBucket(bucket);
+    try {
+      await client.setBucketVersioning(bucket, { Status: "Enabled" });
+      for (let index = 0; index < 151; index++)
+        await client.putObject(bucket, `${prefix}${index.toString().padStart(3, "0")}`, "fixture");
+      const first = await store.listTemporaryObjectVersions(prefix, start);
+      expect(first.items).toHaveLength(150);
+      expect(first.next).toMatchObject({ key: `${prefix}149`, token: expect.any(String) });
+      await store.deleteTemporaryObjectVersions(first.items);
+      const remaining = await store.listTemporaryObjectVersions(prefix, first.next!);
+      expect(remaining.items).toMatchObject([{ objectKey: `${prefix}150`, deleteMarker: false }]);
+      expect(remaining.next).toBeUndefined();
+    } finally {
+      for (let page = 0; page < 3; page++) {
+        const versions = await store.listTemporaryObjectVersions(prefix, start);
+        await store.deleteTemporaryObjectVersions(versions.items);
+        if (!versions.next) break;
+      }
+      await client.removeBucket(bucket);
+    }
+  });
+
   it("lists immediate objects and prefixes using the continuation token for the same level", async () => {
     const url = new URL(endpoint!);
     const bucket = `autoforge-${randomUUID()}`;
@@ -89,6 +218,11 @@ describe.skipIf(!endpoint || !accessKey || !secretKey)("MinioObjectStore", () =>
         (await store.list({ limit: 10, prefix: "projects/project-1/jars/" })).items,
       ).toHaveLength(1);
       await expect(store.read(written.objectKey)).resolves.toEqual(Buffer.from(content));
+      await expect(store.read(written.objectKey, content.length)).resolves.toEqual(
+        Buffer.from(content),
+      );
+      await expect(store.read(written.objectKey, content.length - 1)).resolves.toBeUndefined();
+      await expect(store.exists(written.objectKey)).resolves.toBe(true);
       expect(Buffer.from(await store.readRange(written.objectKey, 2, 4))).toEqual(
         Buffer.from(content).subarray(2, 6),
       );

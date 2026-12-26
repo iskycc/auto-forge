@@ -20,10 +20,11 @@ import {
 import { aiAgentTextTokens, type AiAgentConversations } from "./ai-agent-conversations";
 import { aiAgentReply, type AiAgentOperations } from "./ai-agent-operations";
 import { formatAiAgentReportTime } from "./ai-agent-report-time";
-import { aiAgentInstructions, readAiAgentExecutionListQuestion } from "./ai-agent-tools";
+import { aiAgentInstructions } from "./ai-agent-tools";
 import {
   aiAgentAuthorizationRevoked,
   authorizedAiAgentReply,
+  canReadAiAgentResult,
   resolveAiAgentActor,
 } from "./ai-agent-access";
 import { AI_KEY_PURPOSE } from "./ai-analysis";
@@ -121,12 +122,8 @@ export class AiAgentWorker {
     if (!actor) return aiAgentReply(aiAgentAuthorizationRevoked);
     const { operations } = this.dependencies;
     switch (work.phase) {
-      case "queued": {
-        const choice = choiceNumber(work.content);
-        if (choice === null) return this.requestPlan(work, actor, signal);
-        const previous = await this.dependencies.conversations.previousReply(work);
-        return operations.choose(actor, previous, choice);
-      }
+      case "queued":
+        return this.requestPlan(work, actor, signal);
       case "action":
         return operations.apply(work, actor);
       case "waiting":
@@ -144,9 +141,6 @@ export class AiAgentWorker {
     const { models, model, ids, clock, cipher, operations, conversations, timeZone } =
       this.dependencies;
     const zone = timeZone();
-    const executionList = readAiAgentExecutionListQuestion(work.content);
-    if (executionList) return operations.plan(requester, executionList, zone);
-
     const settings = await models.configuration();
     const configuration = settings.configuration;
     if (!configuration) return aiAgentReply("平台尚未配置助手使用的大模型，请联系管理员。");
@@ -217,7 +211,18 @@ export class AiAgentWorker {
     const call = readAiAgentToolCall(reply);
     if (!call) return aiAgentReply("未能识别有效的助手操作，请明确目标和要执行的操作后重试。");
     const actor = await resolveAiAgentActor(this.dependencies, work.actorId);
-    return actor ? operations.plan(actor, call, zone) : aiAgentReply(aiAgentAuthorizationRevoked);
+    if (!actor) return aiAgentReply(aiAgentAuthorizationRevoked);
+    if (call.name === "choose_execution_target") {
+      const previous = await conversations.previousReply(work);
+      return operations.choose(actor, previous, call.args.choice);
+    }
+    if (call.name === "resolve_case") {
+      const previous = call.args.continuePrevious ? await conversations.previousReply(work) : null;
+      const clarification =
+        previous && canReadAiAgentResult(previous, actor) ? previous.caseClarification : undefined;
+      return operations.planCase(actor, call.args, work.content, clarification);
+    }
+    return operations.plan(actor, call, zone);
   }
 
   private async deliver(
@@ -264,16 +269,4 @@ export class AiAgentWorker {
   private after(milliseconds: number) {
     return new Date(this.dependencies.clock.now().getTime() + milliseconds).toISOString();
   }
-}
-
-function choiceNumber(content: string): number | null {
-  const choice =
-    /^(?:选(?:择)?\s*)?第\s*([1-9][0-9]{0,2}|[一二两三四五六七八九十])\s*[个项][。!！]?$/u.exec(
-      content.normalize("NFKC").trim(),
-    )?.[1];
-  if (!choice) return null;
-  const numeric = Number(choice);
-  return Number.isNaN(numeric)
-    ? " 一二三四五六七八九十".indexOf(choice === "两" ? "二" : choice)
-    : numeric;
 }

@@ -409,6 +409,7 @@ async function createPlatformServices() {
         PostgresPlatformNodeRepository,
         NodeAttemptLogStore,
         PostgresLogDatabaseRepository,
+        PostgresLogExpiryCleanup,
         logStoragePlatformId,
         PostgresStorageMonitoringRepository,
         readPostgresStorageCapacity,
@@ -591,7 +592,12 @@ async function createPlatformServices() {
         await logRegistry.initializeDaily(config.logServer, uuidV7(), clock.now().toISOString());
       attemptLogs = routedLogs;
       const { LogDatabaseService } = await import("@autoforge/application");
-      logDatabases = new LogDatabaseService(logRegistry, clock, { next: () => uuidV7() });
+      logDatabases = new LogDatabaseService(
+        logRegistry,
+        clock,
+        { next: () => uuidV7() },
+        new PostgresLogExpiryCleanup(logRegistry, clock),
+      );
       const nats = await connect({
         servers: config.natsServers,
         ...(config.natsToken ? { token: config.natsToken } : {}),
@@ -1260,6 +1266,20 @@ async function createPlatformServices() {
         ),
       )
     : Promise.resolve();
+  const logExpiryLoop =
+    logDatabases && dispatcher
+      ? runPeriodic(scheduleAbort.signal, 3_000, "logs.cleanupExpired", async () => {
+          if (runtimePriority().backgroundAllowed())
+            await dispatcher.runPlatformMaintenance("expired-logs");
+        })
+      : Promise.resolve();
+  const temporaryObjectCleanupLoop =
+    logDatabases && dispatcher
+      ? runPeriodic(scheduleAbort.signal, 30_000, "storage.cleanupTemporaryObjects", async () => {
+          if (runtimePriority().backgroundAllowed())
+            await dispatcher.runPlatformMaintenance("temporary-objects");
+        })
+      : Promise.resolve();
   const retentionLoop =
     config.mode === "lite"
       ? runPeriodic(scheduleAbort.signal, 3_600_000, "retention.cleanup", async () => {
@@ -1288,6 +1308,8 @@ async function createPlatformServices() {
         executionRecoveryLoop,
         nodeCleanupLoop,
         logDatabaseHeartbeatLoop,
+        logExpiryLoop,
+        temporaryObjectCleanupLoop,
         runtimeNoticeLoop,
       ]);
       if (conversationCache !== cache) await conversationCache.close();

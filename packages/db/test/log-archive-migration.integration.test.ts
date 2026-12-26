@@ -10,6 +10,7 @@ for (const dialect of ["sqlite", "postgresql"] as const)
   for (const suffix of [
     "_daily_logs_and_monthly_archives.sql",
     "_log_archive_volumes_and_copy_lifecycle.sql",
+    ...(dialect === "postgresql" ? ["_log_storage_cleanup.sql"] : []),
   ])
     describe.skipIf(dialect === "postgresql" && !postgresUrl)(
       `${dialect} ${suffix} migration`,
@@ -45,6 +46,7 @@ for (const dialect of ["sqlite", "postgresql"] as const)
               "INSERT INTO log_databases(id,name,address,connection_encrypted,created_at) VALUES('legacy','old','old-host:5432/logs','encrypted-fixture','2026-10-01'); INSERT INTO run_batch_log_storage(batch_id,database_id,stored_bytes) VALUES('old-batch','legacy',1234);",
             );
             const lifecycle = suffix.includes("volumes");
+            const expiryCleanup = suffix.includes("storage_cleanup");
             if (lifecycle)
               await execute(
                 "INSERT INTO log_archive_jobs(id,month,status,object_key,sha256,index_sha256,requested_by,created_at,updated_at) VALUES('old-archive','2026-10','completed','legacy.zip','sha','index-sha','admin','2026-10-28','2026-10-28');",
@@ -60,6 +62,10 @@ for (const dialect of ["sqlite", "postgresql"] as const)
               expect(
                 await rows("SELECT object_key FROM log_archive_jobs WHERE id='old-archive'"),
               ).toEqual([{ object_key: "legacy.zip" }]);
+            } else if (expiryCleanup) {
+              expect(
+                await rows("SELECT to_regclass('attempt_log_expirations') AS table_name"),
+              ).toEqual([{ table_name: null }]);
             } else
               expect(
                 await rows(
@@ -85,6 +91,11 @@ for (const dialect of ["sqlite", "postgresql"] as const)
                 },
               ]);
               expect(await rows("SELECT * FROM log_archive_download_receipts")).toEqual([]);
+            }
+            if (expiryCleanup) {
+              expect(await rows("SELECT * FROM log_expiry_cleanups")).toEqual([]);
+              expect(await rows("SELECT * FROM attempt_log_expirations")).toEqual([]);
+              expect(await rows("SELECT * FROM temporary_object_cleanup_state")).toEqual([]);
             }
             expect(
               await rows(

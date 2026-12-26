@@ -16,6 +16,7 @@ import {
   type WebResourcePlan,
 } from "../src/lib/worker-sizing.ts";
 import type {
+  PlatformMaintenanceOperation,
   WorkRequest,
   WorkResponse,
   WorkTask,
@@ -59,9 +60,7 @@ export class BackgroundWorkerPool {
     return this.nextLane().dispatch({ kind: "background-job", job }, signal);
   }
 
-  runPlatformMaintenance(
-    operation: "notifications" | "retention" | "log-archives" | "orphan-logs",
-  ): Promise<unknown> {
+  runPlatformMaintenance(operation: PlatformMaintenanceOperation): Promise<unknown> {
     return this.nextLane().dispatch({ kind: "platform-maintenance", operation });
   }
 
@@ -150,9 +149,7 @@ export class WorkerPool implements WorkDispatcher {
           );
   }
 
-  async runPlatformMaintenance(
-    operation: "notifications" | "retention" | "log-archives",
-  ): Promise<boolean> {
+  async runPlatformMaintenance(operation: PlatformMaintenanceOperation): Promise<boolean> {
     const lane = this.maintenanceLanes.reduce((least, candidate) =>
       candidate.pendingCount < least.pendingCount ? candidate : least,
     );
