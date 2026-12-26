@@ -22,6 +22,8 @@ Worker AI 初步用例分析的范围与约束见[需求与实现指导](./docs/
 
 在仓库中可按 [普通 TestNG 用例执行 Wiki](./wiki/README.md) 操作。九个章节用同一批次的实例截图，从创建版本到导出失败分析表格。
 
+现场培训可使用 [AutoForge 平台使用培训（PPTX）](./wiki/autoforge-platform-training.pptx)。课件结合架构示意图和实拍页面，讲解 Lite／Full 原理、订单服务回归实操、扩展接入与常见排障。操作细节和参考文档位于演讲者备注。
+
 **功能更新必须同步更新项目使用文档。** 在同一变更中维护 [文档内容](./apps/web/src/lib/user-documentation/)、相关示意图、权限说明和公开页面入口，保留既有文档路径及章节锚点；仅更新 CHANGELOG 或架构文档不能替代使用文档更新。维护和验证方式见[文档中心说明](./docs/architecture/user-documentation.md)。
 
 工作台地址可携带项目、版本、测试阶段及页面选择。打开任务详情后点击“任务配置”，即可复制直达该任务表单的链接。链接接收者登录后按自身权限访问，操作说明见 `/docs/project-versions#page-links`。
