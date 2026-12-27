@@ -1,4 +1,4 @@
-import { caseSuiteMemberRemarkSchema } from "./case-suite-membership";
+import { caseSuiteMemberRemarkSchema } from "./case-suite-membership.ts";
 import { z } from "zod";
 
 export const ddtScopeClearInputSchema = z

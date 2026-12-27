@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ddtCaseKindSchema, ddtCellValueSchema, ddtScopeSchema } from "./ddt";
+import { ddtCaseKindSchema, ddtCellValueSchema, ddtScopeSchema } from "./ddt.ts";
 
 export const DDT_VALUE_REPLACEMENT_BATCH_SIZE = 16;
 export const DDT_VALUE_REPLACEMENT_PREVIEW_PAGE_SIZE = 256;
