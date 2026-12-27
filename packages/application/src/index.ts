@@ -61,6 +61,7 @@ export { readBatchPage } from "./read-batch-page";
 export * from "./read-directory-branch";
 export * from "./runtime-notifications";
 export * from "./search-ddt-values";
+export * from "./replace-ddt-values";
 export * from "./inherit-ddt-cases";
 export * from "./initialize-project-version";
 export * from "./ddt-change-requests";

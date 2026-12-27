@@ -23,7 +23,7 @@ export function LogExpiryCleanupDialog({
   const url = `/api/v1/settings/log-databases/${encodeURIComponent(database.id)}/expiry-cleanup`;
   const [cleanup, setCleanup] = useState<LogExpiryCleanup | null>();
   const [requesting, setRequesting] = useState(false);
-  const [revision, setRevision] = useState(0);
+  const [refreshGeneration, setRefreshGeneration] = useState(0);
   const [error, setError] = useState("");
   const active = cleanup?.status === "queued" || cleanup?.status === "running";
 
@@ -53,7 +53,7 @@ export function LogExpiryCleanupDialog({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [url, revision]);
+  }, [url, refreshGeneration]);
 
   async function start() {
     setRequesting(true);
@@ -67,7 +67,7 @@ export function LogExpiryCleanupDialog({
       if (!response.ok) throw await readApiError(response, "提交日志清理失败。");
       const result = (await response.json()) as { cleanup: LogExpiryCleanup };
       setCleanup(result.cleanup);
-      setRevision((value) => value + 1);
+      setRefreshGeneration((value) => value + 1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "提交日志清理失败。");
     } finally {

@@ -1107,7 +1107,13 @@ export function DdtManagementWorkspace({
 
         {isApiTab ? <DdtApiReference scope={scope} labels={scopeLabels} /> : null}
         {tab === "search" ? (
-          <DdtValueSearch key={JSON.stringify(scope)} scope={scope} labels={scopeLabels} />
+          <DdtValueSearch
+            key={JSON.stringify(scope)}
+            scope={scope}
+            labels={scopeLabels}
+            canManage={canManage}
+            onCaseContentChanged={() => setCaseContentEpoch((epoch) => epoch + 1)}
+          />
         ) : null}
 
         {!busy && tab === "overview" ? (

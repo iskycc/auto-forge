@@ -39,6 +39,7 @@ export type DdtValueSearchCandidate = {
   id: string;
   caseId: string;
   srNum: string;
+  revision: number;
   cursor: string;
   data: DdtCaseData;
 };

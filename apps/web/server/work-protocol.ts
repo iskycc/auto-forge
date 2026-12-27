@@ -71,6 +71,7 @@ export type WorkTask =
   | { kind: "rerun-case-from-attempt"; input: unknown }
   | { kind: "case-log-rerun-configuration"; input: unknown }
   | { kind: "search-ddt-values"; input: unknown }
+  | { kind: "replace-ddt-values"; input: unknown }
   | { kind: "initialize-version"; input: unknown }
   | { kind: "inherit-ddt-cases"; input: unknown }
   | { kind: "inherit-testng-cases"; input: unknown }

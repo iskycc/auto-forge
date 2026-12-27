@@ -209,6 +209,7 @@ export class PostgresDdtRepository implements DdtRepository {
       id: string;
       caseId: string;
       srNum: string;
+      revision: number;
       cursor: string;
       dataJson: string;
     }>(
@@ -221,7 +222,7 @@ export class PostgresDdtRepository implements DdtRepository {
         SELECT id, row_number() OVER (ORDER BY case_id_normalized) AS ordinal,
           sum(bytes) OVER (ORDER BY case_id_normalized) AS total_bytes FROM candidates
       )
-      SELECT id, case_id AS "caseId", sr_num AS "srNum", case_id_normalized AS cursor, data_json AS "dataJson"
+      SELECT id, case_id AS "caseId", sr_num AS "srNum", revision, case_id_normalized AS cursor, data_json AS "dataJson"
       FROM ddt_cases WHERE id IN (SELECT id FROM bounded WHERE ordinal = 1 OR total_bytes <= 2097152)
       ORDER BY case_id_normalized
     `,
@@ -930,7 +931,11 @@ export class PostgresDdtRepository implements DdtRepository {
         );
         const current = currentResult.rows[0];
         if (!current) throw new DomainError("DDT_CASE_NOT_FOUND", "指定的 DDT 用例不存在。");
-        if (current.revision !== record.expectedRevision) revisionConflict();
+        if (
+          (record.expectedId !== undefined && current.id !== record.expectedId) ||
+          current.revision !== record.expectedRevision
+        )
+          revisionConflict();
         const before = parseCaseData(current.data_json);
         if (ddtKindOf(before) !== ddtKindOf(record.nextData))
           throw ddtCaseKindConflict(record.caseId);

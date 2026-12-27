@@ -4,6 +4,27 @@ All user-visible changes are recorded here. AutoForge follows semantic versionin
 also list database migrations, persisted-configuration changes, compatibility changes, offline assets,
 and known limitations.
 
+## 1.25.20 - 2026-12-27
+
+### Added
+
+- 普通 DDT 和 DDT 用户旅程的「高级检索」支持精确替换字段值，按当前项目、版本、测试阶段与用例类型预览命中范围，确认后分批写入。匹配区分大小写、空格及数据类型，支持文本和 JSON 标量，保留字段名、CaseID、srNum 与旅程表头。
+- 替换沿用字段模板校验、用例修订号保护和修改历史。预览后发生并发编辑时提示重新预览，已提交批次保留。站内文档同步增加操作说明与示意图。
+
+### Fixed
+
+- 修正日志清理弹窗的刷新序号命名及临时对象清理测试的 Promise 写法，使现有 UI 规范与 ES2022 类型检查一致。
+- 固定公开执行链接切换或解绑遇到并发修订冲突时，使用平台统一的冲突提示。
+
+### Migration and compatibility
+
+- Lite 和 Full 沿用已有数据库结构、配置及 Runner 协议。Full 的 Web 与 Worker 应同步升级。离线交付包含 amd64、arm64 后端镜像、Compose 部署包及签名发布元数据。
+
+### Verification
+
+- Lite、Full 的实际字段替换及 Lite 原有高级检索、分页端到端场景通过。已检查 1024 × 768 与 1536 × 960 的普通 DDT 和用户旅程弹窗截图，定向测试覆盖完整值匹配、模板校验、范围、修订冲突与编辑历史。
+- 本次采用快速发布，保留双架构镜像构建、启动与内置资源、SBOM、签名和资产完整性校验。标准 CI、Release checks 与发布后完整验收跳过。
+
 ## 1.25.19 - 2026-12-26
 
 ### Added

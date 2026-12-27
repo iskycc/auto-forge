@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_PROJECT_ID, type DdtCaseData } from "@autoforge/domain";
-import { searchDdtValues } from "@autoforge/application";
+import {
+  applyDdtValueReplacement,
+  previewDdtValueReplacement,
+  searchDdtValues,
+} from "@autoforge/application";
 import { createSqliteDatabase } from "../src/database";
 import { createPostgresDatabase } from "../src/postgres-database";
 import { SqliteDdtRepository } from "../src/sqlite-ddt";
@@ -16,7 +20,7 @@ for (const dialect of ["sqlite", "postgres"] as const) {
   describe.skipIf(dialect === "postgres" && !process.env.AUTOFORGE_TEST_POSTGRES_URL)(
     `${dialect} value search`,
     () => {
-      it("isolates scope, reads current values, bounds bytes and resumes across sparse matches", async () => {
+      it("isolates scope, bounds search windows and checks exact replacement against stored revisions", async () => {
         const directory = await mkdtemp(resolve(tmpdir(), "ddt-value-search-"));
         const sqlite =
           dialect === "sqlite"
@@ -107,6 +111,30 @@ for (const dialect of ["sqlite", "postgres"] as const) {
               matches: [{ path: ["value"] }, { path: ["用户旅程", "step1", "literal.key[0]"] }],
             },
           ]);
+          const standardScope = { ...scope, caseKind: "standard" as const };
+          const exactPreview = {
+            operation: "preview" as const,
+            originalValue: "other",
+            replacementValue: "new",
+          };
+          const firstPreview = await previewDdtValueReplacement(
+            repository,
+            standardScope,
+            exactPreview,
+            async () => "continue",
+          );
+          expect(firstPreview.matches).toHaveLength(256);
+          const remainingPreview = await previewDdtValueReplacement(
+            repository,
+            standardScope,
+            { ...exactPreview, cursor: firstPreview.nextCursor },
+            async () => "continue",
+          );
+          expect(
+            firstPreview.matches.concat(remainingPreview.matches).map(({ caseId }) => caseId),
+          ).toEqual(
+            Array.from({ length: 300 }, (_, index) => `CASE-${String(index).padStart(4, "0")}`),
+          );
           const unionQuery = { ...scope, keywords: ["other", "payment", "钱包"], limit: 20 };
           const unionIndex = await searchDdtValues(
             repository,
@@ -229,6 +257,129 @@ for (const dialect of ["sqlite", "postgres"] as const) {
           expect(ids).toEqual(
             Array.from({ length: 41 }, (_, index) => `PAGED-${String(index).padStart(3, "0")}`),
           );
+
+          const matching = {
+            CaseID: "REPLACE-Z",
+            srNum: "SR",
+            text: "abc",
+            like: "abcd",
+            abc: "key",
+          };
+          const record = { CaseID: "REPLACE-Y", srNum: "SR", text: "abc" };
+          await insert(matching.CaseID, matching);
+          await insert(record.CaseID, record);
+          const values = { originalValue: "abc", replacementValue: "edf" };
+          const preview = await previewDdtValueReplacement(
+            repository,
+            standardScope,
+            { operation: "preview", ...values },
+            async () => "continue",
+          );
+          expect(preview.matches.map(({ caseId, fieldCount }) => [caseId, fieldCount])).toEqual([
+            [record.CaseID, 1],
+            [matching.CaseID, 1],
+          ]);
+          const cases = preview.matches.map(({ id, caseId, revision }) => ({
+            id,
+            caseId,
+            revision,
+          }));
+          const options = {
+            clock: { now: () => new Date(now) },
+            ids: { next: randomUUID },
+          };
+          const apply = { operation: "apply" as const, ...values, cases };
+          const reference = cases[1]!;
+          await execute("UPDATE ddt_cases SET revision = revision + 1 WHERE id = ?", [
+            reference.id,
+          ]);
+          await expect(
+            applyDdtValueReplacement(repository, standardScope, apply, options),
+          ).rejects.toMatchObject({ code: "DDT_CASE_REVISION_CONFLICT" });
+          expect((await repository.getCases(standardScope, [record.CaseID]))[0]?.data).toEqual(
+            record,
+          );
+
+          const latest = { ...reference, revision: reference.revision + 1 };
+          await expect(
+            repository.updateCases([
+              {
+                scope: standardScope,
+                caseId: latest.caseId,
+                expectedId: randomUUID(),
+                expectedRevision: latest.revision,
+                nextData: { ...matching, text: "wrong-row" },
+                historyId: randomUUID(),
+                historyType: "bulk_edit",
+                sourceName: "test",
+                updatedAt: now,
+              },
+            ]),
+          ).rejects.toMatchObject({ code: "DDT_CASE_REVISION_CONFLICT" });
+          expect(
+            await applyDdtValueReplacement(
+              repository,
+              standardScope,
+              { ...apply, cases: [cases[0]!, latest] },
+              options,
+            ),
+          ).toEqual({ updatedCount: 2, fieldCount: 2 });
+          await expect(
+            applyDdtValueReplacement(repository, standardScope, apply, options),
+          ).rejects.toMatchObject({ code: "DDT_CASE_REVISION_CONFLICT" });
+          expect((await repository.getCases(standardScope, [matching.CaseID]))[0]?.data).toEqual({
+            ...matching,
+            text: "edf",
+          });
+          const history = await repository.listHistory({
+            ...standardScope,
+            caseId: matching.CaseID,
+            limit: 10,
+          });
+          expect(history.items).toMatchObject([
+            { changeType: "bulk_edit", sourceName: "DDT 精确替换", changes: [{ field: "text" }] },
+          ]);
+          await repository.writeTemplate({
+            ...standardScope,
+            id: randomUUID(),
+            srNum: "SR",
+            name: "Text template",
+            description: "",
+            rules: [
+              { field: "text", type: "string", required: true },
+              { field: "missing", type: "string", required: false, defaultValue: "default" },
+            ],
+            now,
+          });
+          const currentReference = { ...latest, revision: latest.revision + 1 };
+          await expect(
+            applyDdtValueReplacement(
+              repository,
+              standardScope,
+              {
+                operation: "apply",
+                cases: [currentReference],
+                originalValue: "edf",
+                replacementValue: "",
+              },
+              options,
+            ),
+          ).rejects.toMatchObject({ code: "DDT_TEMPLATE_VALIDATION_FAILED" });
+          await applyDdtValueReplacement(
+            repository,
+            standardScope,
+            {
+              operation: "apply",
+              cases: [currentReference],
+              originalValue: "edf",
+              replacementValue: "新值",
+            },
+            options,
+          );
+          expect((await repository.getCases(standardScope, [matching.CaseID]))[0]?.data).toEqual({
+            ...matching,
+            text: "新值",
+          });
         } finally {
           if (postgres)
             await postgres.pool.query("DELETE FROM project_versions WHERE id = $1", [

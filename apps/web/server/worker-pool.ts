@@ -2,6 +2,7 @@ import {
   isRuntimeDatabaseContention,
   type RuntimeDiagnosticContext,
 } from "@autoforge/contracts/runtime-diagnostics";
+import { DDT_VALUE_REPLACEMENT_DEFERRED } from "@autoforge/contracts/ddt-value-replacement";
 import { runtimePriority } from "../src/lib/runtime-priority.ts";
 import { detectRuntimeResources } from "@autoforge/platform-config/runtime-resources";
 import { Worker } from "node:worker_threads";
@@ -249,18 +250,37 @@ export class WorkerPool implements WorkDispatcher {
   }
 
   searchDdtValues(input: unknown, signal: AbortSignal): Promise<unknown> {
+    return this.dispatchDdtValueWork({ kind: "search-ddt-values", input }, signal);
+  }
+
+  replaceDdtValues(input: unknown, signal: AbortSignal): Promise<unknown> {
+    return this.dispatchDdtValueWork({ kind: "replace-ddt-values", input }, signal);
+  }
+
+  private dispatchDdtValueWork(
+    task: Extract<WorkTask, { kind: "search-ddt-values" | "replace-ddt-values" }>,
+    signal: AbortSignal,
+  ): Promise<unknown> {
     const lane = this.maintenanceLanes.reduce((least, candidate) =>
       candidate.pendingCount < least.pendingCount ? candidate : least,
     );
     if (lane.pendingCount >= 2) {
       return Promise.reject(
-        Object.assign(new Error("检索繁忙，请稍后重试。"), {
-          name: "DomainError",
-          code: "PLATFORM_BUSY",
-        }),
+        Object.assign(
+          new Error(
+            task.kind === "search-ddt-values"
+              ? "检索繁忙，请稍后重试。"
+              : "字段值替换繁忙，请稍后重试。",
+          ),
+          {
+            name: "DomainError",
+            code:
+              task.kind === "search-ddt-values" ? "PLATFORM_BUSY" : DDT_VALUE_REPLACEMENT_DEFERRED,
+          },
+        ),
       );
     }
-    return lane.dispatch({ kind: "search-ddt-values", input }, signal);
+    return lane.dispatch(task, signal);
   }
 
   async triggerDueSchedules(): Promise<number> {
@@ -544,6 +564,7 @@ class WorkerLane {
           task.kind === "clear-ddt-scope" ||
           task.kind === "background-job" ||
           task.kind === "search-ddt-values" ||
+          task.kind === "replace-ddt-values" ||
           task.kind === "inherit-ddt-cases" ||
           task.kind === "inherit-testng-cases" ||
           task.kind === "initialize-version" ||

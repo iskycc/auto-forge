@@ -257,6 +257,45 @@ export const caseAssetGuides: readonly DocumentationArticle[] = [
         links: [{ label: "维护 SR 标签及按标签选择", topic: "sr-associations", section: "tags" }],
       },
       {
+        id: "replace-field-values",
+        title: "精确替换用例字段值",
+        keywords: ["替换用例内容", "精确匹配", "字段值", "批量替换", "按字段值检索", "用户旅程"],
+        diagram: {
+          title: "用 edf 替换 abc",
+          caption: "预览按完整字段值统计，确认后写入用例修改历史。",
+          nodes: [
+            { title: "填写原值", detail: "abc" },
+            { title: "核对匹配", detail: "abc 命中，ab、abcd 和 ABC 保留" },
+            { title: "确认替换", detail: "命中的字段值写入 edf" },
+          ],
+        },
+        steps: [
+          {
+            title: "打开替换",
+            detail:
+              "在“DDT 用例”或“DDT 用户旅程”进入“高级检索”，点击“替换字段值”。需要当前项目的用例管理权限。",
+          },
+          {
+            title: "输入原值和新值",
+            detail:
+              "文本按完整内容匹配，区分大小写和空格。原值填 abc 时，ab、abcd 和 ABC 都保留。处理数字、布尔值或 null 时选择“JSON 值”。",
+          },
+          {
+            title: "预览并确认",
+            detail:
+              "核对影响的用例数、字段值数和示例。范围是当前项目、版本、阶段与用例类型下的正式用例，用户旅程包含各步骤。",
+          },
+          {
+            title: "查看变更",
+            detail:
+              "替换沿用字段模板校验，保留字段名、CaseID、srNum 和表头。到用例详情查看修改前后的值及操作人。",
+          },
+        ],
+        paragraphs: [
+          "替换分批写入。预览后若用例被修改，已确认的批次仍会保留，请重新预览剩余匹配。替换为空文本会保留该字段，模板必填字段需填写有效的新值。",
+        ],
+      },
+      {
         id: "select-export",
         title: "选择范围与导出",
         paragraphs: [

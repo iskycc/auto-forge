@@ -17,6 +17,7 @@ export * from "./attempt-log-share";
 export * from "./public-execution-links";
 export * from "./public-suite-execution";
 export * from "./ddt";
+export * from "./ddt-value-replacement";
 export * from "./ddt-association-transfer";
 export * from "./ddt-recycle";
 export * from "./ddt-import-progress";

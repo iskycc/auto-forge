@@ -23,6 +23,14 @@ const initialTime = Date.parse("2026-12-26T10:00:00.000Z");
 const hour = 60 * 60_000;
 const signal = new AbortController().signal;
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
 function stagingKey() {
   return `${logPrefix}${randomUUID()}.json`;
 }
@@ -330,8 +338,8 @@ describe.skipIf(!postgresUrl)(
     });
 
     it("uses a single lease across workers and prevents a superseded worker from deleting its listed objects", async () => {
-      const listed = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
+      const listed = deferred();
+      const release = deferred();
       const expired = version(stagingKey(), hour);
       const contender = new PostgresTemporaryObjectCleanup(
         database,

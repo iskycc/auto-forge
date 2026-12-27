@@ -2,12 +2,17 @@ import { hasPermissionInAnyScope } from "@autoforge/domain";
 import { readReadyModel } from "@/lib/read-ready-model";
 import {
   createSingleCaseRunInputSchema,
+  DDT_CELL_MAX_TEXT_LENGTH,
   bulkDdtCaseIdsInputSchema,
   bulkUpdateDdtCasesInputSchema,
   confirmDdtImportInputSchema,
   ddtCaseListInputSchema,
   ddtValueSearchInputSchema,
   ddtValueSearchPageSchema,
+  ddtValueReplacementInputSchema,
+  ddtValueReplacementPreviewSchema,
+  ddtValueReplacementResultSchema,
+  ddtValueReplacementScopeSchema,
   ddtImportFilesQuerySchema,
   ddtImportCaseIdsSchema,
   ddtCategoryIdsSchema,
@@ -350,6 +355,29 @@ export async function POST(request: Request, context: Context): Promise<NextResp
     context,
     permission,
     async ({ identity, scope, services, labels, path, currentRequestId }) => {
+      if (matches(path, "value-replacement")) {
+        const replacementScope = ddtValueReplacementScopeSchema.parse(scope);
+        // A JSON escape may use six bytes per UTF-16 code unit.
+        const input = ddtValueReplacementInputSchema.parse(
+          await readJsonBody(request, 12 * DDT_CELL_MAX_TEXT_LENGTH + 64 * 1_024),
+        );
+        const dispatcher = workDispatcher();
+        if (!dispatcher?.replaceDdtValues)
+          throw new DomainError("PLATFORM_BUSY", "字段值替换服务暂时不可用，请稍后重试。");
+        const payload = await dispatcher.replaceDdtValues(
+          { scope: replacementScope, input, actorId: ddtActorId(identity) },
+          request.signal,
+        );
+        const headers = { "Cache-Control": "private, no-store" };
+        if (input.operation === "preview")
+          return NextResponse.json(ddtValueReplacementPreviewSchema.parse(payload), { headers });
+        const result = ddtValueReplacementResultSchema.parse(payload);
+        await audit(identity, services, scope, currentRequestId, "ddt_case.replace_values", {
+          caseKind: replacementScope.caseKind,
+          ...result,
+        });
+        return NextResponse.json(result, { headers });
+      }
       if (matches(path, "cases", "inherit")) {
         const input = inheritDdtCasesInputSchema.parse(await readJsonBody(request, 8 * 1_024));
         const source = {

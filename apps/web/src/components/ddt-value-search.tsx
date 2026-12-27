@@ -14,7 +14,7 @@ import { uiPatterns } from "@/components/ui/patterns";
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "next/navigation";
-import { Search, Eye, Plus, X } from "lucide-react";
+import { Search, Eye, Plus, Replace, X } from "lucide-react";
 import {
   DDT_VALUE_SEARCH_MAX_KEYWORDS,
   DDT_VALUE_SEARCH_MAX_TEXT_LENGTH,
@@ -27,6 +27,7 @@ import type { DdtScope } from "@autoforge/domain";
 import type { DdtScopeLabels } from "./ddt-api-reference";
 import { Button, Input } from "./ui";
 import { DdtCaseDataDialog } from "./ddt-case-data-dialog";
+import { DdtValueReplacementDialog } from "./ddt-value-replacement-dialog";
 import { ExpandableText } from "./expandable-text";
 import { DdtSearchPagination } from "./ddt-search-pagination";
 import { readApiErrorMessage } from "@/lib/client-api";
@@ -65,12 +66,23 @@ function searchConditions(keywords: string[]) {
   return (keywords.length ? keywords : [""]).map((keyword, id) => ({ id, keyword }));
 }
 
-export function DdtValueSearch({ scope, labels }: { scope: DdtScope; labels: DdtScopeLabels }) {
+export function DdtValueSearch({
+  scope,
+  labels,
+  canManage,
+  onCaseContentChanged,
+}: {
+  scope: DdtScope;
+  labels: DdtScopeLabels;
+  canManage: boolean;
+  onCaseContentChanged: () => void;
+}) {
   const parameters = useSearchParams();
   const urlKeywords = useMemo(() => parameters.getAll("ddtSearch"), [parameters]);
   const requestedPage = Number(parameters.get("ddtSearchPage") ?? 1);
   const urlPage = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
-  const activeWorkspace = parameters.get("tab");
+  const isCurrentWorkspace =
+    parameters.get("tab") === (scope.caseKind === "journey" ? "ddt-journey" : "ddt");
   const scopeQuery = ddtScopeParameters(scope).toString();
   const cacheKey = `ddt-value-search:v4:${scopeQuery}:`;
   const [conditions, setConditions] = useState(() => searchConditions(urlKeywords));
@@ -84,16 +96,20 @@ export function DdtValueSearch({ scope, labels }: { scope: DdtScope; labels: Ddt
   const [error, setError] = useState("");
   const [failedPage, setFailedPage] = useState<number>();
   const [previewCaseId, setPreviewCaseId] = useState<string>();
+  const [replacementOriginal, setReplacementOriginal] = useState<string>();
   const controller = useRef<AbortController | null>(null);
   const committedLocation = useRef(JSON.stringify([urlKeywords, urlPage]));
 
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => {
-    if (activeWorkspace === "ddt") return;
+    if (isCurrentWorkspace) return;
     controller.current?.abort();
-    const timer = window.setTimeout(() => setPreviewCaseId(undefined), 0);
+    const timer = window.setTimeout(() => {
+      setPreviewCaseId(undefined);
+      setReplacementOriginal(undefined);
+    }, 0);
     return () => window.clearTimeout(timer);
-  }, [activeWorkspace]);
+  }, [isCurrentWorkspace]);
   useEffect(() => {
     const location = JSON.stringify([urlKeywords, urlPage]);
     if (committedLocation.current === location) return;
@@ -375,6 +391,18 @@ export function DdtValueSearch({ scope, labels }: { scope: DdtScope; labels: Ddt
             >
               {pending ? <LoadingIcon size={16} /> : <Search size={16} />} 搜索
             </Button>
+            {canManage && (
+              <Button
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  const values = conditions.map(({ keyword }) => keyword).filter(Boolean);
+                  setReplacementOriginal(values.length === 1 ? values[0]! : "");
+                }}
+              >
+                <Replace size={16} /> 替换字段值
+              </Button>
+            )}
             {pending ? (
               <Button type="button" onClick={() => controller.current?.abort()}>
                 取消检索
@@ -523,7 +551,7 @@ export function DdtValueSearch({ scope, labels }: { scope: DdtScope; labels: Ddt
           />
         </>
       )}
-      {previewCaseId && activeWorkspace === "ddt" ? (
+      {previewCaseId && isCurrentWorkspace ? (
         <DdtCaseDataDialog
           key={previewCaseId}
           scope={scope}
@@ -531,6 +559,21 @@ export function DdtValueSearch({ scope, labels }: { scope: DdtScope; labels: Ddt
           onClose={() => setPreviewCaseId(undefined)}
         />
       ) : null}
+      {replacementOriginal !== undefined && isCurrentWorkspace && (
+        <DdtValueReplacementDialog
+          scope={scope}
+          labels={labels}
+          initialValue={replacementOriginal}
+          onClose={() => setReplacementOriginal(undefined)}
+          onChanged={() => {
+            onCaseContentChanged();
+            if (result) {
+              if (result.page !== 1) setLocation(result.keywords, 1);
+              void search(result.keywords);
+            }
+          }}
+        />
+      )}
     </section>
   );
 }

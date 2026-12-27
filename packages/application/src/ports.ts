@@ -1212,6 +1212,7 @@ export interface DdtRepository {
     records: Array<{
       scope: DdtScope;
       caseId: string;
+      expectedId?: string;
       expectedRevision: number;
       nextData: DdtCaseData;
       historyId: string;

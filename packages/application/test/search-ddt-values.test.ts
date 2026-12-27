@@ -8,6 +8,7 @@ const candidate = (id: string, value: string) => ({
   id,
   caseId: id,
   srNum: "SR",
+  revision: 1,
   cursor: id,
   data: { field: value },
 });

@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./ddt-value-replacement": "./src/ddt-value-replacement.ts",
     "./runtime-diagnostics": "./src/runtime-diagnostics.ts",
     "./memory-admission": "./src/memory-admission.ts",
     "./log-databases": "./src/log-databases.ts",

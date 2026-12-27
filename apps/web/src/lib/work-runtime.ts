@@ -19,6 +19,7 @@ export interface WorkDispatcher {
   rerunCaseFromAttempt?(input: unknown): Promise<unknown>;
   getCaseLogRerunConfiguration?(input: unknown): Promise<unknown>;
   searchDdtValues?(input: unknown, signal: AbortSignal): Promise<unknown>;
+  replaceDdtValues?(input: unknown, signal: AbortSignal): Promise<unknown>;
   initializeVersion?(input: unknown, signal: AbortSignal): Promise<unknown>;
   inheritTestNgCases?(input: unknown, signal: AbortSignal): Promise<unknown>;
   inheritDdtCases?(input: unknown, signal: AbortSignal): Promise<unknown>;

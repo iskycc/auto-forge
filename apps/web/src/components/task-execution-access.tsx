@@ -14,6 +14,7 @@ import { ActionDialog } from "./action-dialog";
 import { Button } from "./ui/button";
 import { JenkinsTaskGuide } from "./jenkins-task-guide";
 import { ApiClientError, throwApiErrorResponse } from "@/lib/client-api";
+import { useConcurrentModificationFeedback } from "./concurrent-modification-feedback";
 import { useConfirm } from "./ui-feedback";
 
 export function TaskExecutionAccess({
@@ -90,6 +91,7 @@ export function TaskExecutionAccessButton({
 function PublicTaskLink({ suiteId }: { suiteId: string }) {
   const endpoint = `/api/v1/case-suites/${encodeURIComponent(suiteId)}/execution-link`;
   const confirm = useConfirm();
+  const showConcurrentModification = useConcurrentModificationFeedback();
   const [url, setUrl] = useState("");
   const [customLink, setCustomLink] = useState<PublicSuiteCustomLink | null>(null);
   const [suffix, setSuffix] = useState("");
@@ -171,7 +173,8 @@ function PublicTaskLink({ suiteId }: { suiteId: string }) {
       setCustomLink(publicSuiteCustomLinkSchema.parse(payload.customLink));
       setSuffix("");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "保存固定链接失败。");
+      if (!(await showConcurrentModification(cause)))
+        setError(cause instanceof Error ? cause.message : "保存固定链接失败。");
     } finally {
       setPending(null);
     }
@@ -194,7 +197,8 @@ function PublicTaskLink({ suiteId }: { suiteId: string }) {
       setCustomLink(null);
       setSuffix(boundSuffix);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "解除固定链接绑定失败。");
+      if (!(await showConcurrentModification(cause)))
+        setError(cause instanceof Error ? cause.message : "解除固定链接绑定失败。");
     } finally {
       setPending(null);
     }

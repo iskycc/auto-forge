@@ -25,6 +25,8 @@ import {
   ImportTestNgJarService,
   ReadModelSnapshotService,
   searchDdtValues,
+  applyDdtValueReplacement,
+  previewDdtValueReplacement,
   inheritDdtCases,
 } from "@autoforge/application";
 import {
@@ -36,6 +38,8 @@ import {
   versionCaseExecutionScopeSchema,
   rerunCaseFromAttemptInputSchema,
   ddtScopeSchema,
+  DDT_VALUE_REPLACEMENT_DEFERRED,
+  ddtValueReplacementWorkSchema,
   ddtRecyclePurgeInputSchema,
   ddtScopeClearInputSchema,
   ddtValueSearchInputSchema,
@@ -208,19 +212,29 @@ async function execute(task: WorkTask, signal: AbortSignal): Promise<unknown> {
     if (!backgroundAllowed())
       throw new DomainError("PLATFORM_BUSY", "平台正在处理高优先级工作，请稍后重试检索。");
     const startedAt = performance.now();
-    const repository =
-      configuration.mode === "lite"
-        ? new SqliteDdtRepository(sqliteHandle())
-        : new PostgresDdtRepository(postgresHandle());
     return searchDdtValues(
-      repository,
+      ddtValueWorkRepository(),
       ddtValueSearchInputSchema.parse(task.input),
-      async () => {
-        await delay(0, undefined, { signal });
-        return !backgroundAllowed() || performance.now() - startedAt >= 1_000
-          ? "pause"
-          : "continue";
-      },
+      () => yieldDdtValueWindow(startedAt, signal),
+      signal,
+    );
+  }
+  const replacement =
+    task.kind === "replace-ddt-values"
+      ? ddtValueReplacementWorkSchema.parse(task.input)
+      : undefined;
+  if (replacement && memoryPressurePausesInteractiveWork())
+    throw new DomainError(
+      DDT_VALUE_REPLACEMENT_DEFERRED,
+      "平台内存压力较高，请稍后继续字段值替换。",
+    );
+  if (replacement?.input.operation === "preview") {
+    const startedAt = performance.now();
+    return previewDdtValueReplacement(
+      ddtValueWorkRepository(),
+      replacement.scope,
+      replacement.input,
+      () => yieldDdtValueWindow(startedAt, signal),
       signal,
     );
   }
@@ -230,6 +244,19 @@ async function execute(task: WorkTask, signal: AbortSignal): Promise<unknown> {
   });
   await clockInitialization;
   clock.now();
+  if (replacement?.input.operation === "apply") {
+    return applyDdtValueReplacement(
+      ddtValueWorkRepository(),
+      replacement.scope,
+      replacement.input,
+      {
+        clock,
+        ids: { next: () => uuidV7() },
+        actorId: replacement.actorId,
+        signal,
+      },
+    );
+  }
   switch (task.kind) {
     case "clear-ddt-scope": {
       if (!backgroundAllowed())
@@ -661,10 +688,32 @@ async function parseFile(task: Extract<WorkTask, { kind: "parse-file" }>): Promi
     : discovery.readSource(input.content, input.reference);
 }
 
+function ddtValueWorkRepository() {
+  return configuration.mode === "lite"
+    ? new SqliteDdtRepository(sqliteHandle())
+    : new PostgresDdtRepository(postgresHandle());
+}
+
+async function yieldDdtValueWindow(
+  startedAt: number,
+  signal: AbortSignal,
+): Promise<"continue" | "pause"> {
+  await delay(0, undefined, { signal });
+  return !backgroundAllowed() || performance.now() - startedAt >= 1_000 ? "pause" : "continue";
+}
+
 function backgroundAllowed(): boolean {
   return (
     !configuration.prioritySignal ||
     Atomics.load(new Int32Array(configuration.prioritySignal), 0) === 0
+  );
+}
+
+function memoryPressurePausesInteractiveWork(): boolean {
+  // RuntimePriority applies the second flag to work an open page is waiting for.
+  return (
+    configuration.prioritySignal !== undefined &&
+    Atomics.load(new Int32Array(configuration.prioritySignal), 1) !== 0
   );
 }
 

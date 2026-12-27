@@ -211,6 +211,7 @@ export const executionGuides: readonly DocumentationArticle[] = [
         ],
         paragraphs: [
           "解除绑定后，固定链接会暂时不可用，后缀保留给原分享人，之后可在同项目重新绑定。已有任务专用链接继续指向原任务。",
+          "切换或解除绑定时若链接已被他人修改，请按冲突提示重新加载最新内容，再核对目标并确认操作。",
         ],
       },
       {

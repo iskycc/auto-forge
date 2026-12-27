@@ -39,9 +39,10 @@ export const DDT_VALUE_SEARCH_CASE_NAME_MAX_LENGTH = 1_024;
 export const DDT_VALUE_SEARCH_PAGE_SIZE = 20;
 export const DDT_VALUE_SEARCH_MAX_KEYWORDS = 12;
 export const DDT_VALUE_SEARCH_MAX_TEXT_LENGTH = 512;
+export const DDT_CELL_MAX_TEXT_LENGTH = 1_000_000;
 
 export const ddtCellValueSchema = z.union([
-  z.string().max(1_000_000),
+  z.string().max(DDT_CELL_MAX_TEXT_LENGTH),
   z.number().finite(),
   z.boolean(),
   z.null(),

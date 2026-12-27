@@ -1,4 +1,5 @@
 import { runtimeDiagnosticContext } from "@autoforge/contracts/runtime-diagnostics";
+import { DDT_VALUE_REPLACEMENT_DEFERRED } from "@autoforge/contracts";
 import { runtimePriority } from "./runtime-priority";
 import { DomainError, isDomainError } from "@autoforge/domain";
 import { isJarInspectionError } from "@autoforge/testng-discovery";
@@ -183,6 +184,7 @@ function domainErrorStatus(code: string): number {
       "PLATFORM_LOG_DATABASE_UNAVAILABLE",
       "PLATFORM_CACHE_UNAVAILABLE",
       "PLATFORM_BUSY",
+      DDT_VALUE_REPLACEMENT_DEFERRED,
       "FILE_PARSE_MEMORY_LIMIT",
     ].includes(code)
   )

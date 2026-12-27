@@ -5301,6 +5301,180 @@ test("DDT full-scope export merges column aliases and can be imported again", as
   });
 });
 
+test("DDT advanced search replaces exact values across cases and journey steps", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(150_000);
+  await ensureAdministrator(page);
+  const hierarchy = await createHierarchy(page);
+  const caseId = "SR721-精确替换示例";
+  const fields = {
+    CaseID: caseId,
+    srNum: "SR721",
+    exact: "abc",
+    second: "abc",
+    short: "ab",
+    longer: "abcd",
+    uppercase: "ABC",
+    abc: "字段名保留",
+    padded: " abc ",
+    number: 42,
+    numberText: "42",
+  };
+  await importDdtApiFixture(page, hierarchy, caseId, 0, [
+    fields,
+    ...Array.from({ length: 16 }, (_, index) => ({
+      CaseID: `SR721-match-${index}`,
+      srNum: "SR721",
+      exact: "abc",
+    })),
+    { CaseID: "abc", srNum: "abc", exact: "abcd" },
+  ]);
+  const journeyId = "SR722_用户旅程替换示例";
+  await importDdtApiFixture(
+    page,
+    hierarchy,
+    journeyId,
+    0,
+    [{ STEP1_结果: "abc", STEP2_结果: "abcd", STEP2_abc: "字段名保留" }],
+    "journey",
+  );
+  const origin = new URL(page.url()).origin;
+  const standardPath = `${ddtPath(hierarchy, `cases/${encodeURIComponent(caseId)}`)}&caseKind=standard`;
+  const journeyPath = `${ddtPath(hierarchy, `cases/${encodeURIComponent(journeyId)}`)}&caseKind=journey`;
+  const original = (await (await page.request.get(standardPath)).json()) as { revision: number };
+  const saved = await page.request.patch(standardPath, {
+    headers: { origin },
+    data: { expectedRevision: original.revision, data: fields },
+  });
+  expect(saved.status()).toBe(200);
+  const journeyBefore = (await (await page.request.get(journeyPath)).json()).data;
+
+  const readerToken = await issueDdtApiToken(page, hierarchy.projectId, ["case.read"]);
+  const previewUrl = `${ddtPath(hierarchy, "value-replacement")}&caseKind=standard`;
+  expect(
+    (
+      await request.post(previewUrl, {
+        headers: { origin, authorization: `Bearer ${readerToken}` },
+        data: { operation: "preview", originalValue: "abc", replacementValue: "edf" },
+      })
+    ).status(),
+  ).toBe(403);
+  expect(
+    (
+      await page.request.post(ddtPath(hierarchy, "value-replacement"), {
+        headers: { origin },
+        data: { operation: "preview", originalValue: "abc", replacementValue: "edf" },
+      })
+    ).status(),
+  ).toBe(400);
+
+  await selectProjectContext(page, hierarchy.projectId, hierarchy.versionId, hierarchy.stageId);
+  const deferOnce = new Set(["preview", "apply"]);
+  await page.route("**/api/v1/ddt/value-replacement?**", async (route) => {
+    const { operation } = route.request().postDataJSON() as { operation: string };
+    if (!deferOnce.delete(operation)) return route.continue();
+    await route.fulfill({
+      status: 503,
+      json: {
+        error: { code: "DDT_VALUE_REPLACEMENT_DEFERRED", message: "字段值替换繁忙，请稍后重试。" },
+      },
+    });
+  });
+  const dialog = page.getByRole("dialog", { name: "精确替换字段值" });
+  for (const kind of ["standard", "journey"] as const) {
+    const tab = kind === "standard" ? "ddt" : "ddt-journey";
+    await page.goto(`/cases?tab=${tab}&ddtView=search`);
+    await page.getByLabel("关键词", { exact: true }).fill("abc");
+    await page.getByRole("button", { name: "替换字段值", exact: true }).click();
+    await expect(dialog.getByLabel("原字段值")).toHaveValue("abc");
+    await dialog.getByLabel("替换为").fill("edf");
+    await expect(dialog.getByRole("button", { name: "确认替换" })).toHaveCount(0);
+    await dialog.getByRole("button", { name: "预览匹配" }).click();
+    await expect(
+      dialog.getByText(
+        kind === "standard" ? "匹配 17 个用例中的 18 个字段值" : "匹配 1 个用例中的 1 个字段值",
+      ),
+    ).toBeVisible({ timeout: 20_000 });
+
+    for (const viewport of [
+      { width: 1024, height: 768 },
+      { width: 1536, height: 960 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await expect(dialog).toBeInViewport({ ratio: 1 });
+      await captureDdtUi(page, `exact-replacement-${kind}-${viewport.width}`);
+    }
+    const path = kind === "standard" ? standardPath : journeyPath;
+    const before = kind === "standard" ? fields : journeyBefore;
+    expect((await (await page.request.get(path)).json()).data).toEqual(before);
+
+    await dialog.getByRole("button", { name: "确认替换" }).click();
+    await expect(
+      dialog.getByText(
+        kind === "standard" ? "已替换 17 个用例中的 18 个字段值" : "已替换 1 个用例中的 1 个字段值",
+      ),
+    ).toBeVisible({ timeout: 20_000 });
+    await dialog.getByRole("button", { name: "关闭", exact: true }).last().click();
+    await expect(dialog).toBeHidden();
+
+    if (kind === "standard") {
+      expect((await (await page.request.get(path)).json()).data).toEqual({
+        ...fields,
+        exact: "edf",
+        second: "edf",
+      });
+      expect((await (await page.request.get(journeyPath)).json()).data).toEqual(journeyBefore);
+      const unaffected = await page.request.get(ddtPath(hierarchy, "cases/abc"));
+      expect((await unaffected.json()).data).toMatchObject({
+        CaseID: "abc",
+        srNum: "abc",
+        exact: "abcd",
+      });
+      const history = await page.request.get(
+        ddtPath(hierarchy, `cases/${encodeURIComponent(caseId)}/history`),
+      );
+      expect((await history.json()).items[0]).toMatchObject({
+        sourceName: "DDT 精确替换",
+        actorName: expect.any(String),
+        changes: [
+          expect.objectContaining({ field: "exact", before: "abc", after: "edf" }),
+          expect.objectContaining({ field: "second", before: "abc", after: "edf" }),
+        ],
+      });
+    } else {
+      expect((await (await page.request.get(path)).json()).data).toEqual({
+        ...journeyBefore,
+        用户旅程: {
+          ...journeyBefore.用户旅程,
+          step1: { ...journeyBefore.用户旅程.step1, 结果: "edf" },
+        },
+      });
+    }
+  }
+
+  await page.goto("/cases?tab=ddt&ddtView=search");
+  await page.getByRole("button", { name: "替换字段值" }).click();
+  await dialog.getByLabel("值格式").click();
+  await page.getByText("JSON 值", { exact: true }).click();
+  await dialog.getByLabel("原字段值").fill("42");
+  await dialog.getByLabel("替换为").fill("99");
+  await dialog.getByRole("button", { name: "预览匹配" }).click();
+  await expect(dialog.getByText("匹配 1 个用例中的 1 个字段值")).toBeVisible({ timeout: 20_000 });
+  await dialog.getByRole("button", { name: "确认替换" }).click();
+  await expect(dialog.getByText("已替换 1 个用例中的 1 个字段值")).toBeVisible({ timeout: 20_000 });
+  expect(deferOnce.size).toBe(0);
+  expect((await (await page.request.get(standardPath)).json()).data).toMatchObject({
+    number: 99,
+    numberText: "42",
+  });
+  await page.goto("/docs/ddt-cases#replace-field-values");
+  await expect(
+    page.locator("#replace-field-values").getByRole("heading", { name: "精确替换用例字段值" }),
+  ).toBeVisible();
+});
+
 test("DDT advanced search submits explicitly, searches only values and handles scoped results", async ({
   page,
   request,
@@ -5453,7 +5627,7 @@ test("DDT advanced search submits explicitly, searches only values and handles s
   await expect(panel.locator("article")).toHaveCount(20);
   await expect(pagination).toContainText("第 1 页");
   await panel.getByRole("button", { name: "重试检索" }).click();
-  await expect(panel.locator("article")).toHaveCount(3);
+  await expectSearchResultsAfterPriorityDeferral(panel, 3);
   await expect(panel.getByRole("status")).toContainText("检索完成");
   await expect(pagination).toContainText("共 23 条 · 共 2 页 · 第 2 页");
   await expect(pagination.getByRole("button", { name: "下一页" })).toBeDisabled();
@@ -5505,6 +5679,7 @@ test("DDT advanced search submits explicitly, searches only values and handles s
   await page.waitForTimeout(400);
   expect(searchRequests).toHaveLength(beforeTyping);
   await keyword.press("Enter");
+  await expectSearchResultsAfterPriorityDeferral(panel, 0);
   await expect(panel.getByRole("navigation", { name: "检索结果分页" })).toContainText(
     "共 0 条 · 共 0 页",
   );
@@ -5515,6 +5690,10 @@ test("DDT advanced search submits explicitly, searches only values and handles s
   await expect(panel.locator("article")).toHaveCount(20);
   const beforeReturn = searchRequests.length;
   await page.getByRole("tab", { name: "开放 API", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "开放 API", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await page.getByRole("tab", { name: "高级检索", exact: true }).click();
   await expect(panel.locator("article")).toHaveCount(20);
   expect(searchRequests).toHaveLength(beforeReturn);
@@ -6384,13 +6563,16 @@ async function importDdtApiFixture(
   caseId: string,
   marker: number,
   rows: Parameters<typeof buildExportWorkbook>[0] = [{ CaseID: caseId, srNum: "API-SR", marker }],
+  kind?: "standard" | "journey",
 ) {
   const headers = { origin: new URL(page.url()).origin };
-  const preview = await page.request.post(ddtPath(hierarchy, "imports/preview"), {
+  const importPath = (path: string) =>
+    `${ddtPath(hierarchy, path)}${kind ? `&caseKind=${kind}` : ""}`;
+  const preview = await page.request.post(importPath("imports/preview"), {
     headers,
     multipart: {
       files: {
-        name: "public-api.xlsx",
+        name: kind === "journey" ? `${caseId}.xlsx` : "public-api.xlsx",
         mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         buffer: buildExportWorkbook(rows),
       },
@@ -6398,7 +6580,7 @@ async function importDdtApiFixture(
   });
   expect(preview.status()).toBe(201);
   const job = (await preview.json()) as { id: string };
-  const confirmation = await page.request.post(ddtPath(hierarchy, `imports/${job.id}/confirm`), {
+  const confirmation = await page.request.post(importPath(`imports/${job.id}/confirm`), {
     headers,
     data: { conflictStrategy: "overwrite" },
   });
@@ -6406,7 +6588,7 @@ async function importDdtApiFixture(
   await expect
     .poll(
       async () => {
-        const response = await page.request.get(ddtPath(hierarchy, `imports/${job.id}`));
+        const response = await page.request.get(importPath(`imports/${job.id}`));
         return ((await response.json()) as { status: string }).status;
       },
       { timeout: 30_000 },

@@ -549,6 +549,37 @@ test("a fixed public task link can move to a new version without changing its ad
       await expectUiIntegrity(page);
       await captureUi(page, `fixed-task-link-move-${width}`);
     }
+    const targetAccess = `**/api/v1/case-suites/${target.id}/execution-link`;
+    await page.route(
+      targetAccess,
+      (route) =>
+        route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: "PUBLIC_SUITE_ALIAS_REVISION_CONFLICT",
+              message: "链接绑定已变化，请重新确认。",
+              requestId: "fixed-link-conflict",
+            },
+          },
+        }),
+      { times: 1 },
+    );
+    await confirmation.getByRole("button", { name: "确认切换" }).click();
+    const conflict = page.getByRole("dialog", { name: "固定执行链接已被其他人修改" });
+    await expect(conflict).toBeVisible();
+    for (const width of [1024, 1536]) {
+      await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      await expectUiIntegrity(page);
+      await captureUi(page, `fixed-task-link-conflict-${width}`);
+    }
+    await conflict.getByRole("button", { name: "暂不重新加载" }).click();
+    await expect(visitor.getByRole("heading", { name: originalName, exact: true })).toBeVisible();
+    await expect(dialog.getByRole("textbox", { name: "自定义后缀" })).toHaveValue(
+      "regression-check",
+    );
+    await dialog.getByRole("button", { name: "生成固定链接" }).click();
+    await expect(confirmation).toContainText(originalName);
     await confirmation.getByRole("button", { name: "确认切换" }).click();
     await expect(dialog.getByRole("textbox", { name: "固定执行链接", exact: true })).toHaveValue(
       stableUrl,
