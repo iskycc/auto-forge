@@ -1,4 +1,4 @@
-import { readModelQuerySchema } from "@autoforge/contracts";
+import { qualityInsightProgressSchema, readModelQuerySchema } from "@autoforge/contracts";
 import type { ReadModelSnapshot } from "@autoforge/application";
 
 export type ReadModelSnapshotRow = {
@@ -11,6 +11,8 @@ export type ReadModelSnapshotRow = {
   requested_revision: number;
   generated_revision: number;
   failed: number;
+  progress_json?: string | null;
+  lease_expires_at?: string | null;
 };
 
 export function readModelSnapshotFromRow(row: ReadModelSnapshotRow): ReadModelSnapshot {
@@ -24,5 +26,9 @@ export function readModelSnapshotFromRow(row: ReadModelSnapshotRow): ReadModelSn
     requestedRevision: row.requested_revision,
     generatedRevision: row.generated_revision,
     failed: row.failed !== 0,
+    ...(row.progress_json
+      ? { progress: qualityInsightProgressSchema.parse(JSON.parse(row.progress_json)) }
+      : {}),
+    ...(row.lease_expires_at ? { leaseExpiresAt: row.lease_expires_at } : {}),
   };
 }

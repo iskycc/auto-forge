@@ -1,4 +1,5 @@
 import { caseSuiteWriteState, type StoredCaseSuiteWriteState } from "./case-suite-lock-editors";
+import { buildQualityInsight } from "./quality-insight";
 import {
   rebuildPostgresAnalyticsFacts,
   tryRebuildPostgresAnalyticsFacts,
@@ -797,6 +798,20 @@ export class PostgresPlatformOperationsRepository implements PlatformOperationsR
     return tryRebuildPostgresAnalyticsFacts(this.handle, limit);
   }
 
+  async readQualityInsight(
+    input: Parameters<PlatformOperationsRepository["readQualityInsight"]>[0],
+  ) {
+    await this.ready();
+    return withAnalyticsReadSnapshot(this.handle, (client) =>
+      buildQualityInsight(
+        "postgresql",
+        async <Row>(sql: string, values: Array<string | number>) =>
+          (await client.query(sql, values)).rows as Row[],
+        input,
+      ),
+    );
+  }
+
   async readAnalytics(input: Parameters<PlatformOperationsRepository["readAnalytics"]>[0]) {
     await this.rebuildAnalyticsFacts(10_000);
     return withAnalyticsReadSnapshot(this.handle, (client) =>
@@ -930,15 +945,13 @@ export class PostgresPlatformOperationsRepository implements PlatformOperationsR
     const timeZoneParameter = `$${trendValues.length}`;
     const matchingFactsSql = maximumFacts
       ? `${selectedFactsSql}, matching AS (
-           SELECT fact.failure_signature,fact.result_code,fact.completed_at,
-                  COALESCE(NULLIF(BTRIM(attempt.result_summary),''),'执行失败，但执行机未提供错误描述。') AS description
-           FROM selected_facts fact LEFT JOIN run_attempts attempt ON attempt.id=fact.attempt_id
+           SELECT fact.failure_signature,fact.result_code,fact.completed_at,fact.attempt_id
+           FROM selected_facts fact
            WHERE fact.failure_signature IS NOT NULL
          )`
       : `WITH matching AS (
-           SELECT fact.failure_signature,fact.result_code,fact.completed_at,
-                  COALESCE(NULLIF(BTRIM(attempt.result_summary),''),'执行失败，但执行机未提供错误描述。') AS description
-           FROM analytics_facts fact LEFT JOIN run_attempts attempt ON attempt.id=fact.attempt_id
+           SELECT fact.failure_signature,fact.result_code,fact.completed_at,fact.attempt_id
+           FROM analytics_facts fact
            ${qualifyPostgresAnalyticsWhere(whereSql)} AND fact.failure_signature IS NOT NULL
          )`;
     const totalsResult = await client.query<{
@@ -971,20 +984,25 @@ export class PostgresPlatformOperationsRepository implements PlatformOperationsR
     );
     const failuresResult = await client.query<{
       signature: string;
-      description: string;
+      description: string | null;
       resultCode: string | null;
       count: string;
       lastSeenAt: Date | string;
     }>(
       `${matchingFactsSql}, ranked AS (
-             SELECT *,ROW_NUMBER() OVER (PARTITION BY failure_signature ORDER BY completed_at DESC) AS rank
+             SELECT *,ROW_NUMBER() OVER (PARTITION BY failure_signature ORDER BY completed_at DESC,attempt_id DESC) AS rank
              FROM matching
+           ), top_groups AS MATERIALIZED (
+             SELECT failure_signature AS signature,
+                    MAX(attempt_id) FILTER (WHERE rank=1) AS attempt_id,
+                    MAX(result_code) FILTER (WHERE rank=1) AS "resultCode",
+                    COUNT(*) AS count,MAX(completed_at) AS "lastSeenAt"
+             FROM ranked GROUP BY failure_signature ORDER BY count DESC,signature LIMIT 20
            )
-           SELECT failure_signature AS signature,
-                  MAX(description) FILTER (WHERE rank=1) AS description,
-                  MAX(result_code) FILTER (WHERE rank=1) AS "resultCode",
-                  COUNT(*) AS count,MAX(completed_at) AS "lastSeenAt"
-           FROM ranked GROUP BY failure_signature ORDER BY count DESC,signature LIMIT 20`,
+           SELECT top.signature,substr(trim(attempt.result_summary),1,4096) AS description,
+                  top."resultCode",top.count,top."lastSeenAt"
+           FROM top_groups top LEFT JOIN run_attempts attempt ON attempt.id=top.attempt_id
+           ORDER BY top.count DESC,top.signature`,
       factValues,
     );
     const totalsRow = totalsResult.rows[0];
@@ -1012,7 +1030,8 @@ export class PostgresPlatformOperationsRepository implements PlatformOperationsR
       })),
       failures: failuresResult.rows.map((row) => ({
         signature: row.signature,
-        description: row.description,
+        description:
+          row.description?.trim().slice(0, 4_096) || "执行失败，但执行机未提供错误描述。",
         ...(row.resultCode ? { resultCode: row.resultCode } : {}),
         count: Number(row.count),
         lastSeenAt:

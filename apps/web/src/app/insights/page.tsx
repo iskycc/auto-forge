@@ -18,16 +18,20 @@ import { uiPatterns } from "@/components/ui/patterns";
 import {
   batchComparisonManifestSchema,
   type BatchComparisonManifest,
-  analyticsSummarySchema,
+  qualityInsightSnapshotSchema,
+  type ReadModelStatus,
 } from "@autoforge/contracts";
-import { ReadModelStatusBar, ReadModelPendingPage } from "@/components/read-model-status";
+import { ReadModelStatusBar } from "@/components/read-model-status";
+import { LoadingStateMessage } from "@/components/ui/loading-state-message";
 import { DatetimeInput, Input, Select } from "@/components/ui";
 
 import type { AnalyticsFilter, AnalyticsSummary } from "@autoforge/contracts";
-import type { CaseDefinitionWithMethods } from "@autoforge/domain";
+import type { CaseDefinitionWithMethods, ProjectStructure } from "@autoforge/domain";
 import { BarChart3, FlaskConical, SlidersHorizontal, Timer, TrendingUp } from "lucide-react";
 import { WorkspaceFilterFields, WorkspaceLink as Link } from "@/components/workspace-navigation";
-import type { CSSProperties } from "react";
+import { Suspense, type CSSProperties } from "react";
+import { randomUUID } from "node:crypto";
+import { logServerError } from "@/lib/api-error-mapping";
 
 import { requireAuthorizedPageProjectScope, requirePageProjectScope } from "@/lib/auth";
 import { getPlatformServices } from "@/lib/services";
@@ -125,48 +129,44 @@ export default async function InsightsPage({
         </div>
       </section>
     );
-  const projection = await services.readModels.read({
-    kind: "analytics",
-    projectId: caseProjectId,
-    projectVersionId: hierarchy.projectVersionId,
-    filter,
-  });
-  const flakyProjection = analyticsFiltersEqual(filter, flakyFilter)
-    ? projection
-    : await services.readModels.read({
-        kind: "analytics",
-        projectId: caseProjectId,
-        projectVersionId: hierarchy.projectVersionId,
+  const scope = { projectId: caseProjectId, projectVersionId: hierarchy.projectVersionId };
+  const [overviewProjection, failureProjection, flakyProjection, suites, runners, recentBatches] =
+    await Promise.all([
+      services.readModels.read({ kind: "quality_insight", section: "overview", ...scope, filter }),
+      services.readModels.read({ kind: "quality_insight", section: "failures", ...scope, filter }),
+      services.readModels.read({
+        kind: "quality_insight",
+        section: "flaky",
+        ...scope,
         filter: flakyFilter,
-      });
-  const projections =
-    projection.id === flakyProjection.id ? [projection] : [projection, flakyProjection];
-  if (projections.some((entry) => !entry.generation))
-    return (
-      <ReadModelPendingPage title="质量洞察" snapshots={projections.map((entry) => entry.status)} />
-    );
-  const summary = analyticsSummarySchema.parse(projection.payload);
-  const [suites, runners, recentBatches] = await Promise.all([
-    hierarchy.projectVersionId
-      ? services.caseSuites.list(
-          500,
-          caseProjectId ? [caseProjectId] : [],
-          hierarchy.projectVersionId,
-        )
-      : Promise.resolve([]),
-    services.runnerControl.list(500),
-    hierarchy.projectVersionId
-      ? services.runBatches
-          .listMetadataPage({
-            limit: 100,
-            projectIds: caseProjectId ? [caseProjectId] : [],
-            projectVersionId: hierarchy.projectVersionId,
-          })
-          .then((page) => page.items)
-      : Promise.resolve([]),
-  ]);
-  // 相同筛选复用同一份后台快照。
-  const flakySummary = analyticsSummarySchema.parse(flakyProjection.payload);
+      }),
+      services.caseSuites.listOptions(
+        caseProjectId,
+        hierarchy.projectVersionId,
+        [filter.suiteId, flakyFilter.suiteId].filter((id): id is string => Boolean(id)),
+      ),
+      services.runnerControl.list(500),
+      services.runBatches
+        .listMetadataPage({
+          limit: 100,
+          projectIds: [caseProjectId],
+          projectVersionId: hierarchy.projectVersionId,
+        })
+        .then((page) => page.items),
+    ]);
+  const projections = [overviewProjection, failureProjection, flakyProjection];
+  const readSnapshot = (projection: (typeof projections)[number]) =>
+    projection.generation ? qualityInsightSnapshotSchema.parse(projection.payload) : undefined;
+  const overviewSnapshot = readSnapshot(overviewProjection);
+  const failureSnapshot = readSnapshot(failureProjection);
+  const flakySnapshot = readSnapshot(flakyProjection);
+  const summary = overviewSnapshot?.summary;
+  const failures = failureSnapshot?.summary.failures;
+  const flakyCases = flakySnapshot?.summary.flakyCases;
+  const incompleteHistory = [overviewSnapshot, failureSnapshot, flakySnapshot].some(
+    (snapshot) =>
+      snapshot && (!snapshot.factCoverage.historicalComplete || snapshot.factCoverage.pending),
+  );
   const comparisonProjection =
     typeof parameters.leftBatchId === "string" && typeof parameters.rightBatchId === "string"
       ? await services.readModels.read({
@@ -181,18 +181,7 @@ export default async function InsightsPage({
   const comparison = comparisonProjection?.generation
     ? batchComparisonManifestSchema.parse(comparisonProjection.payload)
     : undefined;
-  const caseOutcomeReport = await loadCaseOutcomeReport({
-    services,
-    ...(caseProjectId ? { caseProjectId } : {}),
-    ...(hierarchy.projectVersionId ? { caseProjectVersionId: hierarchy.projectVersionId } : {}),
-    ...(hierarchy.testStageId ? { caseTestStageId: hierarchy.testStageId } : {}),
-    ...(projectIds ? { allowedProjectIds: projectIds } : {}),
-    ...(stringParameter(parameters.caseCursor)
-      ? { cursor: stringParameter(parameters.caseCursor) }
-      : {}),
-  });
-  const caseCursorTrail = cursorTrail(parameters.caseTrail);
-  const methodSampleCount = summary.passed + summary.failed + summary.skipped;
+  const methodSampleCount = summary ? summary.passed + summary.failed + summary.skipped : undefined;
   return (
     <div
       className={cn(
@@ -299,7 +288,19 @@ export default async function InsightsPage({
           </Disclosure>
         </form>
         <div className="border-t border-border pt-3 [&_.read-model-status]:mb-0 [&_.read-model-status]:text-xs">
-          <ReadModelStatusBar snapshots={projections.map((entry) => entry.status)} />
+          <ReadModelStatusBar
+            snapshots={projections.map((entry) => entry.status)}
+            qualitySections={[
+              { id: overviewProjection.id, label: "质量指标与每日趋势" },
+              { id: failureProjection.id, label: "失败原因" },
+              { id: flakyProjection.id, label: "不稳定用例" },
+            ]}
+          />
+          {incompleteHistory ? (
+            <Notice tone="info" className="mt-3">
+              后台仍在补齐历史或新增执行事实。各区域显示本次生成时已经入库的结果，补齐后可点击刷新数据。
+            </Notice>
+          ) : null}
         </div>
       </Card>
 
@@ -310,28 +311,32 @@ export default async function InsightsPage({
         <Metric
           icon={FlaskConical}
           label="执行样本"
-          value={String(summary.sampleCount)}
-          description="已确认的执行结果"
+          value={summary ? String(summary.sampleCount) : "—"}
+          description={summary ? "已确认的执行结果" : "等待后台统计"}
         />
         <Metric
           icon={TrendingUp}
           label="方法通过率"
           tone="success"
-          value={percent(summary.successRate)}
-          description={`通过 ${summary.passed} / 总计 ${methodSampleCount} 方法`}
+          value={summary ? percent(summary.successRate) : "—"}
+          description={
+            summary ? `通过 ${summary.passed} / 总计 ${methodSampleCount} 方法` : "等待后台统计"
+          }
         />
         <Metric
           icon={BarChart3}
           label="方法失败率"
           tone="danger"
-          value={percent(summary.failureRate)}
-          description={`失败 ${summary.failed} · 跳过 ${summary.skipped} 方法`}
+          value={summary ? percent(summary.failureRate) : "—"}
+          description={
+            summary ? `失败 ${summary.failed} · 跳过 ${summary.skipped} 方法` : "等待后台统计"
+          }
         />
         <Metric
           icon={Timer}
           label="P95 耗时"
-          value={duration(summary.durationP95Ms)}
-          description="95% 的样本耗时不超过此值"
+          value={duration(summary?.durationP95Ms)}
+          description={summary ? "95% 的样本耗时不超过此值" : "等待后台统计"}
         />
       </section>
 
@@ -350,58 +355,64 @@ export default async function InsightsPage({
               <span className={cn("eyebrow", uiPatterns["eyebrow"])}>TREND</span>
               <h2>每日趋势</h2>
               <p className="insight-chart-description">
-                已确认方法结果 {methodSampleCount} 个 · 执行样本 {summary.sampleCount} 次
+                {summary
+                  ? `已确认方法结果 ${methodSampleCount} 个 · 执行样本 ${summary.sampleCount} 次`
+                  : "统计按当前筛选范围生成"}
               </p>
             </div>
-            <div className={cn("insight-heading-actions", pageStyles["insight-heading-actions"])}>
-              <InsightDetailDialog
-                description="逐日查看通过、失败与跳过的方法数量。表头固定，数据区域可独立滚动。"
-                title="每日趋势明细"
-              >
-                <div
-                  className={cn(
-                    "insight-detail-table-scroll",
-                    pageStyles["insight-detail-table-scroll"],
-                  )}
+            {summary ? (
+              <div className={cn("insight-heading-actions", pageStyles["insight-heading-actions"])}>
+                <InsightDetailDialog
+                  description="逐日查看通过、失败与跳过的方法数量。表头固定，数据区域可独立滚动。"
+                  title="每日趋势明细"
                 >
-                  <Table
+                  <div
                     className={cn(
-                      "data-table insight-data-table",
-                      uiPatterns["data-table"],
-                      pageStyles["insight-data-table"],
+                      "insight-detail-table-scroll",
+                      pageStyles["insight-detail-table-scroll"],
                     )}
                   >
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>日期（{timeZone}）</TableHead>
-                        <TableHead>方法总数</TableHead>
-                        <TableHead>通过方法</TableHead>
-                        <TableHead>失败方法</TableHead>
-                        <TableHead>跳过方法</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {summary.trend.map((bucket) => (
-                        <TableRow key={bucket.bucket}>
-                          <TableCell>{bucket.bucket.slice(0, 10)}</TableCell>
-                          <TableCell>{bucket.total}</TableCell>
-                          <TableCell>{bucket.passed}</TableCell>
-                          <TableCell>{bucket.failed}</TableCell>
-                          <TableCell>{bucket.skipped}</TableCell>
+                    <Table
+                      className={cn(
+                        "data-table insight-data-table",
+                        uiPatterns["data-table"],
+                        pageStyles["insight-data-table"],
+                      )}
+                    >
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>日期（{timeZone}）</TableHead>
+                          <TableHead>方法总数</TableHead>
+                          <TableHead>通过方法</TableHead>
+                          <TableHead>失败方法</TableHead>
+                          <TableHead>跳过方法</TableHead>
                         </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                  {summary.trend.length === 0 ? (
-                    <EmptyState className={cn("inline-empty", uiPatterns["inline-empty"])}>
-                      当前筛选范围还没有已确认执行结果。
-                    </EmptyState>
-                  ) : null}
-                </div>
-              </InsightDetailDialog>
-            </div>
+                      </TableHeader>
+                      <TableBody>
+                        {summary.trend.map((bucket) => (
+                          <TableRow key={bucket.bucket}>
+                            <TableCell>{bucket.bucket.slice(0, 10)}</TableCell>
+                            <TableCell>{bucket.total}</TableCell>
+                            <TableCell>{bucket.passed}</TableCell>
+                            <TableCell>{bucket.failed}</TableCell>
+                            <TableCell>{bucket.skipped}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                    {summary.trend.length === 0 ? (
+                      <EmptyState className={cn("inline-empty", uiPatterns["inline-empty"])}>
+                        当前筛选范围还没有已确认执行结果。
+                      </EmptyState>
+                    ) : null}
+                  </div>
+                </InsightDetailDialog>
+              </div>
+            ) : null}
           </div>
-          {summary.trend.length === 0 ? (
+          {!summary ? (
+            <QualitySectionPending status={overviewProjection.status} />
+          ) : summary.trend.length === 0 ? (
             <EmptyState className={cn("inline-empty", uiPatterns["inline-empty"])}>
               当前筛选范围还没有已确认执行结果。
             </EmptyState>
@@ -422,83 +433,87 @@ export default async function InsightsPage({
             <div>
               <span className={cn("eyebrow", uiPatterns["eyebrow"])}>FAILURES</span>
               <h2>失败原因</h2>
-              <p className="insight-chart-description">按出现次数聚合 · 完整错误见明细</p>
+              <p className="insight-chart-description">按出现次数聚合 · 最近错误摘要见明细</p>
             </div>
-            <InsightDetailDialog
-              description="正常 TestNG 失败展示错误堆栈；调度、执行节点等异常执行同时展示错误码与错误信息。"
-              title="失败原因明细"
-            >
-              <div
-                className={cn(
-                  "insight-detail-table-scroll",
-                  pageStyles["insight-detail-table-scroll"],
-                )}
+            {failures ? (
+              <InsightDetailDialog
+                description="正常 TestNG 失败展示错误堆栈；调度、执行节点等异常执行同时展示错误码与错误信息。"
+                title="失败原因明细"
               >
-                <Table
+                <div
                   className={cn(
-                    "data-table insight-detail-wide-table insight-failure-details-table",
-                    uiPatterns["data-table"],
-                    pageStyles["insight-detail-wide-table"],
-                    "[&_th:first-child]:w-[52%] [&_th:nth-child(2)]:w-[16%] [&_th:nth-child(3)]:w-[8%] [&_th:last-child]:w-[24%]",
+                    "insight-detail-table-scroll",
+                    pageStyles["insight-detail-table-scroll"],
                   )}
                 >
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>错误堆栈 / 错误信息</TableHead>
-                      <TableHead>异常错误码</TableHead>
-                      <TableHead>次数</TableHead>
-                      <TableHead>最近出现时间</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {summary.failures.map((failure) => {
-                      const presentation = presentAnalyticsFailure(failure);
-                      return (
-                        <TableRow key={failure.signature}>
-                          <TableCell
-                            className={cn(
-                              "insight-detail-long-text",
-                              pageStyles["insight-detail-long-text"],
-                            )}
-                            title={presentation.detail}
-                          >
-                            <div className="min-w-0 whitespace-normal">
-                              <ExpandableText text={presentation.detail} label="失败原因" />
-                            </div>
-                          </TableCell>
-                          <TableCell
-                            title={presentation.errorCode ?? "正常 TestNG 失败，无需错误码"}
-                          >
-                            {presentation.errorCode ?? "—"}
-                          </TableCell>
-                          <TableCell>{failure.count}</TableCell>
-                          <TableCell>
-                            <time
-                              dateTime={failure.lastSeenAt}
-                              title={`UTC：${failure.lastSeenAt}`}
+                  <Table
+                    className={cn(
+                      "data-table insight-detail-wide-table insight-failure-details-table",
+                      uiPatterns["data-table"],
+                      pageStyles["insight-detail-wide-table"],
+                      "[&_th:first-child]:w-[52%] [&_th:nth-child(2)]:w-[16%] [&_th:nth-child(3)]:w-[8%] [&_th:last-child]:w-[24%]",
+                    )}
+                  >
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>错误堆栈 / 错误信息</TableHead>
+                        <TableHead>异常错误码</TableHead>
+                        <TableHead>次数</TableHead>
+                        <TableHead>最近出现时间</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {failures.map((failure) => {
+                        const presentation = presentAnalyticsFailure(failure);
+                        return (
+                          <TableRow key={failure.signature}>
+                            <TableCell
+                              className={cn(
+                                "insight-detail-long-text",
+                                pageStyles["insight-detail-long-text"],
+                              )}
+                              title={presentation.detail}
                             >
-                              {formatLocalDateTime(failure.lastSeenAt, timeZone)}
-                            </time>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-                {summary.failures.length === 0 ? (
-                  <EmptyState className={cn("inline-empty", uiPatterns["inline-empty"])}>
-                    暂无可聚类的失败。
-                  </EmptyState>
-                ) : null}
-              </div>
-            </InsightDetailDialog>
+                              <div className="min-w-0 whitespace-normal">
+                                <ExpandableText text={presentation.detail} label="失败原因" />
+                              </div>
+                            </TableCell>
+                            <TableCell
+                              title={presentation.errorCode ?? "正常 TestNG 失败，无需错误码"}
+                            >
+                              {presentation.errorCode ?? "—"}
+                            </TableCell>
+                            <TableCell>{failure.count}</TableCell>
+                            <TableCell>
+                              <time
+                                dateTime={failure.lastSeenAt}
+                                title={`UTC：${failure.lastSeenAt}`}
+                              >
+                                {formatLocalDateTime(failure.lastSeenAt, timeZone)}
+                              </time>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                  {failures.length === 0 ? (
+                    <EmptyState className={cn("inline-empty", uiPatterns["inline-empty"])}>
+                      暂无可聚类的失败。
+                    </EmptyState>
+                  ) : null}
+                </div>
+              </InsightDetailDialog>
+            ) : null}
           </div>
-          {summary.failures.length === 0 ? (
+          {!failures ? (
+            <QualitySectionPending status={failureProjection.status} />
+          ) : failures.length === 0 ? (
             <EmptyState className={cn("inline-empty", uiPatterns["inline-empty"])}>
               暂无可聚类的失败。
             </EmptyState>
           ) : (
-            <FailureReasonChart failures={summary.failures} />
+            <FailureReasonChart failures={failures} />
           )}
         </Card>
 
@@ -517,55 +532,57 @@ export default async function InsightsPage({
               <h2>不稳定用例</h2>
               <p className="insight-chart-description">成功与失败交替出现的执行样本</p>
             </div>
-            <InsightDetailDialog
-              description="查看当前分析返回的不稳定用例，以及用于判断的成功、失败样本和置信度。"
-              title="不稳定用例明细"
-            >
-              <div
-                className={cn(
-                  "insight-detail-table-scroll",
-                  pageStyles["insight-detail-table-scroll"],
-                )}
+            {flakyCases ? (
+              <InsightDetailDialog
+                description="查看当前分析返回的不稳定用例，以及用于判断的成功、失败样本和置信度。"
+                title="不稳定用例明细"
               >
-                <Table
+                <div
                   className={cn(
-                    "data-table insight-detail-wide-table",
-                    uiPatterns["data-table"],
-                    pageStyles["insight-detail-wide-table"],
+                    "insight-detail-table-scroll",
+                    pageStyles["insight-detail-table-scroll"],
                   )}
                 >
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>用例</TableHead>
-                      <TableHead>样本</TableHead>
-                      <TableHead>成功</TableHead>
-                      <TableHead>失败</TableHead>
-                      <TableHead>置信度</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {flakySummary.flakyCases.map((item) => (
-                      <TableRow key={item.caseDefinitionId}>
-                        <TableCell title={item.displayName}>
-                          <Link href={`/cases/${encodeURIComponent(item.caseDefinitionId)}`}>
-                            {item.displayName}
-                          </Link>
-                        </TableCell>
-                        <TableCell>{item.samples}</TableCell>
-                        <TableCell>{item.passed}</TableCell>
-                        <TableCell>{item.failed}</TableCell>
-                        <TableCell>{percent(item.confidence)}</TableCell>
+                  <Table
+                    className={cn(
+                      "data-table insight-detail-wide-table",
+                      uiPatterns["data-table"],
+                      pageStyles["insight-detail-wide-table"],
+                    )}
+                  >
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>用例</TableHead>
+                        <TableHead>样本</TableHead>
+                        <TableHead>成功</TableHead>
+                        <TableHead>失败</TableHead>
+                        <TableHead>置信度</TableHead>
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-                {flakySummary.flakyCases.length === 0 ? (
-                  <EmptyState className={cn("inline-empty", uiPatterns["inline-empty"])}>
-                    至少需要 5 个成功与失败混合样本。
-                  </EmptyState>
-                ) : null}
-              </div>
-            </InsightDetailDialog>
+                    </TableHeader>
+                    <TableBody>
+                      {flakyCases.map((item) => (
+                        <TableRow key={item.caseDefinitionId}>
+                          <TableCell title={item.displayName}>
+                            <Link href={`/cases/${encodeURIComponent(item.caseDefinitionId)}`}>
+                              {item.displayName}
+                            </Link>
+                          </TableCell>
+                          <TableCell>{item.samples}</TableCell>
+                          <TableCell>{item.passed}</TableCell>
+                          <TableCell>{item.failed}</TableCell>
+                          <TableCell>{percent(item.confidence)}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                  {flakyCases.length === 0 ? (
+                    <EmptyState className={cn("inline-empty", uiPatterns["inline-empty"])}>
+                      至少需要 5 个成功与失败混合样本。
+                    </EmptyState>
+                  ) : null}
+                </div>
+              </InsightDetailDialog>
+            ) : null}
           </div>
           <form
             className={cn("insight-flaky-filter", pageStyles["insight-flaky-filter"])}
@@ -622,62 +639,34 @@ export default async function InsightsPage({
               ? ` · ${flakyFilter.completedAfter ? formatLocalDateTime(flakyFilter.completedAfter, timeZone) : "最早记录"} 至 ${flakyFilter.completedBefore ? formatLocalDateTime(flakyFilter.completedBefore, timeZone) : "现在"}`
               : " · 全部时间"}
           </p>
-          {flakySummary.flakyCases.length === 0 ? (
+          {!flakyCases ? (
+            <QualitySectionPending status={flakyProjection.status} />
+          ) : flakyCases.length === 0 ? (
             <EmptyState className={cn("inline-empty", uiPatterns["inline-empty"])}>
               至少需要 5 个成功与失败混合样本。
             </EmptyState>
           ) : (
-            <FlakyCaseChart cases={flakySummary.flakyCases} />
+            <FlakyCaseChart cases={flakyCases} />
           )}
         </Card>
 
-        <Card
-          as="article"
-          aria-label="当前层级用例执行情况"
-          className={cn(
-            "content-card insight-chart-card insight-case-outcome-card",
-            uiPatterns["content-card"],
-            pageStyles["insight-chart-card"],
-          )}
-        >
-          <div className={cn("section-heading", uiPatterns["section-heading"])}>
-            <div>
-              <span className={cn("eyebrow", uiPatterns["eyebrow"])}>CASE OUTCOMES</span>
-              <h2>当前层级用例执行情况</h2>
-              {caseOutcomeReport ? (
-                <p
-                  className="insight-chart-description"
-                  title={`${caseOutcomeReport.versionName} / ${caseOutcomeReport.stageName}`}
-                >
-                  {caseOutcomeReport.versionName} / {caseOutcomeReport.stageName} · 本页{" "}
-                  {caseOutcomeReport.cases.length} 个用例
-                </p>
-              ) : null}
-            </div>
-            {caseOutcomeReport ? (
-              <div className={cn("insight-heading-actions", pageStyles["insight-heading-actions"])}>
-                <InsightDetailDialog
-                  description="失败与阻塞用例优先排列；表格按当前项目层级有界分页。"
-                  title="当前层级用例执行明细"
-                >
-                  <CaseOutcomeDetails
-                    parameters={parameters}
-                    report={caseOutcomeReport}
-                    trail={caseCursorTrail}
-                    timeZone={timeZone}
-                  />
-                </InsightDetailDialog>
-              </div>
-            ) : null}
-          </div>
-          {caseOutcomeReport ? (
-            <CaseOutcomeOverview report={caseOutcomeReport} timeZone={timeZone} />
-          ) : (
-            <EmptyState className={cn("inline-empty", uiPatterns["inline-empty"])}>
-              请在顶栏选择项目，并确认该项目已配置可用版本。
-            </EmptyState>
-          )}
-        </Card>
+        <Suspense fallback={<CaseOutcomePending />}>
+          <CaseOutcomeCard
+            input={{
+              services,
+              structure: projectStructure,
+              caseProjectId,
+              caseProjectVersionId: hierarchy.projectVersionId,
+              ...(hierarchy.testStageId ? { caseTestStageId: hierarchy.testStageId } : {}),
+              ...(projectIds ? { allowedProjectIds: projectIds } : {}),
+              ...(stringParameter(parameters.caseCursor)
+                ? { cursor: stringParameter(parameters.caseCursor) }
+                : {}),
+            }}
+            parameters={parameters}
+            timeZone={timeZone}
+          />
+        </Suspense>
 
         <Card
           as="article"
@@ -724,6 +713,8 @@ export default async function InsightsPage({
           ) : null}
           {comparison ? (
             <BatchComparisonChart comparison={comparison} />
+          ) : comparisonProjection ? (
+            <QualitySectionPending status={comparisonProjection.status} />
           ) : (
             <EmptyState className={cn("inline-empty", uiPatterns["inline-empty"])}>
               选择两个可访问批次，按相同用例范围比较版本、执行节点、结果和耗时。
@@ -732,6 +723,114 @@ export default async function InsightsPage({
         </Card>
       </section>
     </div>
+  );
+}
+
+function QualitySectionPending({ status }: { status: ReadModelStatus }) {
+  return (
+    <div className="flex min-h-44 flex-1 items-center justify-center">
+      {status.state === "failed" ? (
+        <Notice tone="warning">此区域暂未生成，可点击上方刷新数据重试。</Notice>
+      ) : (
+        <LoadingStateMessage>后台正在分批统计，完成后自动显示。</LoadingStateMessage>
+      )}
+    </div>
+  );
+}
+
+function CaseOutcomePending({ failed = false }: { failed?: boolean }) {
+  return (
+    <Card
+      as="article"
+      aria-label="当前层级用例执行情况"
+      className={cn(
+        "content-card insight-chart-card insight-case-outcome-card",
+        uiPatterns["content-card"],
+        pageStyles["insight-chart-card"],
+      )}
+    >
+      <div className={cn("section-heading", uiPatterns["section-heading"])}>
+        <div>
+          <span className={cn("eyebrow", uiPatterns["eyebrow"])}>CASE OUTCOMES</span>
+          <h2>当前层级用例执行情况</h2>
+        </div>
+      </div>
+      <div className="flex min-h-44 flex-1 items-center justify-center">
+        {failed ? (
+          <Notice tone="warning">用例执行情况读取失败，请刷新页面重试。</Notice>
+        ) : (
+          <LoadingStateMessage>正在读取当前页用例执行情况。</LoadingStateMessage>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+async function CaseOutcomeCard({
+  input,
+  parameters,
+  timeZone,
+}: {
+  input: Parameters<typeof loadCaseOutcomeReport>[0];
+  parameters: Record<string, string | string[] | undefined>;
+  timeZone: string;
+}) {
+  let caseOutcomeReport: CaseOutcomeReport | undefined;
+  try {
+    caseOutcomeReport = await loadCaseOutcomeReport(input);
+  } catch (error) {
+    logServerError(error, randomUUID(), "Quality insight case outcome read failed");
+    return <CaseOutcomePending failed />;
+  }
+  const caseCursorTrail = cursorTrail(parameters.caseTrail);
+  return (
+    <Card
+      as="article"
+      aria-label="当前层级用例执行情况"
+      className={cn(
+        "content-card insight-chart-card insight-case-outcome-card",
+        uiPatterns["content-card"],
+        pageStyles["insight-chart-card"],
+      )}
+    >
+      <div className={cn("section-heading", uiPatterns["section-heading"])}>
+        <div>
+          <span className={cn("eyebrow", uiPatterns["eyebrow"])}>CASE OUTCOMES</span>
+          <h2>当前层级用例执行情况</h2>
+          {caseOutcomeReport ? (
+            <p
+              className="insight-chart-description"
+              title={`${caseOutcomeReport.versionName} / ${caseOutcomeReport.stageName}`}
+            >
+              {caseOutcomeReport.versionName} / {caseOutcomeReport.stageName} · 本页{" "}
+              {caseOutcomeReport.cases.length} 个用例
+            </p>
+          ) : null}
+        </div>
+        {caseOutcomeReport ? (
+          <div className={cn("insight-heading-actions", pageStyles["insight-heading-actions"])}>
+            <InsightDetailDialog
+              description="失败与阻塞用例优先排列；表格按当前项目层级有界分页。"
+              title="当前层级用例执行明细"
+            >
+              <CaseOutcomeDetails
+                parameters={parameters}
+                report={caseOutcomeReport}
+                trail={caseCursorTrail}
+                timeZone={timeZone}
+              />
+            </InsightDetailDialog>
+          </div>
+        ) : null}
+      </div>
+      {caseOutcomeReport ? (
+        <CaseOutcomeOverview report={caseOutcomeReport} timeZone={timeZone} />
+      ) : (
+        <EmptyState className={cn("inline-empty", uiPatterns["inline-empty"])}>
+          请在顶栏选择项目，并确认该项目已配置可用版本。
+        </EmptyState>
+      )}
+    </Card>
   );
 }
 
@@ -1133,12 +1232,6 @@ function stringParameter(value: string | string[] | undefined): string {
   return typeof value === "string" ? value : "";
 }
 
-function analyticsFiltersEqual(left: AnalyticsFilter, right: AnalyticsFilter): boolean {
-  const entries = (filter: AnalyticsFilter) =>
-    Object.entries(filter).sort(([leftKey], [rightKey]) => leftKey.localeCompare(rightKey));
-  return JSON.stringify(entries(left)) === JSON.stringify(entries(right));
-}
-
 function dateTimeParameter(
   value: string | string[] | undefined,
   timeZone: string,
@@ -1526,6 +1619,7 @@ function outcomeBadgeClass(run: CaseLatestRun | undefined): string {
 
 async function loadCaseOutcomeReport(input: {
   services: Awaited<ReturnType<typeof getPlatformServices>>;
+  structure?: ProjectStructure | undefined;
   caseProjectId?: string;
   caseProjectVersionId?: string;
   caseTestStageId?: string;
@@ -1534,6 +1628,7 @@ async function loadCaseOutcomeReport(input: {
 }): Promise<CaseOutcomeReport | undefined> {
   const {
     services,
+    structure,
     caseProjectId,
     caseProjectVersionId,
     caseTestStageId,
@@ -1542,7 +1637,6 @@ async function loadCaseOutcomeReport(input: {
   } = input;
   if (!caseProjectId) return undefined;
   if (allowedProjectIds && !allowedProjectIds.includes(caseProjectId)) return undefined;
-  const structure = await services.projectStructures.list(caseProjectId).catch(() => undefined);
   if (!structure) return undefined;
   const version =
     structure.versions.find(

@@ -41,6 +41,9 @@ import type {
   AnalyticsFilter,
   AnalyticsExportJob,
   AnalyticsSummary,
+  QualityInsightSection,
+  QualityInsightProgress,
+  QualityInsightSnapshot,
   DashboardSnapshot,
   ApiToken,
   CaseSuiteSchedule,
@@ -1445,6 +1448,12 @@ export interface CaseSuiteRepository {
     page?: { afterId?: string; status?: "active" | "archived" },
     pinnedByUserId?: string,
   ): Promise<CaseSuite[]>;
+  listOptions(
+    projectId: string,
+    projectVersionId: string,
+    limit: number,
+    includeIds: readonly string[],
+  ): Promise<Array<{ id: string; name: string }>>;
   listPinnedSuiteIds(userId: string, suiteIds: readonly string[]): Promise<string[]>;
   setPinned(input: {
     userId: string;
@@ -2786,6 +2795,13 @@ export interface PlatformOperationsRepository {
     generatedAt: string;
     maximumFacts?: number;
   }): Promise<AnalyticsSummary>;
+  readQualityInsight(input: {
+    projectId: string;
+    filter: AnalyticsFilter;
+    section: QualityInsightSection;
+    generatedAt: string;
+    reportProgress: (progress: QualityInsightProgress) => Promise<void>;
+  }): Promise<QualityInsightSnapshot>;
   exportAnalytics(input: {
     filter: AnalyticsFilter;
     projectIds?: readonly string[];

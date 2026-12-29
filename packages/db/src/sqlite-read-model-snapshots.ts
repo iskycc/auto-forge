@@ -1,9 +1,13 @@
-import type { ReadModelLease, ReadModelSnapshotRepository } from "@autoforge/application";
+import type {
+  ReadModelClaimOptions,
+  ReadModelLease,
+  ReadModelSnapshotRepository,
+} from "@autoforge/application";
 import {
   PAGE_BLOCKING_READ_MODEL_KINDS,
   READ_MODEL_CLEANUP_PARTS_PER_SNAPSHOT,
 } from "@autoforge/application";
-import type { ReadModelQuery } from "@autoforge/contracts";
+import type { QualityInsightProgress, ReadModelQuery } from "@autoforge/contracts";
 import { retrySqliteLockContention, type SqliteDatabaseHandle } from "./database";
 import { readModelSnapshotFromRow, type ReadModelSnapshotRow } from "./read-model-snapshot-row";
 
@@ -65,23 +69,28 @@ export class SqliteReadModelSnapshotRepository implements ReadModelSnapshotRepos
     return row ? readModelSnapshotFromRow(row) : null;
   }
 
-  async claim(now: string, expiresAt: string, token: string, options?: { onlyPageBlocking: true }) {
+  async claim(now: string, expiresAt: string, token: string, options?: ReadModelClaimOptions) {
     const candidateSql = `SELECT candidate.id FROM read_model_snapshots candidate
       WHERE candidate.refresh_after<=? AND (candidate.lease_expires_at IS NULL OR candidate.lease_expires_at<=?)
       AND candidate.failed<5 AND candidate.accessed_at>=? AND (?=0 OR candidate.generated_at IS NULL OR
         (candidate.requested_revision>candidate.generated_revision AND json_extract(candidate.query_json,'$.kind') IN (${PAGE_BLOCKING_READ_MODEL_KINDS.map(() => "?").join(",")})))
+      AND (? IS NULL OR (json_extract(candidate.query_json,'$.kind')='quality_insight')=?)
       AND NOT EXISTS (
         SELECT 1 FROM read_model_snapshots busy
         WHERE busy.id<>candidate.id AND busy.lease_token IS NOT NULL AND busy.lease_expires_at>?
           AND json_extract(busy.query_json,'$.batchId')=json_extract(candidate.query_json,'$.batchId')
       )
-      ORDER BY CASE WHEN candidate.generated_at IS NULL THEN 0 ELSE 1 END,candidate.refresh_after,candidate.id LIMIT 1`;
+      ORDER BY CASE WHEN candidate.generated_at IS NULL THEN 0 ELSE 1 END,candidate.refresh_after,
+        CASE json_extract(candidate.query_json,'$.section') WHEN 'overview' THEN 0 WHEN 'failures' THEN 1 ELSE 2 END,candidate.id LIMIT 1`;
+    const qualityLane = options?.lane === undefined ? null : Number(options.lane === "quality");
     const parameters = [
       now,
       now,
       new Date(Date.parse(now) - 300_000).toISOString(),
       Number(options?.onlyPageBlocking ?? false),
       ...PAGE_BLOCKING_READ_MODEL_KINDS,
+      qualityLane,
+      qualityLane,
       now,
     ];
     const row = await retrySqliteLockContention(() => {
@@ -91,7 +100,7 @@ export class SqliteReadModelSnapshotRepository implements ReadModelSnapshotRepos
       return this.handle.client
         .prepare(
           `UPDATE read_model_snapshots
-        SET lease_token=?,lease_expires_at=? WHERE id=(${candidateSql}) RETURNING *`,
+        SET lease_token=?,lease_expires_at=?,progress_json=NULL WHERE id=(${candidateSql}) RETURNING *`,
         )
         .get(token, expiresAt, ...parameters) as ReadModelSnapshotRow | undefined;
     });
@@ -113,6 +122,46 @@ export class SqliteReadModelSnapshotRepository implements ReadModelSnapshotRepos
     );
   }
 
+  async reportProgress(
+    lease: ReadModelLease,
+    now: string,
+    expiresAt: string,
+    progress: QualityInsightProgress,
+  ) {
+    return (
+      (
+        await retrySqliteLockContention(() =>
+          this.handle.client
+            .prepare(
+              `UPDATE read_model_snapshots SET lease_expires_at=?,progress_json=?
+       WHERE id=? AND lease_token=? AND requested_revision=? AND lease_expires_at>?`,
+            )
+            .run(
+              expiresAt,
+              JSON.stringify(progress),
+              lease.id,
+              lease.token,
+              lease.requestedRevision,
+              now,
+            ),
+        )
+      ).changes > 0
+    );
+  }
+
+  async requestQualityRefresh(id: string, now: string) {
+    await retrySqliteLockContention(() =>
+      this.handle.client
+        .prepare(
+          `UPDATE read_model_snapshots SET requested_revision=generated_revision+1,refresh_after=?,failed=0,progress_json=NULL,accessed_at=?
+       WHERE id=? AND json_extract(query_json,'$.kind')='quality_insight'
+         AND (requested_revision=generated_revision OR failed>0)
+         AND (lease_expires_at IS NULL OR lease_expires_at<=?)`,
+        )
+        .run(now, now, id, now),
+    );
+  }
+
   async complete(
     lease: ReadModelLease,
     payload: unknown,
@@ -125,7 +174,7 @@ export class SqliteReadModelSnapshotRepository implements ReadModelSnapshotRepos
           this.handle.client
             .prepare(
               `UPDATE read_model_snapshots SET payload_json=?,generation=?,generated_at=?,
-        refresh_after=?,generated_revision=?,lease_token=NULL,lease_expires_at=NULL,failed=0
+        refresh_after=?,generated_revision=?,lease_token=NULL,lease_expires_at=NULL,failed=0,progress_json=NULL
         WHERE id=? AND lease_token=? AND requested_revision=? AND lease_expires_at>?`,
             )
             .run(
@@ -142,7 +191,7 @@ export class SqliteReadModelSnapshotRepository implements ReadModelSnapshotRepos
         if (!saved)
           this.handle.client
             .prepare(
-              "UPDATE read_model_snapshots SET lease_token=NULL,lease_expires_at=NULL WHERE id=? AND lease_token=?",
+              "UPDATE read_model_snapshots SET lease_token=NULL,lease_expires_at=NULL,progress_json=NULL WHERE id=? AND lease_token=?",
             )
             .run(lease.id, lease.token);
         return saved;
@@ -155,7 +204,7 @@ export class SqliteReadModelSnapshotRepository implements ReadModelSnapshotRepos
       this.handle.client
         .prepare(
           `UPDATE read_model_snapshots
-      SET failed=CASE WHEN requested_revision=? THEN failed+? ELSE 0 END,refresh_after=CASE WHEN requested_revision=? THEN ? ELSE refresh_after END,lease_token=NULL,lease_expires_at=NULL
+      SET failed=CASE WHEN requested_revision=? THEN failed+? ELSE 0 END,refresh_after=CASE WHEN requested_revision=? THEN ? ELSE refresh_after END,lease_token=NULL,lease_expires_at=NULL,progress_json=NULL
       WHERE id=? AND lease_token=?`,
         )
         .run(
@@ -173,7 +222,7 @@ export class SqliteReadModelSnapshotRepository implements ReadModelSnapshotRepos
     await retrySqliteLockContention(() =>
       this.handle.client
         .prepare(
-          `UPDATE read_model_snapshots SET requested_revision=requested_revision+1,failed=0,refresh_after=? WHERE project_id=?`,
+          `UPDATE read_model_snapshots SET requested_revision=requested_revision+1,failed=0,refresh_after=? WHERE project_id=? AND json_extract(query_json,'$.kind')<>'quality_insight'`,
         )
         .run(now, projectId),
     );

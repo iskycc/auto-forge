@@ -55,7 +55,13 @@ export async function POST(request: Request) {
         60_000,
       ),
     );
-    for (const projectId of new Set(results.map((entry) => entry.query.projectId)))
+    for (const entry of results.filter((entry) => entry.query.kind === "quality_insight"))
+      await services.readModels.requestQualityRefresh(entry.status.id);
+    for (const projectId of new Set(
+      results
+        .filter((entry) => entry.query.kind !== "quality_insight")
+        .map((entry) => entry.query.projectId),
+    ))
       await services.readModels.invalidate(projectId);
     return NextResponse.json({ requested: true });
   } catch (error) {

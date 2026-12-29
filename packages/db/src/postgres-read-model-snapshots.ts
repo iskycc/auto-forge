@@ -1,9 +1,17 @@
-import type { ReadModelLease, ReadModelSnapshotRepository } from "@autoforge/application";
+import type {
+  ReadModelClaimOptions,
+  ReadModelLease,
+  ReadModelSnapshotRepository,
+} from "@autoforge/application";
 import {
   PAGE_BLOCKING_READ_MODEL_KINDS,
   READ_MODEL_CLEANUP_PARTS_PER_SNAPSHOT,
 } from "@autoforge/application";
-import { readModelQuerySchema, type ReadModelQuery } from "@autoforge/contracts";
+import {
+  readModelQuerySchema,
+  type QualityInsightProgress,
+  type ReadModelQuery,
+} from "@autoforge/contracts";
 import { runPostgresTransaction } from "./postgres-transaction";
 import type { PostgresDatabaseHandle } from "./postgres-database";
 import { readModelSnapshotFromRow, type ReadModelSnapshotRow } from "./read-model-snapshot-row";
@@ -55,7 +63,7 @@ export class PostgresReadModelSnapshotRepository implements ReadModelSnapshotRep
     return result.rows[0] ? readModelSnapshotFromRow(result.rows[0]) : null;
   }
 
-  async claim(now: string, expiresAt: string, token: string, options?: { onlyPageBlocking: true }) {
+  async claim(now: string, expiresAt: string, token: string, options?: ReadModelClaimOptions) {
     await this.handle.ready;
     const candidateSql = `SELECT candidate.id,candidate.query_json FROM read_model_snapshots candidate
       WHERE candidate.refresh_after<=$1
@@ -64,13 +72,15 @@ export class PostgresReadModelSnapshotRepository implements ReadModelSnapshotRep
         AND ($3::boolean=FALSE OR candidate.generated_at IS NULL OR
           (candidate.requested_revision>candidate.generated_revision AND
            candidate.query_json::jsonb->>'kind'=ANY($5::text[])))
+        AND ($6::boolean IS NULL OR (candidate.query_json::jsonb->>'kind'='quality_insight')=$6)
         AND COALESCE(candidate.query_json::jsonb->>'batchId','')<>ALL($4::text[])
         AND NOT EXISTS (
           SELECT 1 FROM read_model_snapshots busy
           WHERE busy.id<>candidate.id AND busy.lease_token IS NOT NULL AND busy.lease_expires_at>$1
             AND busy.query_json::jsonb->>'batchId'=candidate.query_json::jsonb->>'batchId'
         )
-      ORDER BY CASE WHEN candidate.generated_at IS NULL THEN 0 ELSE 1 END,candidate.refresh_after,candidate.id
+      ORDER BY CASE WHEN candidate.generated_at IS NULL THEN 0 ELSE 1 END,candidate.refresh_after,
+        CASE candidate.query_json::jsonb->>'section' WHEN 'overview' THEN 0 WHEN 'failures' THEN 1 ELSE 2 END,candidate.id
       LIMIT 1`;
     const candidateParameters = (excludedBatches: string[]) => [
       now,
@@ -78,6 +88,7 @@ export class PostgresReadModelSnapshotRepository implements ReadModelSnapshotRep
       options?.onlyPageBlocking ?? false,
       excludedBatches,
       PAGE_BLOCKING_READ_MODEL_KINDS,
+      options?.lane === undefined ? null : options.lane === "quality",
     ];
     // Keep idle polling read-only. The transaction reselects and grants the actual lease.
     if (!(await this.handle.pool.query(candidateSql, candidateParameters([]))).rowCount)
@@ -119,7 +130,7 @@ export class PostgresReadModelSnapshotRepository implements ReadModelSnapshotRep
           }
         }
         const result = await client.query<ReadModelSnapshotRow>(
-          "UPDATE read_model_snapshots SET lease_token=$1,lease_expires_at=$2 WHERE id=$3 RETURNING *",
+          "UPDATE read_model_snapshots SET lease_token=$1,lease_expires_at=$2,progress_json=NULL WHERE id=$3 RETURNING *",
           [token, expiresAt, candidate.id],
         );
         return result.rows[0] ? { ...readModelSnapshotFromRow(result.rows[0]), token } : null;
@@ -136,6 +147,30 @@ export class PostgresReadModelSnapshotRepository implements ReadModelSnapshotRep
     return (result.rowCount ?? 0) > 0;
   }
 
+  async reportProgress(
+    lease: ReadModelLease,
+    now: string,
+    expiresAt: string,
+    progress: QualityInsightProgress,
+  ) {
+    const result = await this.handle.pool.query(
+      `UPDATE read_model_snapshots SET lease_expires_at=$1,progress_json=$2
+       WHERE id=$3 AND lease_token=$4 AND requested_revision=$5 AND lease_expires_at>$6`,
+      [expiresAt, JSON.stringify(progress), lease.id, lease.token, lease.requestedRevision, now],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async requestQualityRefresh(id: string, now: string) {
+    await this.handle.pool.query(
+      `UPDATE read_model_snapshots SET requested_revision=generated_revision+1,refresh_after=$1,failed=0,progress_json=NULL,accessed_at=$1
+       WHERE id=$2 AND query_json::jsonb->>'kind'='quality_insight'
+         AND (requested_revision=generated_revision OR failed>0)
+         AND (lease_expires_at IS NULL OR lease_expires_at<=$1)`,
+      [now, id],
+    );
+  }
+
   async complete(
     lease: ReadModelLease,
     payload: unknown,
@@ -144,7 +179,7 @@ export class PostgresReadModelSnapshotRepository implements ReadModelSnapshotRep
   ) {
     const result = await this.handle.pool.query(
       `UPDATE read_model_snapshots SET payload_json=$1,generation=$2,generated_at=$3,
-      refresh_after=$4,generated_revision=$5,lease_token=NULL,lease_expires_at=NULL,failed=0
+      refresh_after=$4,generated_revision=$5,lease_token=NULL,lease_expires_at=NULL,failed=0,progress_json=NULL
       WHERE id=$6 AND lease_token=$2 AND requested_revision=$5 AND lease_expires_at>$3`,
       [
         JSON.stringify(payload),
@@ -157,7 +192,7 @@ export class PostgresReadModelSnapshotRepository implements ReadModelSnapshotRep
     );
     if (!result.rowCount)
       await this.handle.pool.query(
-        "UPDATE read_model_snapshots SET lease_token=NULL,lease_expires_at=NULL WHERE id=$1 AND lease_token=$2",
+        "UPDATE read_model_snapshots SET lease_token=NULL,lease_expires_at=NULL,progress_json=NULL WHERE id=$1 AND lease_token=$2",
         [lease.id, lease.token],
       );
     return (result.rowCount ?? 0) > 0;
@@ -166,7 +201,7 @@ export class PostgresReadModelSnapshotRepository implements ReadModelSnapshotRep
   async fail(lease: ReadModelLease, retryAt: string, options?: { deferred: true }) {
     await this.handle.pool.query(
       `UPDATE read_model_snapshots SET failed=CASE WHEN requested_revision=$1 THEN failed+$5 ELSE 0 END,refresh_after=CASE WHEN requested_revision=$1 THEN $2 ELSE refresh_after END,
-      lease_token=NULL,lease_expires_at=NULL WHERE id=$3 AND lease_token=$4`,
+      lease_token=NULL,lease_expires_at=NULL,progress_json=NULL WHERE id=$3 AND lease_token=$4`,
       [lease.requestedRevision, retryAt, lease.id, lease.token, options?.deferred ? 0 : 1],
     );
   }
@@ -174,7 +209,7 @@ export class PostgresReadModelSnapshotRepository implements ReadModelSnapshotRep
   async invalidate(projectId: string, now: string) {
     await this.handle.ready;
     await this.handle.pool.query(
-      "UPDATE read_model_snapshots SET requested_revision=requested_revision+1,failed=0,refresh_after=$1 WHERE project_id=$2",
+      "UPDATE read_model_snapshots SET requested_revision=requested_revision+1,failed=0,refresh_after=$1 WHERE project_id=$2 AND query_json::jsonb->>'kind'<>'quality_insight'",
       [now, projectId],
     );
   }

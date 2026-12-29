@@ -13,6 +13,7 @@ import {
   executionOverviewSnapshotSchema,
   ddtDashboardSnapshotSchema,
   analyticsSummarySchema,
+  qualityInsightSnapshotSchema,
   caseSuiteActivitySummarySchema,
   failureAnalysisBatchPageSchema,
   failureAnalysisBatchSchema,
@@ -44,7 +45,7 @@ export function createReadModelBuilder(dependencies: {
   analysis: FailureAnalysisRepository;
   clock: Clock;
 }): ReadModelBuilder {
-  return async (query, writePart) => {
+  return async (query, writePart, reportProgress = async () => {}) => {
     switch (query.kind) {
       case "execution_case_page": {
         const page = await dependencies.batches.listCasePage({
@@ -161,6 +162,20 @@ export function createReadModelBuilder(dependencies: {
             },
             projectIds: [query.projectId],
             generatedAt: dependencies.clock.now().toISOString(),
+          }),
+        );
+      case "quality_insight":
+        return qualityInsightSnapshotSchema.parse(
+          await dependencies.operations.readQualityInsight({
+            projectId: query.projectId,
+            section: query.section,
+            filter: {
+              ...query.filter,
+              projectId: query.projectId,
+              projectVersionId: query.projectVersionId,
+            },
+            generatedAt: dependencies.clock.now().toISOString(),
+            reportProgress,
           }),
         );
       case "suite_activity":

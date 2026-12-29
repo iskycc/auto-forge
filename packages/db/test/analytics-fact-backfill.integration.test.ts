@@ -5,11 +5,125 @@ import { resolve } from "node:path";
 import { Pool } from "pg";
 import { expect, it } from "vitest";
 import { DEFAULT_PROJECT_ID } from "@autoforge/domain";
+import { createSqliteDatabase, type SqliteDatabaseHandle } from "../src/database";
 import { createPostgresDatabase, runPostgresMigrations } from "../src/postgres-database";
 import { PostgresPlatformOperationsRepository } from "../src/postgres-platform-operations";
+import { SqlitePlatformOperationsRepository } from "../src/sqlite-platform-operations";
 import { seedLargeExecutionOverview } from "./fixtures/large-execution-overview";
 
 const postgresUrl = process.env.AUTOFORGE_TEST_POSTGRES_URL;
+
+it("resumes sparse historical fact discovery after a SQLite upgrade and worker restart", async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), "sqlite-analytics-backfill-"));
+  const previousMigrations = await mkdtemp(resolve(directory, "previous-"));
+  const databasePath = resolve(directory, "platform.sqlite");
+  const migrationsFolder = resolve("packages/db/drizzle/sqlite");
+  let handle: SqliteDatabaseHandle | undefined;
+  try {
+    for (const file of (await readdir(migrationsFolder)).filter(
+      (name) => /^\d+_.+\.sql$/u.test(name) && name < "0121_analytics_fact_pending.sql",
+    ))
+      await copyFile(resolve(migrationsFolder, file), resolve(previousMigrations, file));
+    handle = createSqliteDatabase({ databasePath, migrationsFolder: previousMigrations });
+    const database = handle.client;
+    await seedLargeExecutionOverview(async (sql) => database.exec(sql), {
+      dialect: "sqlite",
+      batchId: "sqlite-backfill-batch",
+      runnerId: "sqlite-backfill-runner",
+      suiteId: "sqlite-backfill-suite",
+      projectId: DEFAULT_PROJECT_ID,
+      caseCount: 5_001,
+      roundCount: 1,
+      recordedAt: "2026-12-01T00:00:00.000Z",
+    });
+    const [missing, oldVersion, pending] = database
+      .prepare("SELECT id FROM run_attempts ORDER BY id DESC LIMIT 3")
+      .pluck()
+      .all() as string[];
+    database
+      .prepare(
+        `INSERT INTO analytics_facts(attempt_id,project_id,batch_id,run_id,suite_id,case_definition_id,case_version,runner_id,outcome,passed,completed_at,schema_version)
+      SELECT a.id,b.project_id,b.id,r.id,b.suite_id,r.case_definition_id,1,a.runner_id,'succeeded',1,a.finished_at,
+        CASE WHEN a.id=? THEN 3 ELSE 4 END
+      FROM run_attempts a JOIN execution_runs r ON r.id=a.execution_run_id JOIN run_batches b ON b.id=r.batch_id
+      WHERE a.id<>? AND a.id<>?`,
+      )
+      .run(oldVersion, missing, pending);
+    database
+      .prepare("UPDATE run_attempts SET status='running',finished_at=NULL,outcome=NULL WHERE id=?")
+      .run(pending);
+    handle.close();
+    handle = undefined;
+
+    handle = createSqliteDatabase({ databasePath, migrationsFolder });
+    const firstPublisher = new SqlitePlatformOperationsRepository(handle);
+    expect(handle.client.prepare("SELECT COUNT(*) FROM analytics_facts").pluck().get()).toBe(4_999);
+    expect(handle.client.prepare("SELECT attempt_id FROM analytics_fact_pending").all()).toEqual(
+      [],
+    );
+    await expect(firstPublisher.tryRebuildAnalyticsFacts(100)).resolves.toEqual({
+      status: "updated",
+      count: 0,
+      moreWork: true,
+    });
+    expect(
+      handle.client.prepare("SELECT after_attempt_id FROM analytics_fact_backfill").pluck().get(),
+    ).toBe(
+      handle.client
+        .prepare("SELECT id FROM run_attempts ORDER BY id LIMIT 1 OFFSET 1999")
+        .pluck()
+        .get(),
+    );
+    handle.close();
+    handle = undefined;
+    handle = createSqliteDatabase({ databasePath, migrationsFolder });
+    const publisher = new SqlitePlatformOperationsRepository(handle);
+    await expect(publisher.tryRebuildAnalyticsFacts(100)).resolves.toEqual({
+      status: "updated",
+      count: 0,
+      moreWork: true,
+    });
+    expect(
+      handle.client.prepare("SELECT after_attempt_id FROM analytics_fact_backfill").pluck().get(),
+    ).toBe(
+      handle.client
+        .prepare("SELECT id FROM run_attempts ORDER BY id LIMIT 1 OFFSET 3999")
+        .pluck()
+        .get(),
+    );
+    await expect(publisher.tryRebuildAnalyticsFacts(100)).resolves.toEqual({
+      status: "updated",
+      count: 2,
+    });
+    expect(
+      handle.client
+        .prepare(
+          "SELECT attempt_id,schema_version FROM analytics_facts WHERE attempt_id IN (?,?) ORDER BY attempt_id",
+        )
+        .all(oldVersion, missing),
+    ).toEqual([
+      { attempt_id: oldVersion, schema_version: 4 },
+      { attempt_id: missing, schema_version: 4 },
+    ]);
+    handle.client
+      .prepare(
+        "UPDATE run_attempts SET status='succeeded',finished_at=created_at,outcome='succeeded' WHERE id=?",
+      )
+      .run(pending);
+    await expect(publisher.tryRebuildAnalyticsFacts(100)).resolves.toEqual({
+      status: "updated",
+      count: 1,
+    });
+    await expect(publisher.tryRebuildAnalyticsFacts(100)).resolves.toEqual({
+      status: "updated",
+      count: 0,
+    });
+    expect(handle.client.prepare("SELECT COUNT(*) FROM analytics_facts").pluck().get()).toBe(5_001);
+  } finally {
+    handle?.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 60_000);
 
 it.skipIf(!postgresUrl)(
   "resumes a bounded analytics history backfill after a PostgreSQL upgrade",

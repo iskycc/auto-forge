@@ -1626,6 +1626,20 @@ export const pgAnalyticsFacts = pgTable(
       table.caseDefinitionId,
       table.runnerId,
     ),
+    index("analytics_facts_insight_time_idx").on(
+      table.projectId,
+      table.completedAt,
+      table.attemptId,
+    ),
+    index("analytics_facts_insight_duration_idx")
+      .on(table.projectId, table.durationMs, table.attemptId)
+      .where(sql`${table.durationMs} >= 0`),
+    index("analytics_facts_insight_failure_idx")
+      .on(table.projectId, table.failureSignature, table.attemptId)
+      .where(sql`${table.failureSignature} IS NOT NULL`),
+    index("analytics_facts_insight_case_idx")
+      .on(table.projectId, table.caseDefinitionId, table.attemptId)
+      .where(sql`${table.outcome} IN ('succeeded','failed')`),
   ],
 );
 

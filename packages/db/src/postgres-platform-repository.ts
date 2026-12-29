@@ -1098,7 +1098,7 @@ export class PostgresCaseCatalogRepository implements CaseCatalogRepository {
       [...new Set(caseDefinitionIds)],
       LATEST_RUN_BATCH_SIZE,
     )) {
-      const placeholders = batch.map((_, index) => `$${index + 1}`).join(", ");
+      const requested = batch.map((_, index) => `($${index + 1}::text)`).join(", ");
       // 每个用例只取最新一条终态 run（succeeded/failed/cancelled）；
       // created_at 相同时用 id（UUIDv7，时间有序）作为次序，保证结果确定。
       // result_code 取该 run 最后一次 attempt 的结果码，供 blocked 口径分类。
@@ -1109,17 +1109,19 @@ export class PostgresCaseCatalogRepository implements CaseCatalogRepository {
         created_at: string;
         result_code: string | null;
       }>(
-        `SELECT DISTINCT ON (r.case_definition_id)
-                r.case_definition_id, r.status, r.terminal_outcome, r.created_at,
+        `WITH requested(case_definition_id) AS (VALUES ${requested})
+         SELECT r.case_definition_id, r.status, r.terminal_outcome, r.created_at,
                 (SELECT a.result_code FROM run_attempts a
                   WHERE a.execution_run_id = r.id
                   ORDER BY a.attempt_number DESC LIMIT 1) AS result_code
-         FROM execution_runs r
-         JOIN run_batches b ON b.id = r.batch_id
-         WHERE r.case_definition_id IN (${placeholders})
-           AND b.batch_kind <> 'case_log_rerun'
-           AND r.status IN ('succeeded', 'failed', 'cancelled')
-         ORDER BY r.case_definition_id, r.created_at DESC, r.id DESC`,
+         FROM requested
+         JOIN LATERAL (
+           SELECT candidate.id,candidate.case_definition_id,candidate.status,candidate.terminal_outcome,candidate.created_at
+           FROM execution_runs candidate JOIN run_batches b ON b.id=candidate.batch_id
+           WHERE candidate.case_definition_id=requested.case_definition_id
+             AND b.batch_kind<>'case_log_rerun' AND candidate.status IN ('succeeded','failed','cancelled')
+           ORDER BY candidate.created_at DESC,candidate.id DESC LIMIT 1
+         ) r ON TRUE ORDER BY r.case_definition_id`,
         batch,
       );
       for (const row of result.rows) {
@@ -2365,6 +2367,32 @@ export class PostgresCaseSuiteRepository implements CaseSuiteRepository {
       countBySuite.set(row.suiteId, (countBySuite.get(row.suiteId) ?? 0) + row.value);
     }
     return rows.map((row) => toSuite(row, countBySuite.get(row.id) ?? 0));
+  }
+
+  async listOptions(
+    projectId: string,
+    projectVersionId: string,
+    limit: number,
+    includeIds: readonly string[],
+  ) {
+    await this.ready();
+    return this.handle.db
+      .select({ id: pgCaseSuites.id, name: pgCaseSuites.name })
+      .from(pgCaseSuites)
+      .where(
+        and(
+          eq(pgCaseSuites.projectId, projectId),
+          sql`(${pgCaseSuites.policyJson}::jsonb ->> 'projectVersionId') = ${projectVersionId}`,
+        ),
+      )
+      .orderBy(
+        ...(includeIds.length
+          ? [desc(sql`CASE WHEN ${inArray(pgCaseSuites.id, [...includeIds])} THEN 1 ELSE 0 END`)]
+          : []),
+        desc(pgCaseSuites.updatedAt),
+        asc(pgCaseSuites.id),
+      )
+      .limit(limit);
   }
 
   async listPinnedSuiteIds(userId: string, suiteIds: readonly string[]): Promise<string[]> {

@@ -4,6 +4,34 @@ All user-visible changes are recorded here. AutoForge follows semantic versionin
 also list database migrations, persisted-configuration changes, compatibility changes, offline assets,
 and known limitations.
 
+## 1.25.21 - 2026-12-29
+
+### Added
+
+- 质量洞察分别生成质量指标与每日趋势、失败原因、不稳定用例三份后台快照，已完成区域即时展示。各区域显示实际扫描及纳入的执行事实数量、生成状态和更新时间。
+- 质量洞察首次访问按当前筛选范围生成数据，之后复用已发布快照。手动刷新只更新当前区域查询，生成期间可以继续查看已有结果。历史执行事实尚未补齐时明确提示统计范围。
+- 更新平台使用介绍课件，补充异步助手、AI 初步分析、平台效率对比以及三种失败用例重跑入口。
+
+### Changed
+
+- Lite 和 Full Worker 分批扫描执行事实，每个查询窗口最多读取 2,000 条记录，按索引推进并在窗口之间让出资源。指标和分位数精确统计已入库样本，无固定总样本上限。
+- 当前层级用例执行情况每页读取 25 个用例，任务筛选只读取所需信息。Lite 使用持久完成队列及历史游标增量补齐执行事实，报告解析移出写事务。
+
+### Fixed
+
+- 修复大型质量统计因重复补建事实、全表聚合查询超时或失败摘要过长而长期无法生成的问题。失败明细按最近错误摘要展示，完整日志保留原有查看入口。
+
+### Migration and compatibility
+
+- Lite 应用 `0121_analytics_fact_pending.sql`，两个模式均应用 `0122_quality_insights.sql`。迁移保留历史事实和快照，增加队列、游标、进度及有界扫描索引。大型存量数据库建议在维护窗口完成升级，Full 的 Web 和 Worker 应同步升级。
+- Runner 协议及持久化配置沿用现有版本。离线交付包含 amd64、arm64 后端镜像、Compose 部署包及签名发布元数据。
+
+### Verification
+
+- SQLite、PostgreSQL 分别通过 130,005 条执行事实的精确统计验证，以及迁移、回滚、历史补齐、重启恢复、快照一致性与并发发布回归测试。
+- Lite 三项、Full 一项定向 Playwright 测试通过，已检查 1024 × 768、1536 × 960 的加载中与生成完成截图。相关类型检查、格式、ESLint 及 Web、Worker 生产构建通过。
+- 本次采用快速发布，Release 保留双架构镜像构建、启动及内置资源、SBOM、签名和资产完整性校验。标准 CI、Release checks 与发布后完整验收按快速流程跳过。
+
 ## 1.25.20 - 2026-12-27
 
 ### Added

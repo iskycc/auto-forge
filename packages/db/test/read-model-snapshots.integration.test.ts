@@ -24,6 +24,86 @@ for (const dialect of ["sqlite", "postgres"] as const) {
     // Each isolated fixture applies the full migration history before checking snapshot behavior.
     { timeout: 30_000 },
     () => {
+      it("publishes quality sections independently, reports real progress and refreshes only requested sections", async () => {
+        const harness = await database(dialect);
+        const overview = {
+          kind: "quality_insight",
+          projectId,
+          projectVersionId: "quality-version",
+          section: "overview",
+          filter: {},
+        } as const;
+        const failures = { ...overview, section: "failures" } as const;
+        const ordinary = { kind: "execution_overview", projectId, batchId: randomUUID() } as const;
+        let currentTime = now;
+        let buildNumber = 0;
+        const clock = { now: () => new Date(currentTime) };
+        const service = new ReadModelSnapshotService(harness.repository, clock);
+        const worker = new ReadModelSnapshotWorker(
+          harness.repository,
+          async (query, _, reportProgress) => {
+            if (query.kind === "quality_insight") {
+              const progress = { phase: query.section, scanned: 2_000, matched: 1_900 } as const;
+              await reportProgress!(progress);
+              expect((await service.inspect(readModelKey(query)))?.status.progress).toEqual(
+                progress,
+              );
+              await service.requestQualityRefresh(readModelKey(query));
+            }
+            return { buildNumber: ++buildNumber };
+          },
+          clock,
+          { next: randomUUID },
+          (error) => {
+            throw error;
+          },
+        );
+        try {
+          await service.read(overview);
+          await service.read(failures);
+          await service.read(ordinary);
+          expect(await worker.refreshOne("standard")).toBe(true);
+          expect(await service.read(ordinary)).toMatchObject({ state: "ready" });
+          expect(await worker.refreshOne("standard")).toBe(false);
+          expect(await worker.refreshOne("quality")).toBe(true);
+          const first = await service.read(overview);
+          expect(first).toMatchObject({ state: "ready", payload: { buildNumber: 2 } });
+          expect(await service.read(failures)).toMatchObject({
+            state: "pending",
+            generation: null,
+          });
+          expect(await worker.refreshOne("quality")).toBe(true);
+
+          currentTime = later;
+          await service.invalidate(projectId);
+          expect(await worker.refreshOne("quality")).toBe(false);
+          expect(await service.read(overview)).toMatchObject({
+            state: "ready",
+            generation: first.generation,
+          });
+          await service.requestQualityRefresh(first.id);
+          await service.requestQualityRefresh(first.id);
+          expect(await service.read(overview)).toMatchObject({
+            state: "stale",
+            generation: first.generation,
+            payload: { buildNumber: 2 },
+          });
+          expect(await service.read(failures)).toMatchObject({
+            state: "ready",
+            payload: { buildNumber: 3 },
+          });
+          expect(await worker.refreshOne("quality")).toBe(true);
+          expect(await worker.refreshOne("quality")).toBe(false);
+          expect(await service.read(overview)).toMatchObject({
+            state: "ready",
+            payload: { buildNumber: 4 },
+          });
+          expect((await service.read(overview)).status.progress).toBeUndefined();
+        } finally {
+          await harness.close();
+        }
+      });
+
       it("shares the generation budget per batch while independent batches still progress", async () => {
         const harness = await database(dialect);
         const batchId = randomUUID();

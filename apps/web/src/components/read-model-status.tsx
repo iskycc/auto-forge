@@ -8,6 +8,7 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "./ui";
+import { Progress } from "./ui/progress";
 import { useToast } from "./ui-feedback";
 import { formatPlatformDateTime } from "@/lib/platform-date-time";
 import { requestReadModelRefresh } from "@/lib/read-model-refresh";
@@ -19,11 +20,13 @@ export function ReadModelStatusBar({
   onRefresh,
   inspectionEnabled = true,
   visibilityRef,
+  qualitySections,
 }: {
   snapshots: ReadModelStatus[];
   onRefresh?: () => void;
   inspectionEnabled?: boolean;
   visibilityRef?: RefObject<HTMLDivElement | null>;
+  qualitySections?: Array<{ id: string; label: string }>;
 }) {
   const [snapshots, setSnapshots] = useState(initialSnapshots);
   const [previousSnapshots, setPreviousSnapshots] = useState(initialSnapshots);
@@ -39,14 +42,16 @@ export function ReadModelStatusBar({
   const [refreshing, setRefreshing] = useState(false);
   const [offline, setOffline] = useState(false);
   const signature = initialSnapshots
-    .map((snapshot) => `${snapshot.id}:${snapshot.generation ?? ""}`)
+    .map((snapshot) => notificationSignature(snapshot, Boolean(qualitySections)))
     .join(",");
   const receivedSignature = snapshots
-    .map((snapshot) => `${snapshot.id}:${snapshot.generation ?? ""}`)
+    .map((snapshot) => notificationSignature(snapshot, Boolean(qualitySections)))
     .join(",");
   const ids = snapshots.map((snapshot) => snapshot.id).join(",");
   const pending = initialSnapshots.some((snapshot) => snapshot.generation === null);
-  const unsettled = snapshots.some((snapshot) => snapshot.state !== "ready");
+  const updating = snapshots.some(
+    (snapshot) => snapshot.state === "pending" || snapshot.state === "stale",
+  );
   const failed = snapshots.some((snapshot) => snapshot.state === "failed");
   const generatedAt = initialSnapshots
     .flatMap((snapshot) => (snapshot.generatedAt ? [snapshot.generatedAt] : []))
@@ -91,10 +96,7 @@ export function ReadModelStatusBar({
         running = false;
       }
     }
-    const timer = setInterval(
-      () => void inspect(),
-      unsettled && !failed && !offline ? 1_000 : 30_000,
-    );
+    const timer = setInterval(() => void inspect(), updating && !offline ? 1_000 : 30_000);
     const initial = setTimeout(() => void inspect(), 0);
     document.addEventListener("visibilitychange", inspect);
     return () => {
@@ -103,7 +105,7 @@ export function ReadModelStatusBar({
       clearTimeout(initial);
       document.removeEventListener("visibilitychange", inspect);
     };
-  }, [ids, unsettled, failed, offline, router, inspectionEnabled, container]);
+  }, [ids, updating, offline, router, inspectionEnabled, container]);
 
   useEffect(() => {
     if (receivedSignature === signature || receivedSignature === notifiedSignature.current) return;
@@ -146,6 +148,40 @@ export function ReadModelStatusBar({
   }
 
   if (!snapshots.length) return null;
+  const refreshButton = (
+    <Button disabled={refreshing} onClick={() => void refresh()} type="button">
+      <RefreshCw size={14} />
+      刷新数据
+    </Button>
+  );
+
+  if (qualitySections) {
+    const available = snapshots.filter((snapshot) => snapshot.generation !== null).length;
+    return (
+      <div
+        className="read-model-status min-w-0 flex flex-col gap-3 text-sm text-muted-foreground"
+        ref={container}
+      >
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <span aria-live="polite">
+            {offline
+              ? "连接暂时不可用，保留已加载的数据。"
+              : `已显示 ${available}/${qualitySections.length} 个区域 · ${updating ? "正在后台分批更新" : failed ? "部分区域更新失败，可重试" : "按需手动更新"}`}
+          </span>
+          {refreshButton}
+        </div>
+        <div className="grid min-w-0 grid-cols-3 gap-2" aria-label="质量洞察生成进度">
+          {qualitySections.map((section) => (
+            <QualitySectionProgress
+              key={section.id}
+              label={section.label}
+              snapshot={snapshots.find((snapshot) => snapshot.id === section.id)}
+            />
+          ))}
+        </div>
+      </div>
+    );
+  }
   return (
     <div
       className={cn("read-model-status", readModelStatusStyles["read-model-status"])}
@@ -162,10 +198,72 @@ export function ReadModelStatusBar({
                 ? `数据更新于 ${formatPlatformDateTime(generatedAt)} · 后台自动更新`
                 : "后台自动更新"}
       </span>
-      <Button disabled={refreshing} onClick={() => void refresh()} type="button">
-        <RefreshCw size={14} />
-        刷新数据
-      </Button>
+      {refreshButton}
+    </div>
+  );
+}
+
+function notificationSignature(snapshot: ReadModelStatus, includeFailure: boolean): string {
+  return `${snapshot.id}:${snapshot.generation ?? ""}${includeFailure && snapshot.state === "failed" ? ":failed" : ""}`;
+}
+
+function QualitySectionProgress({
+  label,
+  snapshot,
+}: {
+  label: string;
+  snapshot?: ReadModelStatus | undefined;
+}) {
+  const progress = snapshot?.progress;
+  const status = progress
+    ? progress.phase === "duration"
+      ? "计算耗时分位数"
+      : "分批统计中"
+    : snapshot?.state === "failed"
+      ? "更新失败"
+      : snapshot?.state === "ready"
+        ? "已生成"
+        : snapshot?.generation
+          ? "排队更新"
+          : "等待生成";
+  return (
+    <div
+      className="flex min-h-[84px] min-w-0 flex-col justify-center rounded-lg border border-solid border-border bg-muted/30 px-3 py-2"
+      aria-label={`${label}更新状态`}
+    >
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <span className="font-medium text-foreground">{label}</span>
+        <span
+          className={
+            snapshot?.state === "failed"
+              ? "text-destructive"
+              : snapshot?.state === "ready"
+                ? "text-success"
+                : "text-info"
+          }
+        >
+          {status}
+        </span>
+      </div>
+      {progress ? (
+        <>
+          <div className="mt-1 break-words tabular-nums" aria-live="polite">
+            已扫描 {progress.scanned.toLocaleString("zh-CN")} 条 · 纳入{" "}
+            {progress.matched.toLocaleString("zh-CN")} 条
+          </div>
+          <Progress
+            className="mt-1"
+            aria-label={`${label}扫描进度`}
+            value={progress.total === undefined ? null : progress.matched}
+            max={progress.total || 100}
+          />
+        </>
+      ) : null}
+      <div className="mt-1 break-words tabular-nums">
+        {snapshot?.generatedAt
+          ? `数据更新于 ${formatPlatformDateTime(snapshot.generatedAt)}`
+          : "准备完成后自动显示"}
+      </div>
     </div>
   );
 }

@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import {
   readModelQuerySchema,
   type ReadModelQuery,
   type ReadModelStatus,
+  type QualityInsightProgress,
 } from "@autoforge/contracts";
 import type { Clock, IdGenerator } from "./ports";
 
@@ -19,6 +21,7 @@ export const PAGE_BLOCKING_READ_MODEL_KINDS: readonly ReadModelQuery["kind"][] =
   "batch_counters",
   "ddt_dashboard",
   "analytics_scope",
+  "quality_insight",
   "batch_comparison",
   "analysis_batches",
   "analysis_batch",
@@ -35,9 +38,13 @@ export type ReadModelSnapshot = {
   requestedRevision: number;
   generatedRevision: number;
   failed: boolean;
+  progress?: QualityInsightProgress;
+  leaseExpiresAt?: string | null;
 };
 
 export type ReadModelLease = ReadModelSnapshot & { token: string };
+export type ReadModelLane = "standard" | "quality";
+export type ReadModelClaimOptions = { onlyPageBlocking?: true; lane?: ReadModelLane };
 
 export interface ReadModelSnapshotRepository {
   request(id: string, query: ReadModelQuery, now: string): Promise<ReadModelSnapshot>;
@@ -49,9 +56,16 @@ export interface ReadModelSnapshotRepository {
     now: string,
     expiresAt: string,
     token: string,
-    options?: { onlyPageBlocking: true },
+    options?: ReadModelClaimOptions,
   ): Promise<ReadModelLease | null>;
   renew(lease: ReadModelLease, now: string, expiresAt: string): Promise<boolean>;
+  reportProgress(
+    lease: ReadModelLease,
+    now: string,
+    expiresAt: string,
+    progress: QualityInsightProgress,
+  ): Promise<boolean>;
+  requestQualityRefresh(id: string, now: string): Promise<void>;
   complete(
     lease: ReadModelLease,
     payload: unknown,
@@ -109,6 +123,10 @@ export class ReadModelSnapshotService {
     return this.repository.invalidate(projectId, this.clock.now().toISOString());
   }
 
+  requestQualityRefresh(id: string): Promise<void> {
+    return this.repository.requestQualityRefresh(id, this.clock.now().toISOString());
+  }
+
   async inspect(id: string) {
     const snapshot = await this.repository.get(id);
     return snapshot
@@ -131,6 +149,7 @@ export function isLiveExecutionReadModel(query: ReadModelQuery): boolean {
 export type ReadModelBuilder = (
   query: ReadModelQuery,
   writePart: (ordinal: number, payload: unknown) => Promise<void>,
+  reportProgress?: (progress: QualityInsightProgress) => Promise<void>,
 ) => Promise<unknown>;
 
 export class ReadModelSnapshotWorker {
@@ -145,7 +164,7 @@ export class ReadModelSnapshotWorker {
     private readonly isResourceContention: (error: unknown) => boolean = () => false,
   ) {}
 
-  async refreshOne(): Promise<boolean> {
+  async refreshOne(lane?: ReadModelLane): Promise<boolean> {
     const regularBudget = this.canRefresh();
     if (!regularBudget && !this.canServeWaitingPage()) return false;
     const now = this.clock.now();
@@ -153,7 +172,7 @@ export class ReadModelSnapshotWorker {
       now.toISOString(),
       after(now, 120_000),
       this.ids.next(),
-      regularBudget ? undefined : { onlyPageBlocking: true },
+      { ...(lane ? { lane } : {}), ...(!regularBudget ? { onlyPageBlocking: true as const } : {}) },
     );
     if (!lease) return false;
     const assertBudget = () => {
@@ -181,29 +200,53 @@ export class ReadModelSnapshotWorker {
       await this.repository.putPart(lease, ordinal, payload);
       writtenParts += 1;
     };
+    let lastProgress: QualityInsightProgress | undefined;
+    let lastProgressAt = 0;
+    const reportProgress = async (progress: QualityInsightProgress) => {
+      // SQLite reads are synchronous within a thread. Yield between bounded windows
+      // so ordinary projections, fact publication and shutdown can continue.
+      await yieldToEventLoop();
+      assertBudget();
+      const at = this.clock.now();
+      if (lastProgress?.phase === progress.phase && at.getTime() - lastProgressAt < 1_000) return;
+      if (
+        !(await this.repository.reportProgress(
+          lease,
+          at.toISOString(),
+          after(at, 120_000),
+          progress,
+        ))
+      )
+        throw new ReadModelRefreshSuperseded("Quality insight refresh lease was superseded.");
+      lastProgress = progress;
+      lastProgressAt = at.getTime();
+    };
     try {
       assertBudget();
-      const payload = await this.build(lease.query, writePart);
+      const payload = await this.build(lease.query, writePart, reportProgress);
       assertBudget();
       const finishedAt = this.clock.now();
       const published = await this.repository.complete(
         lease,
         payload,
         finishedAt.toISOString(),
-        after(
-          finishedAt,
-          lease.query.kind === "execution_overview" || lease.query.kind === "execution_case_page"
-            ? lease.query.terminalVersion === undefined
-              ? 5_000
-              : 86_400_000
-            : lease.query.kind === "batch_counters"
-              ? lease.query.batches.every((batch) => batch.terminalVersion !== undefined)
-                ? 86_400_000
-                : 5_000
-              : lease.query.kind === "public_statistics"
-                ? lease.query.refreshSeconds * 1_000
-                : 60_000,
-        ),
+        lease.query.kind === "quality_insight"
+          ? MANUAL_QUALITY_REFRESH
+          : after(
+              finishedAt,
+              lease.query.kind === "execution_overview" ||
+                lease.query.kind === "execution_case_page"
+                ? lease.query.terminalVersion === undefined
+                  ? 5_000
+                  : 86_400_000
+                : lease.query.kind === "batch_counters"
+                  ? lease.query.batches.every((batch) => batch.terminalVersion !== undefined)
+                    ? 86_400_000
+                    : 5_000
+                  : lease.query.kind === "public_statistics"
+                    ? lease.query.refreshSeconds * 1_000
+                    : 60_000,
+            ),
       );
       // Periodic cleanup alone can fall behind a 1,000-part directory refreshed every minute.
       // Match cleanup throughput to published parts while keeping each transaction bounded.
@@ -259,20 +302,30 @@ function canonical(value: unknown): unknown {
 }
 
 export function snapshotStatus(snapshot: ReadModelSnapshot, now: Date): ReadModelStatus {
+  const progress =
+    snapshot.progress && snapshot.leaseExpiresAt && snapshot.leaseExpiresAt > now.toISOString()
+      ? snapshot.progress
+      : undefined;
   return {
     id: snapshot.id,
     generation: snapshot.generation,
     generatedAt: snapshot.generatedAt,
-    state: snapshot.failed
-      ? "failed"
-      : snapshot.generatedAt === null
-        ? "pending"
-        : snapshot.requestedRevision !== snapshot.generatedRevision ||
-            snapshot.refreshAfter <= now.toISOString()
-          ? "stale"
-          : "ready",
+    ...(progress ? { progress } : {}),
+    state:
+      snapshot.failed && !progress
+        ? "failed"
+        : snapshot.generatedAt === null
+          ? "pending"
+          : snapshot.requestedRevision !== snapshot.generatedRevision ||
+              snapshot.refreshAfter <= now.toISOString()
+            ? "stale"
+            : "ready",
   };
 }
+
+// A completed quality snapshot is retained until the reader explicitly asks
+// for a new generation. The existing idle cache cleanup still bounds its lifetime.
+const MANUAL_QUALITY_REFRESH = "9999-12-31T23:59:59.999Z";
 
 function after(now: Date, durationMs: number): string {
   return new Date(now.getTime() + durationMs).toISOString();

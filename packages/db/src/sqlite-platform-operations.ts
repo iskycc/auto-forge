@@ -1,3 +1,9 @@
+import {
+  rebuildSqliteAnalyticsFacts,
+  tryRebuildSqliteAnalyticsFacts,
+} from "./sqlite-analytics-facts";
+import Database from "better-sqlite3";
+import { buildQualityInsight } from "./quality-insight";
 import { unreservedArchiveBatch } from "./log-archive-retention-guard";
 import { caseSuiteWriteState, type StoredCaseSuiteWriteState } from "./case-suite-lock-editors";
 import {
@@ -30,21 +36,18 @@ import {
 import type { AsyncAttemptLogStore, AttemptLogStore } from "./attempt-log-store";
 
 import {
-  ANALYTICS_FACT_SCHEMA_VERSION,
   apiTokenActivityCutoff,
   mapApiTokenAuthentication,
   serviceAccountWriteError,
   analyticsDateBucket,
   analyticsExportProjectIds,
   analyticsOverviewFactLimit,
-  failureSignature,
   mapApiToken,
   mapAnalyticsExportJob,
   mapNotification,
   mapSchedule,
   SCHEDULE_WITH_LAST_TRIGGER_SELECT,
   mapServiceAccount,
-  resultCounts,
   type AnalyticsFactRow,
   type AnalyticsExportJobRow,
   type ApiTokenRow,
@@ -831,97 +834,41 @@ export class SqlitePlatformOperationsRepository implements PlatformOperationsRep
     );
   }
 
-  async rebuildAnalyticsFacts(limit: number): Promise<number> {
-    const rows = this.handle.client
-      .prepare(
-        `SELECT a.id AS attempt_id, b.project_id, b.id AS batch_id, r.id AS run_id,
-                b.suite_id, r.case_definition_id, r.case_version, a.runner_id,
-                b.environment_version_id, a.outcome, a.result_code, a.result_summary,
-                a.duration_ms, a.testng_result_json, a.finished_at
-         FROM run_attempts a
-         JOIN execution_runs r ON r.id = a.execution_run_id
-         JOIN run_batches b ON b.id = r.batch_id
-         LEFT JOIN analytics_facts f ON f.attempt_id = a.id
-         WHERE (f.attempt_id IS NULL OR f.schema_version < ?)
-           AND b.batch_kind <> 'case_log_rerun'
-           AND a.finished_at IS NOT NULL AND a.outcome IS NOT NULL
-         ORDER BY a.finished_at, a.id LIMIT ?`,
-      )
-      .all(ANALYTICS_FACT_SCHEMA_VERSION, limit) as Array<{
-      attempt_id: string;
-      project_id: string;
-      batch_id: string;
-      run_id: string;
-      suite_id: string;
-      case_definition_id: string;
-      case_version: number;
-      runner_id: string;
-      environment_version_id: string | null;
-      outcome: string;
-      result_code: string | null;
-      result_summary: string | null;
-      duration_ms: number | null;
-      testng_result_json: string | null;
-      finished_at: string;
-    }>;
-    if (rows.length === 0) return 0;
-    const writeFact = this.handle.client.prepare(
-      `INSERT INTO analytics_facts
-       (attempt_id, project_id, batch_id, run_id, suite_id, case_definition_id, case_version,
-        runner_id, environment_version_id, outcome, result_code, failure_signature, duration_ms,
-        passed, failed, skipped, completed_at, schema_version)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(attempt_id) DO UPDATE SET
-         project_id=excluded.project_id,
-         batch_id=excluded.batch_id,
-         run_id=excluded.run_id,
-         suite_id=excluded.suite_id,
-         case_definition_id=excluded.case_definition_id,
-         case_version=excluded.case_version,
-         runner_id=excluded.runner_id,
-         environment_version_id=excluded.environment_version_id,
-         outcome=excluded.outcome,
-         result_code=excluded.result_code,
-         failure_signature=excluded.failure_signature,
-         duration_ms=excluded.duration_ms,
-         passed=excluded.passed,
-         failed=excluded.failed,
-         skipped=excluded.skipped,
-         completed_at=excluded.completed_at,
-         schema_version=excluded.schema_version
-       WHERE analytics_facts.schema_version < excluded.schema_version`,
-    );
-    return await retrySqliteWriteTransaction(this.handle, () => {
-      let inserted = 0;
-      for (const row of rows) {
-        const counts = resultCounts(row.testng_result_json);
-        inserted += writeFact.run(
-          row.attempt_id,
-          row.project_id,
-          row.batch_id,
-          row.run_id,
-          row.suite_id,
-          row.case_definition_id,
-          row.case_version,
-          row.runner_id,
-          row.environment_version_id,
-          row.outcome,
-          row.result_code,
-          failureSignature(row.outcome, row.result_code, row.result_summary),
-          row.duration_ms,
-          counts.passed,
-          counts.failed,
-          counts.skipped,
-          row.finished_at,
-          ANALYTICS_FACT_SCHEMA_VERSION,
-        ).changes;
-      }
-      return inserted;
-    });
+  rebuildAnalyticsFacts(limit: number): Promise<number> {
+    return rebuildSqliteAnalyticsFacts(this.handle, limit);
   }
 
-  async tryRebuildAnalyticsFacts(limit: number) {
-    return { status: "updated" as const, count: await this.rebuildAnalyticsFacts(limit) };
+  tryRebuildAnalyticsFacts(limit: number) {
+    return tryRebuildSqliteAnalyticsFacts(this.handle, limit);
+  }
+
+  async readQualityInsight(
+    input: Parameters<PlatformOperationsRepository["readQualityInsight"]>[0],
+  ) {
+    // Progress and ordinary snapshots use the existing writable connection. A
+    // separate read-only WAL snapshot avoids upgrading that connection's read transaction.
+    const ownsReader = !this.handle.client.memory;
+    const reader = ownsReader
+      ? new Database(this.handle.client.name, { readonly: true, fileMustExist: true, timeout: 25 })
+      : this.handle.client;
+    let started = false;
+    try {
+      if (ownsReader) reader.pragma("query_only = ON");
+      reader.exec("BEGIN");
+      started = true;
+      return await buildQualityInsight(
+        "sqlite",
+        async <Row>(sql: string, values: Array<string | number>) =>
+          reader.prepare(sql).all(...values) as Row[],
+        input,
+      );
+    } finally {
+      try {
+        if (started && reader.inTransaction) reader.exec("ROLLBACK");
+      } finally {
+        if (ownsReader) reader.close();
+      }
+    }
   }
 
   async readAnalytics(input: Parameters<PlatformOperationsRepository["readAnalytics"]>[0]) {
@@ -952,7 +899,7 @@ export class SqlitePlatformOperationsRepository implements PlatformOperationsRep
     ).count;
     const percentile = (ratio: number): number | undefined => {
       if (durationCount === 0) return undefined;
-      const offset = Math.floor((durationCount - 1) * ratio);
+      const offset = Math.ceil(durationCount * ratio) - 1;
       return (
         this.handle.client
           .prepare(
@@ -1082,32 +1029,39 @@ export class SqlitePlatformOperationsRepository implements PlatformOperationsRep
       ) as AnalyticsSummary["trend"];
     const matchingFactsSql = maximumFacts
       ? `${selectedFactsSql}, matching AS (
-           SELECT fact.failure_signature,fact.result_code,fact.completed_at,
-                  COALESCE(NULLIF(TRIM(attempt.result_summary),''),'执行失败，但执行机未提供错误描述。') AS description
-           FROM selected_facts fact LEFT JOIN run_attempts attempt ON attempt.id=fact.attempt_id
+           SELECT fact.failure_signature,fact.result_code,fact.completed_at,fact.attempt_id
+           FROM selected_facts fact
            WHERE fact.failure_signature IS NOT NULL
          )`
       : `WITH matching AS (
-           SELECT fact.failure_signature,fact.result_code,fact.completed_at,
-                  COALESCE(NULLIF(TRIM(attempt.result_summary),''),'执行失败，但执行机未提供错误描述。') AS description
-           FROM analytics_facts fact LEFT JOIN run_attempts attempt ON attempt.id=fact.attempt_id
+           SELECT fact.failure_signature,fact.result_code,fact.completed_at,fact.attempt_id
+           FROM analytics_facts fact
            ${qualifySqliteAnalyticsWhere(whereSql)}
              AND fact.failure_signature IS NOT NULL
          )`;
     const failures = this.handle.client
       .prepare(
         `${matchingFactsSql}, ranked AS (
-           SELECT *,ROW_NUMBER() OVER (PARTITION BY failure_signature ORDER BY completed_at DESC) AS rank
+           SELECT *,ROW_NUMBER() OVER (PARTITION BY failure_signature ORDER BY completed_at DESC,attempt_id DESC) AS rank
            FROM matching
+         ), top_groups AS MATERIALIZED (
+           SELECT failure_signature AS signature,
+                  MAX(CASE WHEN rank=1 THEN attempt_id END) AS attempt_id,
+                  MAX(CASE WHEN rank=1 THEN result_code END) AS resultCode,
+                  COUNT(*) AS count,MAX(completed_at) AS lastSeenAt
+           FROM ranked GROUP BY failure_signature ORDER BY count DESC,signature LIMIT 20
          )
-         SELECT failure_signature AS signature,
-                MAX(CASE WHEN rank=1 THEN description END) AS description,
-                MAX(CASE WHEN rank=1 THEN result_code END) AS resultCode,
-                COUNT(*) AS count,MAX(completed_at) AS lastSeenAt
-         FROM ranked GROUP BY failure_signature
-         ORDER BY count DESC,signature LIMIT 20`,
+         SELECT top.signature,substr(trim(attempt.result_summary),1,4096) AS description,
+                top.resultCode,top.count,top.lastSeenAt
+         FROM top_groups top LEFT JOIN run_attempts attempt ON attempt.id=top.attempt_id
+         ORDER BY top.count DESC,top.signature`,
       )
-      .all(...factParameters) as AnalyticsSummary["failures"];
+      .all(...factParameters) as Array<
+      Omit<AnalyticsSummary["failures"][number], "description" | "resultCode"> & {
+        description: string | null;
+        resultCode: string | null;
+      }
+    >;
     const methodSamples = totals.passed + totals.failed + totals.skipped;
     return {
       ...totals,
@@ -1118,7 +1072,11 @@ export class SqlitePlatformOperationsRepository implements PlatformOperationsRep
       generatedAt: input.generatedAt,
       dimensions: { projects: [], suites: [], runners: [], outcomes: [] },
       trend,
-      failures,
+      failures: failures.map(({ description, resultCode, ...group }) => ({
+        ...group,
+        description: description?.trim().slice(0, 4_096) || "执行失败，但执行机未提供错误描述。",
+        ...(resultCode ? { resultCode } : {}),
+      })),
       // 工作台不渲染不稳定用例；完整洞察接口仍按原契约返回该维度。
       flakyCases: [],
     };

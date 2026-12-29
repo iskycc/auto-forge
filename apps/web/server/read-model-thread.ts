@@ -70,6 +70,7 @@ const worker = new ReadModelSnapshotWorker(
   resources.isResourceContention,
 );
 let nextCleanupAt = performance.now() + 60_000;
+let qualityRefresh: Promise<void> | undefined;
 const factRefresh = new AnalyticsFactRefresh(
   () => resources.operations.tryRebuildAnalyticsFacts(100),
   (error) => reportRefreshError(error, undefined, "analytics.rebuildFacts"),
@@ -80,7 +81,20 @@ try {
     let operation = "snapshot.refresh";
     try {
       if (configuration.refreshFacts && canRefresh()) await factRefresh.refreshIfDue();
-      refreshed = await worker.refreshOne();
+      // Only the process's maintenance lane starts a quality scan. It yields
+      // between windows, so even a single snapshot thread can serve normal pages.
+      if (configuration.refreshFacts && !qualityRefresh) {
+        qualityRefresh = worker.refreshOne("quality").then(
+          () => {
+            qualityRefresh = undefined;
+          },
+          (error) => {
+            qualityRefresh = undefined;
+            reportRefreshError(error, undefined, "snapshot.quality");
+          },
+        );
+      }
+      refreshed = await worker.refreshOne("standard");
       if (configuration.refreshFacts && performance.now() >= nextCleanupAt) {
         nextCleanupAt = performance.now() + 60_000;
         operation = "snapshot.cleanup";
@@ -96,6 +110,7 @@ try {
     });
   }
 } finally {
+  await qualityRefresh;
   await resources.clock.close();
   await resources.close();
   parentPort?.close();
@@ -138,7 +153,11 @@ async function initialize() {
   const database = adapters.createPostgresDatabase({
     connectionString: configuration.databaseUrl,
     migrationsFolder: configuration.migrationsFolder,
-    poolMax: configuration.poolMax,
+    // A quality scan holds a repeatable-read connection while reporting its
+    // progress and normal snapshots use the ordinary connection.
+    poolMax: configuration.refreshFacts
+      ? Math.max(2, configuration.poolMax)
+      : configuration.poolMax,
     statementTimeoutMs: 2_000,
     lockTimeoutMs: 50,
   });

@@ -334,7 +334,54 @@ describe.skipIf(!postgresUrl)("PostgreSQL analytics fact publication", () => {
   });
 });
 
-async function sqliteFixture(): Promise<Fixture> {
+it("preserves a queued SQLite fact when it is removed concurrently and skips retained-away completions", async () => {
+  const fixture = await sqliteFixture();
+  try {
+    await fixture.repository.tryRebuildAnalyticsFacts(100);
+    fixture.writer.exec(`INSERT INTO analytics_fact_pending(attempt_id,completed_at)
+      VALUES ('analytics-snapshot-attempt','2026-09-22T00:00:00.000Z')`);
+    const restore = fixture.afterCandidatesRead(() =>
+      fixture.writer.exec("DELETE FROM analytics_facts"),
+    );
+    try {
+      await expect(fixture.repository.tryRebuildAnalyticsFacts(100)).resolves.toEqual({
+        status: "updated",
+        count: 0,
+        moreWork: true,
+      });
+      expect(await fixture.factCount()).toBe(0);
+    } finally {
+      restore();
+    }
+    await expect(fixture.repository.tryRebuildAnalyticsFacts(100)).resolves.toEqual({
+      status: "updated",
+      count: 1,
+    });
+    fixture.writer.exec("DELETE FROM analytics_facts");
+    const restoreRetention = fixture.afterCandidatesRead(() =>
+      fixture.writer.exec("DELETE FROM run_attempts WHERE id='analytics-snapshot-attempt'"),
+    );
+    try {
+      await expect(fixture.repository.tryRebuildAnalyticsFacts(100)).resolves.toEqual({
+        status: "updated",
+        count: 0,
+      });
+      expect(await fixture.factCount()).toBe(0);
+      expect(fixture.writer.prepare("SELECT * FROM analytics_fact_pending").all()).toEqual([]);
+    } finally {
+      restoreRetention();
+    }
+  } finally {
+    await fixture.close();
+  }
+});
+
+async function sqliteFixture(): Promise<
+  Fixture & {
+    writer: Database.Database;
+    afterCandidatesRead(operation: () => void): () => void;
+  }
+> {
   const directory = mkdtempSync(join(tmpdir(), "analytics-snapshot-"));
   const handle = createSqliteDatabase({
     databasePath: join(directory, "platform.sqlite"),
@@ -347,6 +394,29 @@ async function sqliteFixture(): Promise<Fixture> {
   await repository.rebuildAnalyticsFacts(10);
   return {
     repository,
+    writer,
+    afterCandidatesRead(operation) {
+      const prepare = handle.client.prepare.bind(handle.client);
+      let intercepted = false;
+      const spy = vi.spyOn(handle.client, "prepare").mockImplementation((sql) => {
+        const statement = prepare(sql);
+        if (!sql.includes("a.id AS attempt_id")) return statement;
+        return new Proxy(statement, {
+          get(target, property) {
+            if (property !== "all") return Reflect.get(target, property);
+            return (...parameters: unknown[]) => {
+              const candidates = Reflect.apply(target.all, target, parameters);
+              if (!intercepted) {
+                intercepted = true;
+                operation();
+              }
+              return candidates;
+            };
+          },
+        });
+      });
+      return () => spy.mockRestore();
+    },
     afterTotalsRead(operation) {
       const prepare = handle.client.prepare.bind(handle.client);
       let intercepted = false;

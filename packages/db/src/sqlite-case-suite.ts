@@ -463,6 +463,32 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
     return suiteRows.map((row) => toSuite(row, counts.get(row.id) ?? 0));
   }
 
+  async listOptions(
+    projectId: string,
+    projectVersionId: string,
+    limit: number,
+    includeIds: readonly string[],
+  ) {
+    return this.handle.db
+      .select({ id: caseSuites.id, name: caseSuites.name })
+      .from(caseSuites)
+      .where(
+        and(
+          eq(caseSuites.projectId, projectId),
+          sql`json_extract(${caseSuites.policyJson}, '$.projectVersionId') = ${projectVersionId}`,
+        ),
+      )
+      .orderBy(
+        ...(includeIds.length
+          ? [desc(sql`CASE WHEN ${inArray(caseSuites.id, [...includeIds])} THEN 1 ELSE 0 END`)]
+          : []),
+        desc(caseSuites.updatedAt),
+        asc(caseSuites.id),
+      )
+      .limit(limit)
+      .all();
+  }
+
   async listPinnedSuiteIds(userId: string, suiteIds: readonly string[]): Promise<string[]> {
     if (!suiteIds.length) return [];
     return this.handle.db

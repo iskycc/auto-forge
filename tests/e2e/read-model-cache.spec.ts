@@ -9,6 +9,146 @@ import {
   uniqueName,
 } from "./support/session";
 import { expectUiIntegrity } from "./support/ui-guard";
+import { openHistoryFixtureConnection } from "./support/history-fixture-connection";
+import { seedQualityInsights } from "../../packages/db/test/fixtures/quality-insights";
+import { readModelKey } from "../../packages/application/src/read-model-snapshots";
+
+test("quality insights show partial results, scan progress and refresh saved sections on demand", async ({
+  page,
+}, testInfo) => {
+  await ensureAdministrator(page);
+  const name = uniqueName("quality-insight");
+  const project = await browserJson<{ id: string }>(page, "/api/v1/projects", {
+    method: "POST",
+    body: { name, slug: name },
+  });
+  expect(project.status).toBe(201);
+  const version = await browserJson<{ id: string }>(
+    page,
+    `/api/v1/projects/${project.body.id}/versions`,
+    { method: "POST", body: { name: "回归统计" } },
+  );
+  expect(version.status).toBe(201);
+  const stage = await browserJson<{ id: string }>(
+    page,
+    `/api/v1/projects/${project.body.id}/versions/${version.body.id}/stages`,
+    { method: "POST", body: { name: "回归测试" } },
+  );
+  expect(stage.status).toBe(201);
+  const scope = {
+    projectId: project.body.id,
+    projectVersionId: version.body.id,
+    testStageId: stage.body.id,
+  };
+  await selectProjectContext(page, scope.projectId, scope.projectVersionId, scope.testStageId);
+  const timeZone = await page.locator("html").getAttribute("data-time-zone");
+  expect(timeZone).toBeTruthy();
+  const postgresUrl = process.env.AUTOFORGE_E2E_POSTGRES_URL;
+  const database = await openHistoryFixtureConnection({
+    postgresUrl,
+    directory: postgresUrl ? undefined : process.env.AUTOFORGE_E2E_DATA_DIR,
+  });
+  const caseCount = 501;
+  const baseQuery = {
+    kind: "quality_insight",
+    projectId: scope.projectId,
+    projectVersionId: scope.projectVersionId,
+    filter: { ...scope, timeZone: timeZone! },
+  } as const;
+  const flaky = { ...baseQuery, section: "flaky" } as const;
+  const ids = [
+    readModelKey({ ...baseQuery, section: "overview" }),
+    readModelKey({ ...baseQuery, section: "failures" }),
+    readModelKey(flaky),
+  ];
+  try {
+    const seeded = await seedQualityInsights(
+      async (statement) => {
+        for (const sql of statement
+          .split(";")
+          .map((item) => item.trim())
+          .filter(Boolean))
+          await database.execute(sql);
+      },
+      { ...scope, prefix: name, caseCount, dialect: postgresUrl ? "postgres" : "sqlite" },
+    );
+    const now = new Date().toISOString();
+    // Simulate a valid lease on one section while the real worker generates its peers.
+    // No browser responses are mocked, and releasing the lease runs the actual flaky scan.
+    await database.execute(
+      `INSERT INTO read_model_snapshots(id,project_id,query_json,accessed_at,refresh_after,lease_token,lease_expires_at,progress_json)
+      VALUES (?,?,?,?,?,'quality-e2e-lease',?,?)`,
+      [
+        ids[2]!,
+        scope.projectId,
+        JSON.stringify(flaky),
+        now,
+        now,
+        new Date(Date.now() + 120_000).toISOString(),
+        JSON.stringify({ phase: "flaky", scanned: 2_000, matched: 1_800 }),
+      ],
+    );
+    await page.goto("/insights");
+    const metrics = page.getByRole("region", { name: "质量指标" });
+    const progress = page.getByLabel("质量洞察生成进度", { exact: true });
+    await expect(page.getByRole("button", { name: "应用筛选" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "批次对比", exact: true })).toBeVisible();
+    await expect(progress.getByLabel("不稳定用例更新状态")).toContainText("已扫描 2,000 条");
+    await expect(
+      metrics.locator(".insight-metric").filter({ hasText: "执行样本" }).locator("strong"),
+    ).toHaveText(String(seeded.sampleCount), { timeout: 45_000 });
+    await expect(page.getByRole("img", { name: /失败原因饼图，共 1 类/ })).toBeVisible({
+      timeout: 45_000,
+    });
+    await expect(page.locator(".insight-flaky-card")).toContainText("后台正在分批统计");
+    for (const width of [1024, 1536]) {
+      await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      await expectUiIntegrity(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`quality-insights-partial-${width}.png`),
+        fullPage: true,
+        animations: "disabled",
+      });
+    }
+    await database.execute(
+      "UPDATE read_model_snapshots SET lease_token=NULL,lease_expires_at=NULL,progress_json=NULL WHERE id=? AND lease_token='quality-e2e-lease'",
+      [ids[2]!],
+    );
+    await expect(progress.getByLabel("不稳定用例更新状态")).toContainText("已生成", {
+      timeout: 45_000,
+    });
+    await expect(page.locator(".insight-flaky-card")).not.toContainText("后台正在分批统计");
+    for (const width of [1024, 1536]) {
+      await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+      await expectUiIntegrity(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`quality-insights-ready-${width}.png`),
+        fullPage: true,
+        animations: "disabled",
+      });
+    }
+    const passMetric = metrics.locator(".insight-metric").filter({ hasText: "方法通过率" });
+    await expect(passMetric).toContainText(`通过 ${caseCount} / 总计 ${seeded.sampleCount} 方法`);
+    await database.execute("UPDATE analytics_facts SET passed=7 WHERE attempt_id=?", [
+      seeded.passedAttempt,
+    ]);
+    await page.reload();
+    await expect(passMetric).toContainText(`通过 ${caseCount} / 总计 ${seeded.sampleCount} 方法`);
+    await page.getByRole("button", { name: "刷新数据", exact: true }).click();
+    await expect(passMetric).toContainText(
+      `通过 ${caseCount + 6} / 总计 ${seeded.sampleCount + 6} 方法`,
+      { timeout: 45_000 },
+    );
+    await expectUiIntegrity(page);
+  } finally {
+    // Clearing a test-only lease is safe even when an assertion fails before release.
+    await database.execute(
+      "UPDATE read_model_snapshots SET lease_token=NULL,lease_expires_at=NULL,progress_json=NULL WHERE id=? AND lease_token='quality-e2e-lease'",
+      [ids[2]!],
+    );
+    await database.close();
+  }
+});
 
 test("large pages reuse browser and database snapshots and refresh after imports", async ({
   page,

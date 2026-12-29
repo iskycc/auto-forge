@@ -1,6 +1,10 @@
 import { jarInspectionSchema } from "./testng";
 import { z } from "zod";
-import { analyticsBatchComparisonSchema, analyticsFilterSchema } from "./operations";
+import {
+  analyticsBatchComparisonSchema,
+  analyticsFilterSchema,
+  analyticsSummarySchema,
+} from "./operations";
 import { ddtCaseKindSchema } from "./ddt";
 
 const identifier = z.string().min(1).max(160);
@@ -19,6 +23,21 @@ export const caseDirectoryFilterSchema = z.object({
   missingSuiteId: identifier.optional(),
 });
 export type CaseDirectoryFilter = z.infer<typeof caseDirectoryFilterSchema>;
+
+export const qualityInsightSectionSchema = z.enum(["overview", "failures", "flaky"]);
+export type QualityInsightSection = z.infer<typeof qualityInsightSectionSchema>;
+export const qualityInsightProgressSchema = z.object({
+  phase: z.enum(["overview", "duration", "failures", "flaky"]),
+  scanned: z.number().int().nonnegative(),
+  matched: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative().optional(),
+});
+export type QualityInsightProgress = z.infer<typeof qualityInsightProgressSchema>;
+export const qualityInsightSnapshotSchema = z.object({
+  summary: analyticsSummarySchema,
+  factCoverage: z.object({ historicalComplete: z.boolean(), pending: z.boolean() }),
+});
+export type QualityInsightSnapshot = z.infer<typeof qualityInsightSnapshotSchema>;
 
 /** Only explicitly registered, read-only projections may be executed by the background worker. */
 export const executionCasePageFilterSchema = z.object({
@@ -91,6 +110,11 @@ export const readModelQuerySchema = z.discriminatedUnion("kind", [
   }),
   scope.extend({ kind: z.literal("dashboard"), timeZone: z.string().min(1).max(120) }),
   scope.extend({ kind: z.literal("analytics"), filter: analyticsFilterSchema }),
+  scope.extend({
+    kind: z.literal("quality_insight"),
+    section: qualityInsightSectionSchema,
+    filter: analyticsFilterSchema,
+  }),
   analysisScope.extend({
     kind: z.literal("batch_comparison"),
     snapshotVersion: z.union([z.literal(2), z.literal(3)]).optional(),
@@ -131,6 +155,7 @@ export const readModelStatusSchema = z.object({
   generation: z.string().nullable(),
   generatedAt: z.string().datetime().nullable(),
   state: z.enum(["pending", "ready", "stale", "failed"]),
+  progress: qualityInsightProgressSchema.optional(),
 });
 export type ReadModelStatus = z.infer<typeof readModelStatusSchema>;
 

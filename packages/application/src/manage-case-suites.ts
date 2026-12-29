@@ -108,6 +108,10 @@ export class CaseSuiteService {
     return this.suites.list(limit, projectIds, projectVersionId, status ? { status } : undefined);
   }
 
+  listOptions(projectId: string, projectVersionId: string, includeIds: readonly string[] = []) {
+    return this.suites.listOptions(projectId, projectVersionId, 500, includeIds);
+  }
+
   async listForUser(
     userId: string,
     limit = 200,
