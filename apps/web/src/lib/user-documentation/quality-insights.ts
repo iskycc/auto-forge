@@ -38,6 +38,7 @@ export const qualityInsightsGuide: DocumentationArticle = {
         "刷新数据",
         "统计更新时间",
         "历史补齐",
+        "准备统计索引",
       ],
       steps: [
         {
@@ -48,7 +49,7 @@ export const qualityInsightsGuide: DocumentationArticle = {
         {
           title: "观察区域进度",
           detail:
-            "进度区域显示已扫描及纳入的执行事实数量，统计耗时分位数时显示已知分母对应的进度。每个区域完成后自动展示结果。",
+            "Full 首次使用时如缺少统计索引，区域会先显示已就绪的索引数量，由后台在线准备。随后显示已扫描及纳入的执行事实数量，统计耗时分位数时显示已知分母对应的进度。每个区域完成后自动展示结果。",
         },
         {
           title: "需要新结果时刷新",

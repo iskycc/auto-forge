@@ -65,6 +65,20 @@ public schema、平台数据卷和 MinIO bucket，因此必须显式传 `--repla
 
 ## 升级、失败与回滚
 
+Full 从 v1.25.20 或更早版本升级时，v1.25.21 的质量洞察索引可能长时间占用 PostgreSQL 迁移锁，表现为 Compose 中 Web 的健康状态持续为 starting。修复版本保留原迁移校验摘要，将大型统计索引交给质量洞察 Worker 按需在线准备，Web 和 Worker 启动只等待必要的 schema 变更。已提交的 v1.25.21 迁移继续有效；未提交的旧迁移在旧进程停止后可由修复版本重新执行。
+
+如果仍处于启动等待状态，可由数据库管理员执行以下只读查询，核对主库的等待事件和持锁会话。
+
+```sql
+SELECT pid, application_name, state, wait_event_type, wait_event,
+       pg_blocking_pids(pid) AS blocking_pids,
+       now() - query_start AS elapsed
+FROM pg_stat_activity
+WHERE datname = current_database() AND state <> 'idle';
+```
+
+平台日志中的 `PostgreSQL schema migration is waiting for a database lock` 表示必要 schema 变更正在有限退避重试。在线索引会话的 `application_name` 为 `autoforge-quality-index`，运行进度可通过 `pg_stat_progress_create_index` 核对。保持数据库、配置卷和迁移历史完整，先停止旧 Web／Worker 再启动同步升级后的镜像。
+
 1. 下载同一 Release 的 manifest、SHA256SUMS、目标镜像、metadata 包与部署包并离线验证；
    metadata 包内包含对应 SBOM 和法律声明。
 2. 完成停止状态备份，运行 `operations/upgrade-preflight.sh` 检查摘要、配置 schema 与空间。

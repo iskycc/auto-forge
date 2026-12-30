@@ -69,6 +69,10 @@ export function registerPlatformStartupSupervisor(
   onReady: () => void,
 ) {
   runtime.__autoforgeSupervisePlatformStartup = start;
+  registerPlatformServicesReady(onReady);
+}
+
+export function registerPlatformServicesReady(onReady: () => void) {
   runtime.__autoforgeOnPlatformServicesReady = onReady;
 }
 

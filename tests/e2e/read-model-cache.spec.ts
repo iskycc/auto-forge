@@ -85,7 +85,11 @@ test("quality insights show partial results, scan progress and refresh saved sec
         now,
         now,
         new Date(Date.now() + 120_000).toISOString(),
-        JSON.stringify({ phase: "flaky", scanned: 2_000, matched: 1_800 }),
+        JSON.stringify(
+          postgresUrl
+            ? { phase: "indexes", scanned: 0, matched: 0, total: 1 }
+            : { phase: "flaky", scanned: 2_000, matched: 1_800 },
+        ),
       ],
     );
     await page.goto("/insights");
@@ -93,6 +97,24 @@ test("quality insights show partial results, scan progress and refresh saved sec
     const progress = page.getByLabel("质量洞察生成进度", { exact: true });
     await expect(page.getByRole("button", { name: "应用筛选" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "批次对比", exact: true })).toBeVisible();
+    if (postgresUrl) {
+      const indexProgress = progress.getByLabel("不稳定用例更新状态");
+      await expect(indexProgress).toContainText("准备统计索引");
+      await expect(indexProgress).toContainText("已就绪 0 / 1 个索引");
+      for (const width of [1024, 1536]) {
+        await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+        await expectUiIntegrity(page);
+        await page.screenshot({
+          path: testInfo.outputPath(`quality-insights-indexes-${width}.png`),
+          fullPage: true,
+          animations: "disabled",
+        });
+      }
+      await database.execute(
+        "UPDATE read_model_snapshots SET progress_json=? WHERE id=? AND lease_token='quality-e2e-lease'",
+        [JSON.stringify({ phase: "flaky", scanned: 2_000, matched: 1_800 }), ids[2]!],
+      );
+    }
     await expect(progress.getByLabel("不稳定用例更新状态")).toContainText("已扫描 2,000 条");
     await expect(
       metrics.locator(".insight-metric").filter({ hasText: "执行样本" }).locator("strong"),

@@ -28,6 +28,7 @@ import { ReadModelWorkerHost } from "./read-model-worker-host.ts";
 import { AiAnalysisWorkerHost } from "./ai-analysis-worker-host.ts";
 import {
   registerAiWorkerWake,
+  registerPlatformServicesReady,
   registerPlatformStartupSupervisor,
   unregisterAiWorkerWake,
 } from "../src/lib/work-runtime.ts";
@@ -179,8 +180,20 @@ if (platformConfiguration.mode === "lite") {
     },
   );
 } else {
-  startReadModelWorkers();
-  void workPool.warmup();
+  registerPlatformServicesReady(() => {
+    if (startupAbort.signal.aborted) return;
+    try {
+      // Connect and migrate the primary platform before optional background
+      // work competes for database connections or starts a quality index build.
+      startReadModelWorkers();
+      void workPool.warmup();
+    } catch (error) {
+      log("error", "Full background worker startup failed", {
+        requestId: "platform-startup",
+        error: errorMessage(error),
+      });
+    }
+  });
 }
 
 function startReadModelWorkers(): void {

@@ -27,7 +27,7 @@ export type CaseDirectoryFilter = z.infer<typeof caseDirectoryFilterSchema>;
 export const qualityInsightSectionSchema = z.enum(["overview", "failures", "flaky"]);
 export type QualityInsightSection = z.infer<typeof qualityInsightSectionSchema>;
 export const qualityInsightProgressSchema = z.object({
-  phase: z.enum(["overview", "duration", "failures", "flaky"]),
+  phase: z.enum(["indexes", "overview", "duration", "failures", "flaky"]),
   scanned: z.number().int().nonnegative(),
   matched: z.number().int().nonnegative(),
   total: z.number().int().nonnegative().optional(),

@@ -4,6 +4,25 @@ All user-visible changes are recorded here. AutoForge follows semantic versionin
 also list database migrations, persisted-configuration changes, compatibility changes, offline assets,
 and known limitations.
 
+## 1.25.22 - 2026-12-30
+
+### Fixed
+
+- 修复 v1.25.21 质量洞察数据库迁移引入的 Full 启动等待问题。PostgreSQL 大型质量洞察索引由后台 Worker 按需在线创建，主平台启动只等待必要的 schema 变更。
+- 已迁移的数据库连接直接校验迁移历史，减少 Web 与 Worker 启动时的全局迁移锁竞争。必要的锁等待采用有限重试，并记录等待阶段；Full Web 在主服务初始化完成后再启动后台快照线程和预热工作线程。
+- 质量洞察显示统计索引准备进度。已有效的索引直接复用，中断留下的无效索引由后台自动恢复。站内文档同步更新。
+
+### Migration and compatibility
+
+- 保留已发布的 `0122_quality_insights.sql` 文件和 SHA-256 摘要，兼容已完成及尚未完成 v1.25.21 迁移的数据库。Full 升级前停止旧 Web／Worker，保留主库、日志库和数据卷，再同步升级平台进程。
+- 持久化配置及 Runner 协议沿用现有版本。离线交付包含 amd64、arm64 后端镜像、Compose 部署包及签名发布元数据。
+
+### Verification
+
+- 真实 PostgreSQL 15、Redis、NATS、MinIO、Web 和独立 Worker 的 Compose 升级验证中，保留 130,010 条历史执行事实及事实表写锁，Web 和 Worker 在 12.56 秒内均达到 healthy。后台在线生成全部四个索引，历史数据完整保留。
+- 141 项相关测试通过，最终迁移模块调整后复测 23 项迁移测试通过。Lite、Full 定向 Playwright 验证及 1024 × 768、1536 × 960 截图审查、相关类型检查、格式、ESLint、Web 与 Worker 生产构建和镜像打包均通过。
+- 本次采用快速发布，Release 保留双架构构建、镜像启动、内置资源、SBOM、签名和资产完整性校验。标准 CI、Release checks 与发布后完整验收按快速流程跳过。
+
 ## 1.25.21 - 2026-12-29
 
 ### Added

@@ -215,10 +215,13 @@ function QualitySectionProgress({
   snapshot?: ReadModelStatus | undefined;
 }) {
   const progress = snapshot?.progress;
+  const preparingIndexes = progress?.phase === "indexes";
   const status = progress
-    ? progress.phase === "duration"
-      ? "计算耗时分位数"
-      : "分批统计中"
+    ? preparingIndexes
+      ? "准备统计索引"
+      : progress.phase === "duration"
+        ? "计算耗时分位数"
+        : "分批统计中"
     : snapshot?.state === "failed"
       ? "更新失败"
       : snapshot?.state === "ready"
@@ -248,8 +251,9 @@ function QualitySectionProgress({
       {progress ? (
         <>
           <div className="mt-1 break-words tabular-nums" aria-live="polite">
-            已扫描 {progress.scanned.toLocaleString("zh-CN")} 条 · 纳入{" "}
-            {progress.matched.toLocaleString("zh-CN")} 条
+            {preparingIndexes
+              ? `已就绪 ${progress.matched} / ${progress.total ?? progress.matched} 个索引`
+              : `已扫描 ${progress.scanned.toLocaleString("zh-CN")} 条 · 纳入 ${progress.matched.toLocaleString("zh-CN")} 条`}
           </div>
           <Progress
             className="mt-1"

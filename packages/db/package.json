@@ -7,6 +7,7 @@
     ".": "./src/index.ts",
     "./sqlite": "./src/sqlite.ts",
     "./postgres": "./src/postgres.ts",
+    "./postgres-migrations": "./src/postgres-migrations.ts",
     "./log-archive-worker": "./src/log-archive-worker.ts"
   },
   "scripts": {

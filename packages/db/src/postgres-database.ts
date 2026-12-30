@@ -1,11 +1,10 @@
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 
 import { postgresSchema } from "./postgres-schema";
+import { runPostgresMigrations } from "./postgres-migrations";
+
+export { runPostgresMigrations } from "./postgres-migrations";
 
 export type PostgresDatabaseHandle = {
   pool: Pool;
@@ -113,55 +112,5 @@ export async function warmPoolConnections(pool: Pool, poolMax: number): Promise<
           failure.reason instanceof Error ? failure.reason.message : "Connection warm-up failed",
       }),
     );
-  }
-}
-
-export async function runPostgresMigrations(
-  pool: Pool,
-  migrationsFolder: string,
-  budgets?: { statementTimeoutMs: number; lockTimeoutMs: number },
-): Promise<void> {
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    // Schema upgrades run before readiness and may rebuild large indexes; request budgets do not apply.
-    await client.query(
-      "SELECT set_config('statement_timeout',$1,true),set_config('lock_timeout',$2,true)",
-      [String(budgets?.statementTimeoutMs ?? 0), String(budgets?.lockTimeoutMs ?? 0)],
-    );
-    await client.query("SELECT pg_advisory_xact_lock(hashtext('autoforge_migrations'))");
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS _autoforge_migrations (
-        name TEXT PRIMARY KEY NOT NULL,
-        sha256 TEXT NOT NULL,
-        applied_at TEXT NOT NULL
-      )
-    `);
-    const appliedResult = await client.query<{ name: string; sha256: string }>(
-      "SELECT name, sha256 FROM _autoforge_migrations",
-    );
-    const applied = new Map(appliedResult.rows.map((row) => [row.name, row.sha256]));
-    const files = readdirSync(migrationsFolder)
-      .filter((name) => /^\d+_.+\.sql$/.test(name))
-      .sort();
-    for (const fileName of files) {
-      const migration = readFileSync(join(migrationsFolder, fileName), "utf8");
-      const sha256 = createHash("sha256").update(migration).digest("hex");
-      const existing = applied.get(fileName);
-      if (existing && existing !== sha256)
-        throw new Error(`Applied migration ${fileName} was modified.`);
-      if (existing) continue;
-      await client.query(migration);
-      await client.query(
-        "INSERT INTO _autoforge_migrations (name, sha256, applied_at) VALUES ($1, $2, $3)",
-        [fileName, sha256, new Date().toISOString()],
-      );
-    }
-    await client.query("COMMIT");
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
   }
 }

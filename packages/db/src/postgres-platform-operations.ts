@@ -1,5 +1,6 @@
 import { caseSuiteWriteState, type StoredCaseSuiteWriteState } from "./case-suite-lock-editors";
 import { buildQualityInsight } from "./quality-insight";
+import { preparePostgresQualityInsightIndexes } from "./postgres-quality-insight-indexes";
 import {
   rebuildPostgresAnalyticsFacts,
   tryRebuildPostgresAnalyticsFacts,
@@ -802,6 +803,11 @@ export class PostgresPlatformOperationsRepository implements PlatformOperationsR
     input: Parameters<PlatformOperationsRepository["readQualityInsight"]>[0],
   ) {
     await this.ready();
+    await preparePostgresQualityInsightIndexes(
+      this.handle.pool,
+      input.section,
+      input.reportProgress,
+    );
     return withAnalyticsReadSnapshot(this.handle, (client) =>
       buildQualityInsight(
         "postgresql",

@@ -333,4 +333,4 @@ function after(now: Date, durationMs: number): string {
 
 /** An invalidation during a build is expected competition, not a refresh failure. */
 class ReadModelRefreshSuperseded extends Error {}
-class ReadModelRefreshDeferred extends Error {}
+export class ReadModelRefreshDeferred extends Error {}
