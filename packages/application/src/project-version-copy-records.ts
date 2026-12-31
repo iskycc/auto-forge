@@ -161,7 +161,10 @@ export function copyVersionRecord(input: {
     return Object.fromEntries(
       Object.entries(value).map(([key, child]) => {
         if (PAYLOAD_FIELDS.has(key)) return [key, child];
-        if (["caseDefinitionIds", "ddtCaseIds"].includes(key) && Array.isArray(child))
+        if (
+          ["caseDefinitionIds", "ddtCaseIds", "testStageIds"].includes(key) &&
+          Array.isArray(child)
+        )
           return [
             key,
             child.map((id) => (typeof id === "string" ? mapId(id) : rewriteMetadata(id))),

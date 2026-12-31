@@ -12,6 +12,14 @@ export const createTestStageInputSchema = z.object({
   description: z.string().trim().max(2_000).default(""),
 });
 
+export const deleteProjectStructureInputSchema = z.strictObject({
+  expectedRevision: z.int32().positive(),
+});
+
+export const renameTestStageInputSchema = deleteProjectStructureInputSchema.extend({
+  name: nameSchema,
+});
+
 export const runtimeAssetKindSchema = z.enum(["jdk", "jar-bundle"]);
 
 const runtimeAssetFileFields = {
@@ -137,6 +145,8 @@ export const jenkinsDependencyUploadInputSchema = jenkinsDependencyUploadTargetS
 
 export type CreateProjectVersionInput = z.infer<typeof createProjectVersionInputSchema>;
 export type CreateTestStageInput = z.infer<typeof createTestStageInputSchema>;
+export type DeleteProjectStructureInput = z.infer<typeof deleteProjectStructureInputSchema>;
+export type RenameTestStageInput = z.infer<typeof renameTestStageInputSchema>;
 export type RuntimeAssetUrlInput = z.infer<typeof runtimeAssetUrlInputSchema>;
 export type ProjectAdapterConfigurationInput = z.infer<
   typeof projectAdapterConfigurationInputSchema

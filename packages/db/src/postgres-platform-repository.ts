@@ -159,6 +159,7 @@ import {
 } from "drizzle-orm";
 
 import type { PostgresDatabaseHandle } from "./postgres-database";
+import { protectPostgresVersionForWrite } from "./project-structure-deletion";
 import {
   caseExecutionHistoryPageQuery,
   mapCaseExecutionHistoryPage,
@@ -2293,8 +2294,9 @@ export class PostgresCaseSuiteRepository implements CaseSuiteRepository {
 
   async create(record: CreateCaseSuiteRecord): Promise<CaseSuite> {
     await this.ready();
-    const [row] = await retryPostgresWrite(() =>
-      this.handle.db
+    const [row] = await runPostgresDrizzleTransaction(this.handle, async (transaction) => {
+      await protectPostgresVersionForWrite(transaction, record.policy?.projectVersionId);
+      return transaction
         .insert(pgCaseSuites)
         .values({
           id: record.id,
@@ -2310,8 +2312,8 @@ export class PostgresCaseSuiteRepository implements CaseSuiteRepository {
           createdAt: record.createdAt,
           updatedAt: record.createdAt,
         })
-        .returning(),
-    );
+        .returning();
+    });
     if (!row) throw new Error("PostgreSQL did not return the created case suite.");
     return toSuite(row, 0);
   }
@@ -3015,6 +3017,7 @@ export class PostgresCaseSuiteRepository implements CaseSuiteRepository {
   async updateSuite(input: UpdateCaseSuiteRecord): Promise<CaseSuite> {
     await this.ready();
     await runPostgresDrizzleTransaction(this.handle, async (transaction) => {
+      await protectPostgresVersionForWrite(transaction, input.policy?.projectVersionId);
       assertCaseSuiteUpdateAllowed(
         await lockPostgresSuiteMutationState(transaction, input.suiteId),
         input,
@@ -3222,6 +3225,7 @@ export class PostgresCaseSuiteRepository implements CaseSuiteRepository {
     const projectId = input.projectId ?? DEFAULT_PROJECT_ID;
     await this.ready();
     await runPostgresDrizzleTransaction(this.handle, async (transaction) => {
+      await protectPostgresVersionForWrite(transaction, input.policy.projectVersionId);
       let name = input.name;
       if (input.failureCopyName) {
         const scope = JSON.stringify([

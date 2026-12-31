@@ -91,11 +91,15 @@ describe("version-copy record boundaries", () => {
         policy_json: JSON.stringify({
           aiAnalysisAfterCompletion: true,
           aiAnalysisExecutionId: "source-batch",
+          testStageIds: ["source-stage"],
         }),
       },
     });
     expect(copied.id).not.toBe("source-batch");
     expect(JSON.parse(String(copied.policy_json)).aiAnalysisExecutionId).toBe("source-batch");
+    expect(JSON.parse(String(copied.policy_json)).testStageIds).toEqual([
+      versionCopyId(job, "source-stage"),
+    ]);
   });
   it("keeps historical actors without copying the source public execution replay key", () => {
     const actors = JSON.stringify({

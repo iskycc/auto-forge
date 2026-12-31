@@ -55,6 +55,7 @@ describe("failure task execution snapshot compatibility", () => {
       executor: "testng-container",
       concurrency: 40,
       projectVersionId: "version-1",
+      testStageIds: ["stage-1", "stage-2"],
       runnerLabels: ["java"],
       artifactPatterns: ["reports/**"],
       retryConcurrencyRules: [{ id: "rule-1", executionRound: 2, concurrency: 20 }],
@@ -71,6 +72,7 @@ describe("failure task execution snapshot compatibility", () => {
       adapter: { environmentAddresses: ["10.20.0.21"] },
     });
     expect(copied).not.toHaveProperty("aiAnalysisExecutionId");
+    expect(copied).not.toHaveProperty("testStageIds");
     expect(copied).not.toHaveProperty("environmentAddresses");
   });
   it.each([true, false])(

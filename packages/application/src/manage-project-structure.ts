@@ -1,6 +1,8 @@
 import {
   createProjectVersionInputSchema,
   createTestStageInputSchema,
+  deleteProjectStructureInputSchema,
+  renameTestStageInputSchema,
   jenkinsDependencyPublicationInputSchema,
   jenkinsDependencyUploadInputSchema,
   projectAdapterConfigurationInputSchema,
@@ -10,6 +12,8 @@ import {
   type RuntimeAssetUsageQuery,
   type CreateProjectVersionInput,
   type CreateTestStageInput,
+  type DeleteProjectStructureInput,
+  type RenameTestStageInput,
   type JenkinsDependencyPublicationInput,
   type ProjectAdapterConfigurationInput,
   type RuntimeAssetUrlInput,
@@ -97,6 +101,53 @@ export class ProjectStructureService {
     });
   }
 
+  deleteEmptyVersion(
+    projectId: string,
+    projectVersionId: string,
+    input: DeleteProjectStructureInput,
+  ) {
+    const { expectedRevision } = deleteProjectStructureInputSchema.parse(input);
+    return this.structures.deleteEmptyVersion({
+      projectId,
+      projectVersionId,
+      expectedRevision,
+      deletedAt: this.clock.now().toISOString(),
+    });
+  }
+
+  deleteEmptyStage(
+    projectId: string,
+    projectVersionId: string,
+    testStageId: string,
+    input: DeleteProjectStructureInput,
+  ) {
+    const { expectedRevision } = deleteProjectStructureInputSchema.parse(input);
+    return this.structures.deleteEmptyStage({
+      projectId,
+      projectVersionId,
+      testStageId,
+      expectedRevision,
+      deletedAt: this.clock.now().toISOString(),
+    });
+  }
+
+  renameStage(
+    projectId: string,
+    projectVersionId: string,
+    testStageId: string,
+    input: RenameTestStageInput,
+  ) {
+    const { name, expectedRevision } = renameTestStageInputSchema.parse(input);
+    return this.structures.renameStage({
+      projectId,
+      projectVersionId,
+      testStageId,
+      expectedRevision,
+      name,
+      normalizedName: normalizeProjectStructureName(name),
+      updatedAt: this.clock.now().toISOString(),
+    });
+  }
   createUrlAsset(projectId: string, input: RuntimeAssetUrlInput, actorId?: string) {
     const validated = runtimeAssetUrlInputSchema.parse(input);
     return this.structures.createRuntimeAsset({

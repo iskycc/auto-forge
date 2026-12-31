@@ -87,6 +87,7 @@ import {
   type TestMethod,
 } from "@autoforge/domain";
 import { and, asc, count, desc, eq, gt, inArray, notInArray, sql } from "drizzle-orm";
+import { protectSqliteVersionForWrite } from "./project-structure-deletion";
 
 import {
   retrySqliteLockContention,
@@ -388,8 +389,9 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
   }
 
   async create(record: CreateCaseSuiteRecord): Promise<CaseSuite> {
-    const row = await retrySqliteLockContention(() =>
-      this.handle.db
+    const row = await retrySqliteWriteTransaction(this.handle, () => {
+      protectSqliteVersionForWrite(this.handle, record.policy?.projectVersionId);
+      return this.handle.db
         .insert(caseSuites)
         .values({
           id: record.id,
@@ -406,8 +408,8 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
           updatedAt: record.createdAt,
         })
         .returning()
-        .get(),
-    );
+        .get();
+    });
     return toSuite(row, 0);
   }
 
@@ -1038,6 +1040,7 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
 
   async updateSuite(input: UpdateCaseSuiteRecord): Promise<CaseSuite> {
     await retrySqliteWriteTransaction(this.handle, () => {
+      protectSqliteVersionForWrite(this.handle, input.policy?.projectVersionId);
       assertCaseSuiteUpdateAllowed(this.suiteMutationState(input.suiteId), input, input.actorId);
       if (input.archived === true)
         assertCaseSuiteCanArchive(
@@ -1210,6 +1213,7 @@ export class SqliteCaseSuiteRepository implements CaseSuiteRepository {
     const { markerSource } = input;
     const projectId = input.projectId ?? DEFAULT_PROJECT_ID;
     await retrySqliteWriteTransaction(this.handle, () => {
+      protectSqliteVersionForWrite(this.handle, input.policy.projectVersionId);
       if (input.failureBatchId) {
         const validation = this.handle.db.get<FailureCopyValidation>(
           failureCopyValidationQuery(input),

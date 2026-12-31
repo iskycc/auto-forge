@@ -54,7 +54,7 @@ export class SqlProjectVersionCopyRepository implements ProjectVersionCopyReposi
         if (previous) return matchingRequest(previous, input);
         const source = (
           await query.rows(
-            `SELECT v.name FROM project_versions v WHERE v.id=? AND v.project_id=? AND NOT EXISTS (SELECT 1 FROM project_version_copies c WHERE c.target_version_id=v.id AND c.${VERSION_COPY_RESERVED})`,
+            `SELECT v.name FROM project_versions v WHERE v.id=? AND v.project_id=? AND NOT EXISTS (SELECT 1 FROM project_version_copies c WHERE c.target_version_id=v.id AND c.${VERSION_COPY_RESERVED})${this.sql.dialect === "postgres" ? " FOR KEY SHARE OF v" : ""}`,
             [input.sourceVersionId, input.sourceProjectId],
           )
         )[0];

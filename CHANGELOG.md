@@ -4,6 +4,27 @@ All user-visible changes are recorded here. AutoForge follows semantic versionin
 also list database migrations, persisted-configuration changes, compatibility changes, offline assets,
 and known limitations.
 
+## 1.25.23 - 2026-12-31
+
+### Added
+
+- 项目设置支持修改测试阶段名称、删除空阶段及空版本，顶栏阶段下拉提供「阶段管理」入口。改名保留阶段标识与业务关联；空版本可连同其空阶段删除，删除当前选择后自动切换至有效范围。
+- 删除前在主库事务内检查用例、来源及导入记录、回收站、任务、执行历史、资源配置和版本引用，存在业务数据时展示阻止原因。仅具备项目管理权限的用户可执行维护操作，操作记录纳入安全审计。
+- 站内使用文档同步补充操作步骤、权限、删除保护和流程示意图。
+
+### Migration and compatibility
+
+- SQLite 和 PostgreSQL 新增 `0123_project_structure_deletions.sql`，建立已删除范围标识表，防止延迟提交将任务或批次关联到已删除范围。新执行快照记录实际涉及的阶段 ID，版本复制同步映射；旧执行历史保留已有归属。Full 的 Web 与 Worker 应同步升级。
+- 以未通过用例创建任务兼容新增的阶段标识，复制任务配置时由后续批次重新确定实际执行阶段。
+- Runner 协议及持久化配置沿用现有版本。离线交付包含 amd64、arm64 后端镜像、Compose 部署包及签名发布元数据。
+
+### Verification
+
+- 空范围删除、非空保护、并发导入与提交、阶段改名、旧库升级与迁移回滚等双数据库测试及相关回归分别通过 100 项和 124 项（两批存在重叠），2 项可选十万用例复制测试未启用。新增数据库测试纳入 Full 和分布式契约验收。
+- 发布前补充快照兼容性检查，重新执行两种数据库的未通过用例复制、十万失败用例复制及结构维护等 122 项测试，全部通过。
+- Lite、Full 定向 Playwright 测试通过，已实际审查 1024 × 768、1536 × 960 的设置页面及弹窗截图。相关类型检查、格式、ESLint、Web 和 Worker 生产构建及本地镜像打包通过。
+- 本次采用快速发布，Release 保留双架构构建、镜像启动、内置资源、SBOM、签名和资产完整性校验。完整标准 CI、Release checks 和发布后验收按快速流程跳过。
+
 ## 1.25.22 - 2026-12-30
 
 ### Fixed

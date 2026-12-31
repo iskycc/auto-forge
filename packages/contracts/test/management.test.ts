@@ -24,10 +24,15 @@ describe("case suite copy scope", () => {
     const batchPolicy = {
       aiAnalysisAfterCompletion: true,
       aiAnalysisExecutionId: "batch-1",
+      testStageIds: ["stage-1", "stage-2"],
       environmentAddresses: ["10.20.0.21"],
     };
     expect(caseSuiteCopyBatchPolicySchema.parse(batchPolicy)).toEqual(batchPolicy);
     expect(caseSuiteExecutionPolicySchema.safeParse(batchPolicy).success).toBe(false);
+    expect(caseSuiteExecutionPolicySchema.safeParse({ testStageIds: ["stage-1"] }).success).toBe(
+      false,
+    );
+    expect(caseSuiteCopyBatchPolicySchema.safeParse({ testStageIds: [42] }).success).toBe(false);
     expect(
       caseSuiteCopyBatchPolicySchema.safeParse({ ...batchPolicy, unknown: true }).success,
     ).toBe(false);

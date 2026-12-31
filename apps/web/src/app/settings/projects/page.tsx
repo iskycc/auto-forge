@@ -76,7 +76,7 @@ export default async function ProjectsPage({
           <p>
             {resourcesOnly
               ? "按版本查看 JDK 与用例执行依赖。"
-              : "管理项目名称、负责人及版本执行资源。新建项目、版本和阶段请使用顶栏下拉列表。"}
+              : "管理项目名称、负责人、版本、测试阶段及执行资源。新建项目、版本和阶段请使用顶栏下拉列表。"}
           </p>
         </div>
       </header>

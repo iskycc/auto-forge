@@ -79,6 +79,8 @@ export type RunBatchExecutionPolicy = {
   executor: "testng" | "testng-container";
   concurrency: number;
   projectVersionId?: string;
+  /** Stages represented in the immutable execution input snapshot. */
+  testStageIds?: string[];
   runnerLabels: string[];
   artifactPatterns: string[];
   retryConcurrencyRules?: RetryConcurrencyRule[];

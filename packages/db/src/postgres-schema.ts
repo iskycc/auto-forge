@@ -88,6 +88,17 @@ export const pgTestStages = pgTable(
   ],
 );
 
+export const pgProjectStructureDeletions = pgTable(
+  "project_structure_deletions",
+  {
+    kind: text("kind", { enum: ["version", "stage"] }).notNull(),
+    scopeId: text("scope_id").notNull(),
+    projectId: text("project_id").notNull(),
+    deletedAt: text("deleted_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.kind, table.scopeId] })],
+);
+
 export const pgProjectRuntimeAssets = pgTable(
   "project_runtime_assets",
   {
@@ -2357,6 +2368,7 @@ export const postgresSchema = {
   projects: pgProjects,
   projectVersions: pgProjectVersions,
   testStages: pgTestStages,
+  projectStructureDeletions: pgProjectStructureDeletions,
   projectRuntimeAssets: pgProjectRuntimeAssets,
   projectAdapterConfigurations: pgProjectAdapterConfigurations,
   projectVersionRuntimeAssets: pgProjectVersionRuntimeAssets,

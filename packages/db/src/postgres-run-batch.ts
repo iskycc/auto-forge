@@ -6,6 +6,7 @@ import {
   type ExecutionCaseEnvironmentIpRow,
 } from "./attempt-rerun-environment";
 import { discoverableExecutionWorkSql, recoverableRoundTailSql } from "./round-dispatch-probe";
+import { protectPostgresVersionForWrite } from "./project-structure-deletion";
 import { advancePostgresSchedulingRound } from "./postgres-round-dispatch";
 import {
   batchConcurrencyLimitSql,
@@ -315,6 +316,11 @@ export class PostgresRunBatchRepository
         );
     if (adapterRuntime && record.ddtDebug) adapterRuntime.ddtDebug = record.ddtDebug;
     return runPostgresDrizzleTransaction(this.handle, async (transaction) => {
+      await protectPostgresVersionForWrite(
+        transaction,
+        record.policy?.projectVersionId,
+        record.policy?.testStageIds,
+      );
       if (record.expectedSuiteRevision !== undefined || record.publicExecution) {
         // Hold the task until the snapshot commits, so deletion and start have a defined order.
         const [suite] = await transaction
@@ -2691,6 +2697,9 @@ function batchPolicy(json: string | null): RunBatchExecutionPolicy | undefined {
           : 4,
       ...(typeof record.projectVersionId === "string" && record.projectVersionId
         ? { projectVersionId: record.projectVersionId }
+        : {}),
+      ...(Array.isArray(record.testStageIds)
+        ? { testStageIds: record.testStageIds.filter((id): id is string => typeof id === "string") }
         : {}),
       runnerLabels: Array.isArray(record.runnerLabels)
         ? record.runnerLabels.filter((label): label is string => typeof label === "string")

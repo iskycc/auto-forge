@@ -1,4 +1,5 @@
 import { discoverableExecutionWorkSql, recoverableRoundTailSql } from "./round-dispatch-probe";
+import { protectSqliteVersionForWrite } from "./project-structure-deletion";
 import {
   attemptRerunEnvironmentQuery,
   executionCaseEnvironmentIpsQuery,
@@ -298,6 +299,11 @@ export class SqliteRunBatchRepository
     if (adapterRuntime && record.ddtDebug) adapterRuntime.ddtDebug = record.ddtDebug;
     return retrySqliteLockContention(() =>
       runSqliteWriteTransaction(this.handle, () => {
+        protectSqliteVersionForWrite(
+          this.handle,
+          record.policy?.projectVersionId,
+          record.policy?.testStageIds,
+        );
         if (record.expectedSuiteRevision !== undefined) {
           const suite = this.handle.db
             .select({ revision: caseSuites.revision })
@@ -2386,6 +2392,9 @@ function batchPolicy(json: string | null): RunBatchExecutionPolicy | undefined {
           : 4,
       ...(typeof record.projectVersionId === "string" && record.projectVersionId
         ? { projectVersionId: record.projectVersionId }
+        : {}),
+      ...(Array.isArray(record.testStageIds)
+        ? { testStageIds: record.testStageIds.filter((id): id is string => typeof id === "string") }
         : {}),
       runnerLabels: Array.isArray(record.runnerLabels)
         ? record.runnerLabels.filter((label): label is string => typeof label === "string")

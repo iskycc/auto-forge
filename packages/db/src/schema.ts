@@ -118,6 +118,17 @@ export const testStages = sqliteTable(
   ],
 );
 
+export const projectStructureDeletions = sqliteTable(
+  "project_structure_deletions",
+  {
+    kind: text("kind", { enum: ["version", "stage"] }).notNull(),
+    scopeId: text("scope_id").notNull(),
+    projectId: text("project_id").notNull(),
+    deletedAt: text("deleted_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.kind, table.scopeId] })],
+);
+
 export const projectRuntimeAssets = sqliteTable(
   "project_runtime_assets",
   {
@@ -2325,6 +2336,7 @@ export const schema = {
   projects,
   projectVersions,
   testStages,
+  projectStructureDeletions,
   projectRuntimeAssets,
   projectAdapterConfigurations,
   projectVersionRuntimeAssets,

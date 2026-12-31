@@ -1,6 +1,7 @@
 import { readPlatformObject } from "./support/platform-object-store";
 import { expect, test, type Page } from "@playwright/test";
 import { DEFAULT_PROJECT_ID } from "@autoforge/domain";
+import type { ProjectStructure } from "@autoforge/domain";
 import { freshRunnerBootstrapToken } from "./support/runner-bootstrap";
 import { insertRunnerInstallationProfileFixture } from "./support/runner-installation-profile-fixture";
 import { createServer } from "node:http";
@@ -94,6 +95,236 @@ test("default project can be renamed in place and keeps its selection after relo
     });
     expect(restored.status).toBe(200);
   }
+});
+
+test("project settings rename stages and safely delete empty scopes", async ({
+  page,
+  browser,
+}, testInfo) => {
+  await ensureAdministrator(page);
+  const project = await createInitializationProject(page);
+  const source = await seedInitializationSource(page, project.projectId, "正式回归版本");
+  const versionsPath = `/api/v1/projects/${project.projectId}/versions`;
+  const populatedPath = `${versionsPath}/${source.projectVersionId}`;
+  const sourcePath = `${populatedPath}/stages/${source.testStageId}`;
+  const emptyStage = await browserJson<{ id: string; revision: number }>(
+    page,
+    `${populatedPath}/stages`,
+    { method: "POST", body: { name: "误建阶段" } },
+  );
+  expect(emptyStage.status).toBe(201);
+  const emptyVersion = await browserJson<{ id: string; revision: number }>(page, versionsPath, {
+    method: "POST",
+    body: { name: "误建版本" },
+  });
+  expect(emptyVersion.status).toBe(201);
+  const child = await browserJson<{ id: string }>(
+    page,
+    `${versionsPath}/${emptyVersion.body.id}/stages`,
+    { method: "POST", body: { name: "空阶段" } },
+  );
+  expect(child.status).toBe(201);
+  const structure = async () =>
+    (await browserJson<ProjectStructure>(page, `/api/v1/projects/${project.projectId}/structure`))
+      .body;
+  const openSettings = async (versionId: string, stageId: string) => {
+    await selectProjectContext(page, project.projectId, versionId, stageId);
+    await page.goto(
+      `/settings/projects?${new URLSearchParams({ projectId: project.projectId, projectVersionId: versionId, testStageId: stageId })}`,
+    );
+  };
+  await openSettings(source.projectVersionId, emptyStage.body.id);
+  await page.getByRole("button", { name: "当前测试阶段", exact: true }).click();
+  const managementLink = page.getByRole("link", { name: "阶段管理", exact: true });
+  await expect(managementLink).toBeVisible();
+  await managementLink.click();
+  await expect(page.getByRole("heading", { name: "项目设置", exact: true })).toBeVisible();
+  const renamed = "SIT 支付业务完整回归测试阶段";
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await expectUiIntegrity(page);
+    await page.screenshot({
+      path: testInfo.outputPath(`stage-management-${width}.png`),
+      fullPage: true,
+    });
+    await page.getByRole("button", { name: "修改阶段名称 SIT", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "修改测试阶段名称" });
+    await dialog.getByLabel("测试阶段名称", { exact: true }).fill(renamed);
+    await expectUiIntegrity(page);
+    await page.screenshot({ path: testInfo.outputPath(`stage-rename-dialog-${width}.png`) });
+    if (width === 1024) await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    else {
+      const saved = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === sourcePath &&
+          response.request().method() === "PATCH",
+      );
+      await dialog.getByRole("button", { name: "保存名称", exact: true }).click();
+      expect((await saved).status()).toBe(200);
+    }
+  }
+  await expect(
+    page.getByRole("button", { name: `修改阶段名称 ${renamed}`, exact: true }),
+  ).toBeVisible();
+  expect(
+    (await structure()).versions
+      .find((version) => version.id === source.projectVersionId)
+      ?.stages.find((stage) => stage.id === source.testStageId),
+  ).toMatchObject({ id: source.testStageId, name: renamed, revision: 2 });
+  const query = new URLSearchParams({
+    projectId: project.projectId,
+    projectVersionId: source.projectVersionId,
+    testStageId: source.testStageId,
+  });
+  const cases = await browserJson<{ items: Array<{ id: string }> }>(
+    page,
+    `/api/v1/case-definitions?${query}`,
+  );
+  expect(cases.body.items.map(({ id }) => id)).toEqual([source.classId]);
+
+  await page.getByRole("button", { name: `删除阶段 ${renamed}`, exact: true }).click();
+  const rejected = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === sourcePath && response.request().method() === "DELETE",
+  );
+  await acceptSystemDialog(page, "删除空测试阶段", "确认删除");
+  expect((await rejected).status()).toBe(409);
+  await expect(page.getByRole("alert").filter({ hasText: "仅允许删除空记录" })).toBeVisible();
+  await page.getByRole("button", { name: "删除阶段 误建阶段", exact: true }).click();
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await expectUiIntegrity(page);
+    await page.screenshot({ path: testInfo.outputPath(`stage-delete-dialog-${width}.png`) });
+  }
+  const deletedStage = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `${populatedPath}/stages/${emptyStage.body.id}` &&
+      response.request().method() === "DELETE",
+  );
+  await acceptSystemDialog(page, "删除空测试阶段", "确认删除");
+  expect((await deletedStage).status()).toBe(200);
+  await expect(page).toHaveURL((url) => url.searchParams.get("testStageId") === source.testStageId);
+  await expect(page.getByRole("button", { name: "当前测试阶段" })).toContainText(renamed);
+  await expect(page.getByRole("button", { name: "删除阶段 误建阶段", exact: true })).toHaveCount(0);
+
+  await openSettings(emptyVersion.body.id, child.body.id);
+  await page.getByRole("button", { name: "删除版本", exact: true }).click();
+  for (const width of [1024, 1536]) {
+    await page.setViewportSize({ width, height: width === 1024 ? 768 : 960 });
+    await expectUiIntegrity(page);
+    await page.screenshot({ path: testInfo.outputPath(`version-delete-dialog-${width}.png`) });
+  }
+  const deletedVersion = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `${versionsPath}/${emptyVersion.body.id}` &&
+      response.request().method() === "DELETE",
+  );
+  await acceptSystemDialog(page, "删除空项目版本", "确认删除");
+  expect((await deletedVersion).status()).toBe(200);
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get("projectVersionId") === source.projectVersionId,
+  );
+  await expect(page.getByRole("button", { name: "当前项目版本" })).toContainText("正式回归版本");
+  await page.reload();
+  expect((await structure()).versions.map((version) => version.id)).toEqual([
+    source.projectVersionId,
+  ]);
+
+  const username = uniqueName("stage-viewer");
+  const password = "Viewer!Password123";
+  const viewer = await browserJson<{ id: string }>(page, "/api/v1/users", {
+    method: "POST",
+    body: { username, displayName: username, password, forcePasswordChange: false },
+  });
+  expect(viewer.status).toBe(201);
+  const readerRole = await browserJson<{ id: string }>(page, "/api/v1/roles", {
+    method: "POST",
+    body: {
+      key: uniqueName("structure-reader"),
+      name: "项目设置查看者",
+      scope: "project",
+      permissions: ["project.read"],
+    },
+  });
+  expect(readerRole.status).toBe(201);
+  expect(
+    (
+      await browserJson(page, `/api/v1/users/${viewer.body.id}/project-roles`, {
+        method: "POST",
+        body: { projectId: project.projectId, roleId: "00000000-0000-7000-8100-000000000005" },
+      })
+    ).status,
+  ).toBe(204);
+  expect(
+    (
+      await browserJson(page, `/api/v1/users/${viewer.body.id}/project-roles`, {
+        method: "POST",
+        body: { projectId: project.projectId, roleId: readerRole.body.id },
+      })
+    ).status,
+  ).toBe(204);
+  const viewerContext = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  try {
+    const viewerPage = await viewerContext.newPage();
+    await login(viewerPage, username, password);
+    await viewerPage.goto(`/settings/projects?${query}`);
+    await expect(viewerPage.getByRole("heading", { name: "项目设置" })).toBeVisible();
+    await expect(viewerPage.getByRole("button", { name: "删除版本", exact: true })).toHaveCount(0);
+    await expect(viewerPage.getByRole("button", { name: /修改阶段名称/ })).toHaveCount(0);
+    expect(
+      (
+        await browserJson(viewerPage, sourcePath, {
+          method: "PATCH",
+          body: { name: "Unauthorized", expectedRevision: 2 },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await browserJson(viewerPage, sourcePath, {
+          method: "DELETE",
+          body: { expectedRevision: 2 },
+        })
+      ).status,
+    ).toBe(403);
+  } finally {
+    await viewerContext.close();
+  }
+
+  const lastProject = await createInitializationProject(page);
+  const lastVersion = await browserJson<{ id: string }>(
+    page,
+    `/api/v1/projects/${lastProject.projectId}/versions`,
+    { method: "POST", body: { name: "唯一空版本" } },
+  );
+  const lastStage = await browserJson<{ id: string }>(
+    page,
+    `/api/v1/projects/${lastProject.projectId}/versions/${lastVersion.body.id}/stages`,
+    { method: "POST", body: { name: "唯一空阶段" } },
+  );
+  expect(lastVersion.status).toBe(201);
+  expect(lastStage.status).toBe(201);
+  await selectProjectContext(page, lastProject.projectId, lastVersion.body.id, lastStage.body.id);
+  await page.goto(
+    `/settings/projects?${new URLSearchParams({ projectId: lastProject.projectId, projectVersionId: lastVersion.body.id, testStageId: lastStage.body.id })}`,
+  );
+  await page.getByRole("button", { name: "删除阶段 唯一空阶段", exact: true }).click();
+  await acceptSystemDialog(page, "删除空测试阶段", "确认删除");
+  await expect(page).toHaveURL(
+    (url) =>
+      !url.searchParams.has("testStageId") &&
+      url.searchParams.get("projectVersionId") === lastVersion.body.id,
+  );
+  await expect(page.getByRole("button", { name: "当前测试阶段" })).toContainText("暂无测试阶段");
+  await page.getByRole("button", { name: "删除版本", exact: true }).click();
+  await acceptSystemDialog(page, "删除空项目版本", "确认删除");
+  await expect(page).toHaveURL(
+    (url) =>
+      !url.searchParams.has("projectVersionId") &&
+      url.searchParams.get("projectId") === lastProject.projectId,
+  );
+  await expect(page.getByRole("button", { name: "当前项目版本" })).toContainText("暂无项目版本");
+  await expectUiIntegrity(page);
 });
 
 test("Agent uninstall requires consent and verified SSH while dialogs fit desktop themes", async ({

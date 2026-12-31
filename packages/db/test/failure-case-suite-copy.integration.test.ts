@@ -265,7 +265,7 @@ async function seedFailedTestNgBatch(context: Fixture, caseCount: number) {
 
 for (const mode of ["sqlite", "postgres"] as const) {
   describe.skipIf(mode === "postgres" && !postgresUrl)(`${mode} failure task copy contract`, () => {
-    it("copies AI-enabled execution snapshots without reusing the original analysis identity", async () => {
+    it("copies execution settings while keeping analysis identity and stages in the original batch", async () => {
       const context = await fixture(mode);
       try {
         const { service } = await seed(context);
@@ -276,6 +276,7 @@ for (const mode of ["sqlite", "postgres"] as const) {
             executor: "testng",
             concurrency: 17,
             projectVersionId: "version-1",
+            testStageIds: ["stage-1", "stage-2"],
             runnerLabels: ["java"],
             artifactPatterns: ["reports/**"],
           },
@@ -296,9 +297,11 @@ for (const mode of ["sqlite", "postgres"] as const) {
           },
         });
         expect(copy.policy).not.toHaveProperty("aiAnalysisExecutionId");
+        expect(copy.policy).not.toHaveProperty("testStageIds");
         const stored = await context.suites.getSummary(copy.id);
         expect(stored?.policy).toMatchObject({ aiAnalysisAfterCompletion: true });
         expect(stored?.policy).not.toHaveProperty("aiAnalysisExecutionId");
+        expect(stored?.policy).not.toHaveProperty("testStageIds");
         expect(await context.suites.getSummary("suite-1")).toEqual(original);
         expect(
           await context.rows("SELECT policy_json FROM run_batches WHERE id='batch-1'"),

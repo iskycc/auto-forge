@@ -158,6 +158,8 @@ function domainErrorStatus(code: string): number {
       "VERSION_COPY_TARGET_RESERVED",
       "VERSION_COPY_TARGET_NOT_EMPTY",
       "VERSION_COPY_TARGET_INVALID",
+      "PROJECT_VERSION_NOT_EMPTY",
+      "TEST_STAGE_NOT_EMPTY",
     ].includes(code)
   )
     return 409;

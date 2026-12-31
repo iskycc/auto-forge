@@ -25,6 +25,8 @@ import {
   VERSION_COPY_RESERVED,
 } from "./version-copy-target";
 import { runtimeAssetUsagePage, runtimeAssetUsageQuery } from "./runtime-asset-usage-query";
+import { structureDeletionBlockerSql } from "./project-structure-content";
+import { assertEmptyStructure, assertStructureRevision } from "./project-structure-deletion";
 import {
   assertVersionRuntimeReplacement,
   listEditableRuntimeVersionIdsQuery,
@@ -267,6 +269,74 @@ export class SqliteProjectStructureRepository implements ProjectStructureReposit
             record.recordedAt,
           );
         return this.requiredStage(record.id);
+      });
+    } catch (error) {
+      if (error instanceof DomainError) throw error;
+      throw mapStructureWriteError(error);
+    }
+  }
+
+  async deleteEmptyVersion(
+    record: Parameters<ProjectStructureRepository["deleteEmptyVersion"]>[0],
+  ): Promise<ProjectVersion> {
+    return retrySqliteWriteTransaction(this.handle, () => {
+      const version = this.versionForMaintenance(record.projectId, record.projectVersionId);
+      assertStructureRevision(version.revision, record.expectedRevision);
+      const blocker = this.handle.client
+        .prepare(
+          `SELECT ${structureDeletionBlockerSql("sqlite", "version")} AS blocker FROM project_versions v WHERE v.id=?`,
+        )
+        .get(version.id) as { blocker: string | null };
+      assertEmptyStructure("version", blocker.blocker);
+      this.handle.client
+        .prepare(
+          `INSERT INTO project_structure_deletions(kind,scope_id,project_id,deleted_at)
+         SELECT 'stage',id,project_id,? FROM test_stages WHERE project_version_id=?
+         UNION ALL SELECT 'version',id,project_id,? FROM project_versions WHERE id=?`,
+        )
+        .run(record.deletedAt, version.id, record.deletedAt, version.id);
+      this.handle.client.prepare("DELETE FROM project_versions WHERE id=?").run(version.id);
+      return mapVersion(version);
+    });
+  }
+
+  async deleteEmptyStage(
+    record: Parameters<ProjectStructureRepository["deleteEmptyStage"]>[0],
+  ): Promise<TestStage> {
+    return retrySqliteWriteTransaction(this.handle, () => {
+      this.versionForMaintenance(record.projectId, record.projectVersionId);
+      const stage = this.stageForMaintenance(record);
+      assertStructureRevision(stage.revision, record.expectedRevision);
+      const blocker = this.handle.client
+        .prepare(
+          `SELECT ${structureDeletionBlockerSql("sqlite", "stage")} AS blocker FROM test_stages v WHERE v.id=?`,
+        )
+        .get(stage.id) as { blocker: string | null };
+      assertEmptyStructure("stage", blocker.blocker);
+      this.handle.client
+        .prepare(
+          "INSERT INTO project_structure_deletions(kind,scope_id,project_id,deleted_at) VALUES ('stage',?,?,?)",
+        )
+        .run(stage.id, record.projectId, record.deletedAt);
+      this.handle.client.prepare("DELETE FROM test_stages WHERE id=?").run(stage.id);
+      return mapStage(stage);
+    });
+  }
+
+  async renameStage(
+    record: Parameters<ProjectStructureRepository["renameStage"]>[0],
+  ): Promise<TestStage> {
+    try {
+      return await retrySqliteWriteTransaction(this.handle, () => {
+        this.versionForMaintenance(record.projectId, record.projectVersionId);
+        const stage = this.stageForMaintenance(record);
+        assertStructureRevision(stage.revision, record.expectedRevision);
+        this.handle.client
+          .prepare(
+            "UPDATE test_stages SET name=?,normalized_name=?,revision=revision+1,updated_at=? WHERE id=?",
+          )
+          .run(record.name, record.normalizedName, record.updatedAt, stage.id);
+        return this.requiredStage(stage.id);
       });
     } catch (error) {
       if (error instanceof DomainError) throw error;
@@ -700,6 +770,31 @@ export class SqliteProjectStructureRepository implements ProjectStructureReposit
         "VERSION_COPY_TARGET_RESERVED",
         "目标版本正在复制或等待清理，暂不能修改。",
       );
+  }
+
+  private versionForMaintenance(projectId: string, versionId: string): VersionRow {
+    this.requireVersionInProject(versionId, projectId);
+    const version = this.handle.client
+      .prepare(
+        "SELECT v.* FROM project_versions v JOIN projects p ON p.id=v.project_id WHERE v.id=? AND v.project_id=? AND NOT p.archived",
+      )
+      .get(versionId, projectId) as VersionRow | undefined;
+    if (!version)
+      throw new DomainError("PROJECT_VERSION_NOT_FOUND", "指定的项目版本不存在或项目已归档。");
+    return version;
+  }
+
+  private stageForMaintenance(record: {
+    projectId: string;
+    projectVersionId: string;
+    testStageId: string;
+  }): StageRow {
+    const stage = this.handle.client
+      .prepare("SELECT * FROM test_stages WHERE id=? AND project_id=? AND project_version_id=?")
+      .get(record.testStageId, record.projectId, record.projectVersionId) as StageRow | undefined;
+    if (!stage)
+      throw new DomainError("TEST_STAGE_NOT_FOUND", "指定测试阶段不存在或不属于当前版本。");
+    return stage;
   }
 
   private deleteAssetMetadataIfUnreferenced(assetId: string): ProjectRuntimeAsset | undefined {

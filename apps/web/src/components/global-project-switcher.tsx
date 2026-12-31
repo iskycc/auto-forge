@@ -166,6 +166,7 @@ export function GlobalProjectSwitcher({
           }
           {...(canManage && project && version
             ? {
+                settingsLink: { href: "/settings/projects", label: "阶段管理" },
                 onCreate: () =>
                   setCreationTarget({
                     kind: "stage",

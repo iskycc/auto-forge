@@ -259,6 +259,14 @@ export class RunBatchSchedulingService {
     if (enabledCases.length + enabledDdtCases.length === 0) {
       throw new DomainError("RUN_BATCH_EMPTY", "用例任务中没有可执行的启用用例。");
     }
+    const testStageIds = [
+      ...new Set([
+        ...enabledCases.flatMap(({ caseDefinition }) =>
+          caseDefinition.testStageId ? [caseDefinition.testStageId] : [],
+        ),
+        ...enabledDdtCases.map(({ ddtCase }) => ddtCase.testStageId),
+      ]),
+    ];
     // 并发覆盖仅写入批次快照，其他调度策略仍读取任务保存的配置。
     const suitePolicy = suite.policy;
     const concurrency = validated.concurrency ?? suitePolicy.concurrency;
@@ -376,6 +384,7 @@ export class RunBatchSchedulingService {
           ...(suitePolicy.projectVersionId
             ? { projectVersionId: suitePolicy.projectVersionId }
             : {}),
+          ...(testStageIds.length ? { testStageIds } : {}),
           runnerLabels: [...suitePolicy.runnerLabels],
           artifactPatterns: [],
           retryConcurrencyRules: (suitePolicy.retryConcurrencyRules ?? []).map((rule) => ({
@@ -815,6 +824,7 @@ export class RunBatchSchedulingService {
         executor: "testng",
         concurrency: 1,
         ...(definition.projectVersionId ? { projectVersionId: definition.projectVersionId } : {}),
+        ...(definition.testStageId ? { testStageIds: [definition.testStageId] } : {}),
         runnerLabels: [],
         artifactPatterns: [],
         retryConcurrencyRules: [],

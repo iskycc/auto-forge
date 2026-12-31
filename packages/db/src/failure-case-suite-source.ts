@@ -143,8 +143,9 @@ export function toFailureCaseSuiteSource(
     caseSuiteCopyBatchPolicySchema,
     "batch_snapshot",
   );
-  // Scheduling the copied task assigns its own batch identity for automatic analysis.
+  // Future executions derive their own analysis identity and participating stages.
   delete executionPolicy.aiAnalysisExecutionId;
+  delete executionPolicy.testStageIds;
   delete executionPolicy.retryCompletion;
   source.policy = mergeCaseSuiteExecutionPolicy(
     mergeCaseSuiteExecutionPolicy(defaultCaseSuiteExecutionPolicy, {

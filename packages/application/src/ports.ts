@@ -177,6 +177,21 @@ export type CreateTestStageRecord = {
   recordedAt: string;
 };
 
+export type ProjectVersionDeletion = {
+  projectId: string;
+  projectVersionId: string;
+  expectedRevision: number;
+  deletedAt: string;
+};
+
+export type TestStageDeletion = ProjectVersionDeletion & { testStageId: string };
+
+export type TestStageRename = Omit<TestStageDeletion, "deletedAt"> & {
+  name: string;
+  normalizedName: string;
+  updatedAt: string;
+};
+
 export type CreateProjectRuntimeAssetRecord = ProjectRuntimeAsset;
 
 export type VersionRuntimeTarget = { projectId: string; versionId: string };
@@ -215,6 +230,9 @@ export interface ProjectStructureRepository {
   findRuntimeAssetsByObjectKeys(objectKeys: readonly string[]): Promise<ProjectRuntimeAsset[]>;
   createVersion(record: CreateProjectVersionRecord): Promise<ProjectVersion>;
   createStage(record: CreateTestStageRecord): Promise<TestStage>;
+  deleteEmptyVersion(record: ProjectVersionDeletion): Promise<ProjectVersion>;
+  deleteEmptyStage(record: TestStageDeletion): Promise<TestStage>;
+  renameStage(record: TestStageRename): Promise<TestStage>;
   createRuntimeAsset(record: CreateProjectRuntimeAssetRecord): Promise<ProjectRuntimeAsset>;
   replaceVersionRuntimeAsset(
     projectVersionId: string,

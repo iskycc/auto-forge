@@ -14,8 +14,9 @@ import type {
   ProjectAdapterConfiguration,
   ProjectRuntimeAsset,
   ProjectStructure,
+  TestStage,
 } from "@autoforge/domain";
-import { CheckCircle2, FolderTree, Link2, Trash2 } from "lucide-react";
+import { CheckCircle2, FolderTree, Link2, Pencil, Trash2 } from "lucide-react";
 import { Tag } from "antd";
 import { useRouter, useSearchParams } from "next/navigation";
 import { updateDirectoryLocation } from "@/lib/directory-location";
@@ -27,7 +28,9 @@ import { uploadWithProgress } from "@/lib/upload-with-progress";
 import { formatPlatformDateTime } from "@/lib/platform-date-time";
 import { ActionDialog } from "@/components/action-dialog";
 import { useConcurrentModificationFeedback } from "@/components/concurrent-modification-feedback";
-import { useConfirm, useToast } from "@/components/ui-feedback";
+import { useConfirm, usePrompt, useToast } from "@/components/ui-feedback";
+import { switchWorkspaceHref, type WorkspaceScope } from "@/lib/workspace-location";
+import { useWorkspaceScope } from "./workspace-navigation";
 import { ProjectVersionCopyButton } from "./project-version-copy-dialog";
 import { JenkinsDependencyBuildButton } from "./jenkins-dependency-build-dialog";
 import { JenkinsDependencyGuideButton } from "./jenkins-dependency-guide";
@@ -57,6 +60,8 @@ export function ProjectStructureManager({
   const router = useRouter();
   const requestedVersionId = useSearchParams().get("resourceVersionId");
   const confirmAction = useConfirm();
+  const promptAction = usePrompt();
+  const workspaceScope = useWorkspaceScope();
   const showConcurrentModification = useConcurrentModificationFeedback();
   const toast = useToast();
   const [structure, setStructure] = useState(initialStructure);
@@ -93,7 +98,10 @@ export function ProjectStructureManager({
       list.scrollTop = top + selected.offsetHeight - list.clientHeight + padding;
   }, [selectedVersionId, versionQuery]);
 
-  async function refresh(success: string): Promise<void> {
+  async function refresh(
+    success: string,
+    removed?: { versionId: string; stageId?: string },
+  ): Promise<void> {
     const response = await fetch(
       `/api/v1/projects/${projectId}/structure${resourcesOnly ? "?section=execution" : ""}`,
       {
@@ -105,10 +113,40 @@ export function ProjectStructureManager({
     const nextStructure = (await response.json()) as ProjectStructure;
     setStructure(nextStructure);
     toast.success(success);
+    if (
+      removed &&
+      workspaceScope?.projectVersionId === removed.versionId &&
+      (!removed.stageId || workspaceScope.testStageId === removed.stageId)
+    ) {
+      // A deleted scope can no longer resolve a workspace URL. Choose a valid
+      // context through the same endpoint used by the global switcher before navigating.
+      const selection = await fetch("/api/v1/selected-project", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          projectId,
+          ...(removed.stageId ? { projectVersionId: removed.versionId } : {}),
+        }),
+      });
+      const selectionError = await readApiErrorMessage(selection, "切换项目层级失败。");
+      if (selectionError) throw new Error(selectionError);
+      const selected = (await selection.json()) as WorkspaceScope;
+      router.replace(switchWorkspaceHref(new URL(window.location.href), selected), {
+        scroll: false,
+      });
+      return;
+    }
+    if (removed && !removed.stageId && requestedVersionId === removed.versionId) {
+      updateDirectoryLocation({ resourceVersionId: undefined });
+    }
     router.refresh();
   }
 
-  async function submitJson(path: string, method: "POST" | "PUT", body: unknown) {
+  async function submitJson(
+    path: string,
+    method: "POST" | "PUT" | "PATCH" | "DELETE",
+    body: unknown,
+  ) {
     const response = await fetch(path, {
       method,
       headers: { "content-type": "application/json" },
@@ -131,6 +169,68 @@ export function ProjectStructureManager({
     } finally {
       setPending(false);
     }
+  }
+
+  function versionPath(versionId: string): string {
+    return `/api/v1/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}`;
+  }
+
+  async function renameStage(stage: TestStage): Promise<void> {
+    const name = await promptAction({
+      title: "修改测试阶段名称",
+      description: "阶段标识及关联的用例、任务和执行历史保留。",
+      inputLabel: "测试阶段名称",
+      initialValue: stage.name,
+      maxLength: 128,
+      confirmLabel: "保存名称",
+    });
+    if (!name?.trim() || name.trim() === stage.name) return;
+    await run(async () => {
+      await submitJson(
+        `${versionPath(stage.projectVersionId)}/stages/${encodeURIComponent(stage.id)}`,
+        "PATCH",
+        { name: name.trim(), expectedRevision: stage.revision },
+      );
+      await refresh("测试阶段名称已更新。");
+    });
+  }
+
+  async function deleteStage(stage: TestStage): Promise<void> {
+    if (
+      !(await confirmAction({
+        title: "删除空测试阶段",
+        description: `确定删除“${stage.name}”吗？平台将检查该阶段的用例、导入记录、执行历史和配置。存在数据时会拒绝删除。`,
+        confirmLabel: "确认删除",
+        tone: "danger",
+      }))
+    )
+      return;
+    await run(async () => {
+      await submitJson(
+        `${versionPath(stage.projectVersionId)}/stages/${encodeURIComponent(stage.id)}`,
+        "DELETE",
+        { expectedRevision: stage.revision },
+      );
+      await refresh("空测试阶段已删除。", { versionId: stage.projectVersionId, stageId: stage.id });
+    });
+  }
+
+  async function deleteVersion(): Promise<void> {
+    const version = selectedVersion;
+    if (
+      !version ||
+      !(await confirmAction({
+        title: "删除空项目版本",
+        description: `确定删除“${version.name}”及其空测试阶段吗？平台将检查用例、任务、执行历史及版本配置，存在数据时会拒绝删除。`,
+        confirmLabel: "确认删除",
+        tone: "danger",
+      }))
+    )
+      return;
+    await run(async () => {
+      await submitJson(versionPath(version.id), "DELETE", { expectedRevision: version.revision });
+      await refresh("空项目版本已删除。", { versionId: version.id });
+    });
   }
 
   function inheritCases(event: FormEvent<HTMLFormElement>): void {
@@ -459,9 +559,20 @@ export function ProjectStructureManager({
                       <Button
                         onClick={() => (setError(""), setInheritDialogOpen(true))}
                         type="button"
+                        disabled={pending || !selectedVersion}
                       >
                         <Link2 size={15} /> 继承用例
                       </Button>
+                      {selectedVersion ? (
+                        <Button
+                          type="button"
+                          variant="danger"
+                          disabled={pending}
+                          onClick={() => void deleteVersion()}
+                        >
+                          <Trash2 size={15} /> 删除版本
+                        </Button>
+                      ) : null}
                     </>
                   ) : (
                     <FolderTree size={22} aria-hidden="true" />
@@ -558,6 +669,30 @@ export function ProjectStructureManager({
                     >
                       <strong title={stage.name}>{stage.name}</strong>
                       <span>{stage.description || "暂无阶段说明"}</span>
+                      {canManage ? (
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="compact"
+                            aria-label={`修改阶段名称 ${stage.name}`}
+                            disabled={pending}
+                            onClick={() => void renameStage(stage)}
+                          >
+                            <Pencil size={14} /> 改名
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="danger"
+                            size="compact"
+                            aria-label={`删除阶段 ${stage.name}`}
+                            disabled={pending}
+                            onClick={() => void deleteStage(stage)}
+                          >
+                            <Trash2 size={14} /> 删除
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
                   ))
                 ) : (
@@ -934,7 +1069,7 @@ const projectStructureManagerStyles = {
   "project-runtime-upload-progress": "col-span-full",
   "project-stage-list": "max-h-52 overflow-y-auto border-t border-border",
   "project-stage-row":
-    "grid grid-cols-[minmax(100px,_1fr)_minmax(0,_2fr)] gap-3 border-b border-border py-2 text-sm [&_strong]:min-w-0 [&_strong]:truncate [&_>_span]:text-muted-foreground [&_>_span]:[overflow-wrap:anywhere]",
+    "flex min-w-0 items-center gap-3 border-b border-border py-2 text-sm [&_>_strong]:min-w-0 [&_>_strong]:flex-1 [&_>_strong]:truncate [&_>_span]:min-w-0 [&_>_span]:flex-[2] [&_>_span]:text-muted-foreground [&_>_span]:[overflow-wrap:anywhere]",
   "project-structure-manager": "min-w-0",
   "project-structure-workspace":
     "grid grid-cols-[224px_minmax(0,_1fr)] items-start gap-4 max-[1280px]:grid-cols-[184px_minmax(0,_1fr)] max-[1280px]:gap-3",

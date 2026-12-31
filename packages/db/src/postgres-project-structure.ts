@@ -23,6 +23,8 @@ import {
   VERSION_COPY_RESERVED,
 } from "./version-copy-target";
 import { runtimeAssetUsagePage, runtimeAssetUsageQuery } from "./runtime-asset-usage-query";
+import { structureDeletionBlockerSql } from "./project-structure-content";
+import { assertEmptyStructure, assertStructureRevision } from "./project-structure-deletion";
 import {
   assertVersionRuntimeReplacement,
   listEditableRuntimeVersionIdsQuery,
@@ -247,6 +249,87 @@ export class PostgresProjectStructureRepository implements ProjectStructureRepos
           ],
         );
         return mapStage(required(result.rows[0], "Created test stage could not be read."));
+      });
+    } catch (error) {
+      if (error instanceof DomainError) throw error;
+      throw mapStructureWriteError(error);
+    }
+  }
+
+  async deleteEmptyVersion(
+    record: Parameters<ProjectStructureRepository["deleteEmptyVersion"]>[0],
+  ): Promise<ProjectVersion> {
+    await this.handle.ready;
+    return this.transaction(async (client) => {
+      await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+      const version = await lockVersionForMaintenance(
+        client,
+        record.projectId,
+        record.projectVersionId,
+      );
+      assertStructureRevision(version.revision, record.expectedRevision);
+      // Take parent and child locks before checking content. FK writers that
+      // started earlier must finish first; later writers cannot populate a deleted scope.
+      await client.query(
+        "SELECT id FROM test_stages WHERE project_version_id=$1 ORDER BY id FOR UPDATE",
+        [version.id],
+      );
+      const { rows } = await client.query<{ blocker: string | null }>(
+        `SELECT ${structureDeletionBlockerSql("postgres", "version")} AS blocker FROM project_versions v WHERE v.id=$1`,
+        [version.id],
+      );
+      assertEmptyStructure(
+        "version",
+        required(rows[0], "Locked version could not be read.").blocker,
+      );
+      await client.query(
+        `INSERT INTO project_structure_deletions(kind,scope_id,project_id,deleted_at)
+         SELECT 'stage',id,project_id,$2 FROM test_stages WHERE project_version_id=$1
+         UNION ALL SELECT 'version',id,project_id,$2 FROM project_versions WHERE id=$1`,
+        [version.id, record.deletedAt],
+      );
+      await client.query("DELETE FROM project_versions WHERE id=$1", [version.id]);
+      return mapVersion(version);
+    });
+  }
+
+  async deleteEmptyStage(
+    record: Parameters<ProjectStructureRepository["deleteEmptyStage"]>[0],
+  ): Promise<TestStage> {
+    await this.handle.ready;
+    return this.transaction(async (client) => {
+      await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+      await lockVersionForMaintenance(client, record.projectId, record.projectVersionId);
+      const stage = await lockStage(client, record);
+      assertStructureRevision(stage.revision, record.expectedRevision);
+      const { rows } = await client.query<{ blocker: string | null }>(
+        `SELECT ${structureDeletionBlockerSql("postgres", "stage")} AS blocker FROM test_stages v WHERE v.id=$1`,
+        [stage.id],
+      );
+      assertEmptyStructure("stage", required(rows[0], "Locked stage could not be read.").blocker);
+      await client.query(
+        "INSERT INTO project_structure_deletions(kind,scope_id,project_id,deleted_at) VALUES ('stage',$1,$2,$3)",
+        [stage.id, record.projectId, record.deletedAt],
+      );
+      await client.query("DELETE FROM test_stages WHERE id=$1", [stage.id]);
+      return mapStage(stage);
+    });
+  }
+
+  async renameStage(
+    record: Parameters<ProjectStructureRepository["renameStage"]>[0],
+  ): Promise<TestStage> {
+    await this.handle.ready;
+    try {
+      return await this.transaction(async (client) => {
+        await lockVersionForMaintenance(client, record.projectId, record.projectVersionId);
+        const stage = await lockStage(client, record);
+        assertStructureRevision(stage.revision, record.expectedRevision);
+        const result = await client.query<StageRow>(
+          "UPDATE test_stages SET name=$1,normalized_name=$2,revision=revision+1,updated_at=$3 WHERE id=$4 RETURNING *",
+          [record.name, record.normalizedName, record.updatedAt, stage.id],
+        );
+        return mapStage(required(result.rows[0], "Renamed test stage could not be read."));
       });
     } catch (error) {
       if (error instanceof DomainError) throw error;
@@ -620,6 +703,37 @@ export class PostgresProjectStructureRepository implements ProjectStructureRepos
 }
 
 type Queryable = Pick<PoolClient, "query">;
+
+async function lockVersionForMaintenance(
+  client: PoolClient,
+  projectId: string,
+  versionId: string,
+): Promise<VersionRow> {
+  await requireVersionInProject(client, versionId, projectId);
+  const version = (
+    await client.query<VersionRow>(
+      "SELECT v.* FROM project_versions v JOIN projects p ON p.id=v.project_id WHERE v.id=$1 AND v.project_id=$2 AND NOT p.archived",
+      [versionId, projectId],
+    )
+  ).rows[0];
+  if (!version)
+    throw new DomainError("PROJECT_VERSION_NOT_FOUND", "指定的项目版本不存在或项目已归档。");
+  return version;
+}
+
+async function lockStage(
+  client: PoolClient,
+  record: { projectId: string; projectVersionId: string; testStageId: string },
+): Promise<StageRow> {
+  const stage = (
+    await client.query<StageRow>(
+      "SELECT * FROM test_stages WHERE id=$1 AND project_id=$2 AND project_version_id=$3 FOR UPDATE",
+      [record.testStageId, record.projectId, record.projectVersionId],
+    )
+  ).rows[0];
+  if (!stage) throw new DomainError("TEST_STAGE_NOT_FOUND", "指定测试阶段不存在或不属于当前版本。");
+  return stage;
+}
 
 async function requireVersionInProject(
   client: Queryable,
