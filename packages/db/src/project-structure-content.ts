@@ -17,7 +17,9 @@ const stageContentGroups = [
       "ddt_case_templates",
     ],
   },
-  { label: "调试工作区或调试用例", tables: ["ddt_debug_workspaces", "ddt_debug_cases"] },
+  // Opening the debug page creates a workspace containing only an access key.
+  // Its foreign keys cascade when an empty scope is deleted; actual cases and import jobs must remain protected.
+  { label: "个人调试用例", tables: ["ddt_debug_cases"] },
   { label: "DDT 变更申请", tables: ["ddt_change_requests"] },
 ] as const;
 

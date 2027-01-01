@@ -14,6 +14,8 @@ import { SqliteCaseSuiteRepository } from "../src/sqlite-case-suite";
 import { PostgresCaseSuiteRepository } from "../src/postgres-platform-repository";
 import { SqliteRunBatchRepository } from "../src/sqlite-run-batch";
 import { PostgresRunBatchRepository } from "../src/postgres-run-batch";
+import { SqliteDdtDebugRepository } from "../src/sqlite-ddt-debug";
+import { PostgresDdtDebugRepository } from "../src/postgres-ddt-debug";
 
 const now = "2026-12-31T00:00:00.000Z";
 const postgresUrl = process.env.AUTOFORGE_TEST_POSTGRES_URL;
@@ -144,6 +146,161 @@ for (const dialect of ["sqlite", "postgresql"] as const) {
         expect(
           await fixture.execute("SELECT id FROM case_suites WHERE project_id=?", [project.id]),
         ).toHaveLength(0);
+      });
+
+      it("deletes empty stages and versions after users have opened their personal debugging workspace", async () => {
+        const project = await fixture.project();
+        const firstOwner = await fixture.user();
+        const secondOwner = await fixture.user();
+        const version = await project.version("Keep version");
+        const removedStage = await project.stage(version.id, "Remove stage");
+        const retainedStage = await project.stage(version.id, "Keep stage");
+        const removedVersion = await project.version("Remove version");
+        const firstChild = await project.stage(removedVersion.id, "First child");
+        const secondChild = await project.stage(removedVersion.id, "Second child");
+        for (const stage of [removedStage, retainedStage, firstChild, secondChild]) {
+          for (const ownerUserId of [firstOwner, secondOwner]) {
+            await fixture.debug.workspace(
+              {
+                projectId: project.id,
+                projectVersionId: stage.projectVersionId,
+                testStageId: stage.id,
+                ownerUserId,
+              },
+              randomUUID(),
+            );
+          }
+        }
+        expect(
+          await fixture.execute(
+            "SELECT owner_user_id FROM ddt_debug_workspaces WHERE project_id=?",
+            [project.id],
+          ),
+        ).toHaveLength(8);
+        expect(
+          await fixture.execute("SELECT id FROM ddt_debug_cases WHERE project_id=?", [project.id]),
+        ).toEqual([]);
+
+        await expect(
+          fixture.structures.deleteEmptyStage({
+            ...deleteInput(project.id, version.id),
+            testStageId: removedStage.id,
+          }),
+        ).resolves.toMatchObject({ id: removedStage.id });
+        await expect(
+          fixture.structures.deleteEmptyVersion(deleteInput(project.id, removedVersion.id)),
+        ).resolves.toMatchObject({ id: removedVersion.id });
+        expect(
+          await fixture.execute(
+            "SELECT test_stage_id FROM ddt_debug_workspaces WHERE project_id=?",
+            [project.id],
+          ),
+        ).toEqual([{ test_stage_id: retainedStage.id }, { test_stage_id: retainedStage.id }]);
+        expect(
+          await fixture.execute("SELECT id FROM users WHERE id IN (?,?)", [
+            firstOwner,
+            secondOwner,
+          ]),
+        ).toHaveLength(2);
+      });
+
+      it("protects existing personal debug cases for every owner even if the workspace is absent", async () => {
+        const project = await fixture.project();
+        const version = await project.version("Private case");
+        const stage = await project.stage(version.id, "Private stage");
+        const scope = {
+          projectId: project.id,
+          projectVersionId: version.id,
+          testStageId: stage.id,
+          ownerUserId: await fixture.user(),
+        };
+        const access = await fixture.debug.workspace(scope, randomUUID());
+        const otherScope = { ...scope, ownerUserId: await fixture.user() };
+        const caseId = "PRIVATE-1";
+        const id = randomUUID();
+        await expect(
+          fixture.debug.write({
+            scope: otherScope,
+            id,
+            caseId,
+            data: { CaseID: caseId, srNum: "SR1" },
+            sourceName: "debug.xlsx",
+            now,
+            strategy: "error",
+          }),
+        ).resolves.toBe("inserted");
+
+        await expect(
+          fixture.structures.deleteEmptyStage({
+            ...deleteInput(project.id, version.id),
+            testStageId: stage.id,
+          }),
+        ).rejects.toMatchObject({
+          code: "TEST_STAGE_NOT_EMPTY",
+          message: expect.stringContaining("个人调试用例"),
+        });
+        await expect(
+          fixture.structures.deleteEmptyVersion(deleteInput(project.id, version.id)),
+        ).rejects.toMatchObject({
+          code: "PROJECT_VERSION_NOT_EMPTY",
+          message: expect.stringContaining("个人调试用例"),
+        });
+        await expect(fixture.debug.get(otherScope, caseId)).resolves.toMatchObject({
+          id,
+          data: { CaseID: caseId, srNum: "SR1" },
+        });
+        await expect(fixture.debug.hasAccess(scope, access.accessKey)).resolves.toBe(true);
+      });
+
+      it("retains a personal debug case that races with empty-scope deletion", async () => {
+        const project = await fixture.project();
+        const ownerUserId = await fixture.user();
+        for (const kind of ["stage", "version"] as const) {
+          for (let iteration = 0; iteration < 2; iteration++) {
+            const version = await project.version(`${kind} race ${iteration}`);
+            const stage = await project.stage(version.id, "Debug race");
+            const scope = {
+              projectId: project.id,
+              projectVersionId: version.id,
+              testStageId: stage.id,
+              ownerUserId,
+            };
+            const access = await fixture.debug.workspace(scope, randomUUID());
+            const caseId = "RACE-1";
+            const id = randomUUID();
+            const [deleted, saved] = await Promise.allSettled([
+              kind === "stage"
+                ? fixture.structures.deleteEmptyStage({
+                    ...deleteInput(project.id, version.id),
+                    testStageId: stage.id,
+                  })
+                : fixture.structures.deleteEmptyVersion(deleteInput(project.id, version.id)),
+              fixture.debug.write({
+                scope,
+                id,
+                caseId,
+                data: { CaseID: caseId, srNum: "SR1" },
+                sourceName: "debug.xlsx",
+                now,
+                strategy: "error",
+              }),
+            ]);
+            expect([deleted, saved].filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+            if (saved.status === "fulfilled") {
+              expect(deleted).toMatchObject({
+                status: "rejected",
+                reason: {
+                  code: kind === "stage" ? "TEST_STAGE_NOT_EMPTY" : "PROJECT_VERSION_NOT_EMPTY",
+                },
+              });
+              await expect(fixture.debug.get(scope, caseId)).resolves.toMatchObject({ id });
+              await expect(fixture.debug.hasAccess(scope, access.accessKey)).resolves.toBe(true);
+            } else {
+              await expect(fixture.debug.get(scope, caseId)).resolves.toBeNull();
+              await expect(fixture.debug.hasAccess(scope, access.accessKey)).resolves.toBe(false);
+            }
+          }
+        }
       });
 
       it("protects ordinary and DDT import records, recycle data and historical batch scope", async () => {
@@ -491,6 +648,9 @@ async function openFixture(dialect: Dialect, schemaVersion?: "previous") {
   const batches = sqlite
     ? new SqliteRunBatchRepository(sqlite)
     : new PostgresRunBatchRepository(postgres!);
+  const debug = sqlite
+    ? new SqliteDdtDebugRepository(sqlite)
+    : new PostgresDdtDebugRepository(postgres!);
   async function execute(statement: string, values: string[] = []): Promise<unknown[]> {
     if (sqlite) {
       const query = sqlite.client.prepare(statement);
@@ -511,7 +671,16 @@ async function openFixture(dialect: Dialect, schemaVersion?: "previous") {
     structures,
     suites,
     batches,
+    debug,
     execute,
+    async user() {
+      const id = randomUUID();
+      await execute(
+        "INSERT INTO users(id,username,normalized_username,display_name,source,status,created_at,updated_at) VALUES (?,?,?,?,'local','active',?,?)",
+        [id, id, id, id, now, now],
+      );
+      return id;
+    },
     async project() {
       const id = randomUUID();
       await execute("INSERT INTO projects(id,name,slug,created_at,updated_at) VALUES (?,?,?,?,?)", [

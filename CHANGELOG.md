@@ -4,6 +4,24 @@ All user-visible changes are recorded here. AutoForge follows semantic versionin
 also list database migrations, persisted-configuration changes, compatibility changes, offline assets,
 and known limitations.
 
+## 1.25.24 - 2027-01-01
+
+### Fixed
+
+- 修复空版本或空阶段曾打开用例调试页面后被误判为包含调试数据的问题。自动生成的空个人调试工作区及其访问密钥随所属空范围清理，已有个人调试用例、导入历史和其他业务数据继续受保护。
+- 删除校验覆盖所有用户的调试用例，并利用既有事务及外键保护并发写入。版本复制的目标空范围规则保持原有约束，站内使用文档同步更新。
+
+### Migration and compatibility
+
+- Lite 和 Full 沿用现有数据库结构、配置及 Runner 协议。现有受影响的空版本升级后即可正常删除，无需额外的数据清理或迁移。Full 的 Web 与 Worker 应同步升级。
+- 离线交付包含 amd64、arm64 后端镜像、Compose 部署包及签名发布元数据。
+
+### Verification
+
+- SQLite、PostgreSQL 的结构维护、个人调试及版本复制相关测试通过 65 项，2 项可选十万用例复制测试未启用。Lite、Full 的 Playwright 回归均通过，覆盖访问空调试页后删除阶段与版本，并实际审查 1024 × 768、1536 × 960 页面及弹窗截图。
+- 发布前在双数据库定向复验结构维护及版本复制目标保护，选定的 26 项测试全部通过。
+- 相关类型检查、格式、ESLint、Web 与 Worker 生产构建、本地镜像打包通过。本次采用快速发布，Release 保留双架构构建、镜像启动、内置资源、SBOM、签名和资产完整性校验。完整标准 CI、Release checks 和发布后验收按快速流程跳过。
+
 ## 1.25.23 - 2026-12-31
 
 ### Added

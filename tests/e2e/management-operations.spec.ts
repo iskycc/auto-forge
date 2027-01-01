@@ -133,6 +133,23 @@ test("project settings rename stages and safely delete empty scopes", async ({
       `/settings/projects?${new URLSearchParams({ projectId: project.projectId, projectVersionId: versionId, testStageId: stageId })}`,
     );
   };
+  const visitEmptyDebugWorkspace = async (versionId: string, stageId: string) => {
+    await selectProjectContext(page, project.projectId, versionId, stageId);
+    await page.goto("/case-debug");
+    await expect(page.getByRole("heading", { name: "用例调试", exact: true })).toBeVisible();
+    const scope = new URLSearchParams({
+      projectId: project.projectId,
+      projectVersionId: versionId,
+      testStageId: stageId,
+    });
+    const debugCases = await browserJson<{ items: unknown[] }>(
+      page,
+      `/api/v1/case-debug/ddt/cases?${scope}`,
+    );
+    expect(debugCases.status).toBe(200);
+    expect(debugCases.body.items).toEqual([]);
+  };
+  await visitEmptyDebugWorkspace(source.projectVersionId, emptyStage.body.id);
   await openSettings(source.projectVersionId, emptyStage.body.id);
   await page.getByRole("button", { name: "当前测试阶段", exact: true }).click();
   const managementLink = page.getByRole("link", { name: "阶段管理", exact: true });
@@ -207,6 +224,7 @@ test("project settings rename stages and safely delete empty scopes", async ({
   await expect(page.getByRole("button", { name: "当前测试阶段" })).toContainText(renamed);
   await expect(page.getByRole("button", { name: "删除阶段 误建阶段", exact: true })).toHaveCount(0);
 
+  await visitEmptyDebugWorkspace(emptyVersion.body.id, child.body.id);
   await openSettings(emptyVersion.body.id, child.body.id);
   await page.getByRole("button", { name: "删除版本", exact: true }).click();
   for (const width of [1024, 1536]) {

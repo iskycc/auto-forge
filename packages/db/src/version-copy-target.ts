@@ -20,6 +20,7 @@ export const RUNTIME_ASSET_OUTSIDE_PENDING_VERSION_COPY = `NOT EXISTS (
 export function versionCopyTargetHasContentSql(dialect: VersionCopySqlDialect): string {
   return [
     "EXISTS (SELECT 1 FROM test_stages c WHERE c.project_id=v.project_id AND c.project_version_id=v.id)",
+    "EXISTS (SELECT 1 FROM ddt_debug_workspaces c WHERE c.project_id=v.project_id AND c.project_version_id=v.id)",
     ...structureContentChecks(dialect, "version").map(({ predicate }) => `(${predicate})`),
   ].join(" OR ");
 }
